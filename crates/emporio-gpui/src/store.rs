@@ -79,7 +79,7 @@ impl Job {
     /// Whether this job installs, updates or removes `id`.
     fn touches(&self, id: &str) -> bool {
         match &self.op {
-            Op::Install { id: i, .. } | Op::InstallRef { id: i, .. } | Op::Uninstall { id: i, .. } => i == id,
+            Op::Install { id: i, .. } | Op::InstallRef { id: i, .. } | Op::InstallRuntime { id: i, .. } | Op::Uninstall { id: i, .. } => i == id,
             Op::Update { ids, .. } => ids.iter().any(|i| i == id),
         }
     }
@@ -127,6 +127,8 @@ pub struct Store {
     daemon: Option<Handle>,
     /// Refs that had updates at the last check, once there was one.
     updates_seen: Option<HashSet<String>>,
+    /// Permissions, sizes and expanded sections of the app page.
+    pub details: crate::details::Details,
 }
 
 impl Store {
@@ -171,6 +173,7 @@ impl Store {
             sections_requested: false,
             daemon,
             updates_seen: None,
+            details: Default::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());

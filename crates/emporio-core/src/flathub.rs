@@ -6,7 +6,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::addons::ExtensionPoint;
 use crate::appstream::description_blocks;
+use crate::permissions::{FlathubPermissions, Permissions};
 use crate::{App, Error, Icon, Release, Result, Screenshot, UrlKind};
 
 const BASE: &str = "https://flathub.org/api/v2";
@@ -42,6 +44,41 @@ pub struct Hit {
     pub icon: Option<String>,
     pub installs_last_month: Option<u64>,
     pub verified: bool,
+}
+
+/// `/summary/{id}`: sizes and the permissions the app's `metadata` declares, for apps that
+/// are not installed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// Bytes to download for the stable branch, without the runtime.
+    pub download_size: Option<u64>,
+    /// Bytes on disk once installed, without the runtime.
+    pub installed_size: Option<u64>,
+    pub permissions: Permissions,
+    pub extensions: Vec<ExtensionPoint>,
+}
+
+#[derive(Deserialize)]
+struct SummaryJson {
+    download_size: Option<u64>,
+    installed_size: Option<u64>,
+    metadata: Option<SummaryMetadataJson>,
+}
+
+#[derive(Deserialize)]
+struct SummaryMetadataJson {
+    permissions: Option<FlathubPermissions>,
+    extensions: Option<HashMap<String, Value>>,
+}
+
+impl From<SummaryJson> for Summary {
+    fn from(json: SummaryJson) -> Summary {
+        let (permissions, extensions) = match json.metadata {
+            Some(m) => (m.permissions.map(Permissions::from).unwrap_or_default(), m.extensions.as_ref().map(ExtensionPoint::from_flathub).unwrap_or_default()),
+            None => (Permissions::default(), Vec::new()),
+        };
+        Summary { download_size: json.download_size, installed_size: json.installed_size, permissions, extensions }
+    }
 }
 
 #[derive(Clone)]
@@ -260,6 +297,19 @@ impl Flathub {
         Ok(json.hits.into_iter().filter_map(Option::from).collect())
     }
 
+    /// `/summary/{id}`: sizes, permissions and extension points. 404 for ids Flathub lacks.
+    pub fn summary(&self, id: &str) -> Result<Summary> {
+        let json: SummaryJson = self
+            .agent
+            .get(&format!("{BASE}/summary/{id}"))
+            .call()
+            .map_err(http_error)?
+            .body_mut()
+            .read_json()
+            .map_err(http_error)?;
+        Ok(json.into())
+    }
+
     /// `/appstream/{id}` as a catalog entry (`remote` = "flathub").
     pub fn app(&self, id: &str) -> Result<App> {
         let json: AppJson = self
@@ -351,6 +401,44 @@ mod tests {
     }
 
     #[test]
+    fn maps_summary_json() {
+        let json = serde_json::json!({
+            "download_size": 102614733u64,
+            "installed_size": 268781568u64,
+            "timestamp": 1,
+            "metadata": {
+                "runtime": "org.gnome.Platform/x86_64/51",
+                "extensions": {
+                    "org.gimp.GIMP.Plugin": {"version": "3", "versions": null, "directory": "extensions"},
+                    "org.gimp.GIMP.Debug": {"version": null, "directory": "lib/debug"}
+                },
+                "permissions": {
+                    "shared": ["ipc", "network"],
+                    "sockets": ["fallback-x11", "wayland"],
+                    "devices": ["all"],
+                    "filesystems": ["host", "xdg-config/gtk-3.0:ro"],
+                    "session-bus": {"talk": ["org.gtk.vfs.*"]}
+                }
+            }
+        });
+        let summary: Summary = serde_json::from_value::<SummaryJson>(json).unwrap().into();
+        assert_eq!((summary.download_size, summary.installed_size), (Some(102_614_733), Some(268_781_568)));
+        assert_eq!(summary.permissions.shared, ["ipc", "network"]);
+        assert_eq!(summary.permissions.filesystems.len(), 2);
+        assert_eq!(summary.permissions.session_bus[0].name, "org.gtk.vfs.*");
+        assert_eq!(summary.extensions.iter().map(|e| (e.name.as_str(), e.versions.len())).collect::<Vec<_>>(), [("org.gimp.GIMP.Debug", 0), ("org.gimp.GIMP.Plugin", 1)]);
+    }
+
+    #[test]
+    fn summary_tolerates_missing_metadata() {
+        let summary: Summary = serde_json::from_value::<SummaryJson>(serde_json::json!({"download_size": null})).unwrap().into();
+        assert_eq!(summary, Summary::default());
+        let nulls: Summary =
+            serde_json::from_value::<SummaryJson>(serde_json::json!({"metadata": {"permissions": {"sockets": null, "session-bus": null}}})).unwrap().into();
+        assert!(nulls.permissions.is_empty());
+    }
+
+    #[test]
     #[ignore = "talks to flathub.org"]
     fn live_api() {
         let hub = Flathub::new();
@@ -367,5 +455,8 @@ mod tests {
         );
         assert_eq!(app.id, "org.gimp.GIMP");
         assert!(app.verified && !app.screenshots.is_empty());
+        let summary = hub.summary("org.gimp.GIMP").unwrap();
+        println!("summary: {:?} {:?} {:?}", summary.download_size, summary.installed_size, summary.permissions);
+        assert!(summary.download_size.is_some() && !summary.permissions.is_empty());
     }
 }

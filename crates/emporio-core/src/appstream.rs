@@ -10,6 +10,7 @@ use quick_xml::XmlVersion;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::addons::Addon;
 use crate::{App, Block, Error, Icon, Installation, Release, Remote, Result, Screenshot, UrlKind};
 
 /// Every app of the given remotes, deduplicated by id (user installation wins, then the
@@ -20,6 +21,15 @@ pub struct Catalog {
     index: HashMap<String, usize>,
     /// Lowercased search fields, parallel to `apps`.
     haystacks: Vec<Haystack>,
+    /// Add-on components by the app id they extend; one entry per branch.
+    addons: HashMap<String, Vec<Addon>>,
+}
+
+/// What one appstream file holds: the apps the store lists and the add-ons that extend them.
+#[derive(Default)]
+pub struct Parsed {
+    pub apps: Vec<App>,
+    pub addons: Vec<Addon>,
 }
 
 struct Haystack {
@@ -102,11 +112,26 @@ impl Catalog {
                 .find(|path| path.is_file());
             let Some(file) = file else { continue };
             match Catalog::parse_file(&file, &remote.name) {
-                Ok(apps) => catalog.extend(apps),
+                Ok(parsed) => {
+                    catalog.extend(parsed.apps);
+                    catalog.add_addons(parsed.addons);
+                }
                 Err(e) => log::warn!("appstream {}: {e}", file.display()),
             }
         }
         catalog
+    }
+
+    /// Indexes add-ons under every app they extend; an id on the same bundle twice is kept once.
+    fn add_addons(&mut self, addons: Vec<Addon>) {
+        for addon in addons {
+            for app in addon.extends.clone() {
+                let known = self.addons.entry(app).or_default();
+                if !known.iter().any(|a| a.id == addon.id && a.bundle == addon.bundle) {
+                    known.push(addon.clone());
+                }
+            }
+        }
     }
 
     fn extend(&mut self, apps: Vec<App>) {
@@ -121,7 +146,7 @@ impl Catalog {
     }
 
     /// Parses one appstream file; icons resolve against its `icons/` sibling directory.
-    pub fn parse_file(path: &Path, remote: &str) -> Result<Vec<App>> {
+    pub fn parse_file(path: &Path, remote: &str) -> Result<Parsed> {
         let file = BufReader::with_capacity(1 << 16, File::open(path)?);
         let icon_dir = path.parent().unwrap_or(Path::new(".")).join("icons");
         if path.extension().is_some_and(|e| e == "gz") {
@@ -141,6 +166,12 @@ impl Catalog {
 
     pub fn apps(&self) -> &[App] {
         &self.apps
+    }
+
+    /// Every add-on component that extends `app_id`, one per id and branch, in file order
+    /// (see [`crate::addons::select`] for picking the branch that fits an app).
+    pub fn addons_for(&self, app_id: &str) -> &[Addon] {
+        self.addons.get(app_id).map_or(&[], Vec::as_slice)
     }
 
     pub fn get(&self, id: &str) -> Option<&App> {
@@ -231,6 +262,7 @@ enum Tag {
     Release,
     Bundle,
     Value,
+    Extends,
     Other,
 }
 
@@ -259,6 +291,7 @@ impl Tag {
             "release" => Tag::Release,
             "bundle" => Tag::Bundle,
             "value" => Tag::Value,
+            "extends" => Tag::Extends,
             _ => Tag::Other,
         }
     }
@@ -282,6 +315,7 @@ impl Tag {
                 | Tag::Image
                 | Tag::Bundle
                 | Tag::Value
+                | Tag::Extends
         )
     }
 
@@ -309,6 +343,7 @@ struct Attrs {
     scale: Option<String>,
     key: Option<String>,
     runtime: Option<String>,
+    sdk: Option<String>,
     version: Option<String>,
     timestamp: Option<String>,
     date: Option<String>,
@@ -325,6 +360,7 @@ impl Attrs {
                 "scale" => &mut attrs.scale,
                 "key" => &mut attrs.key,
                 "runtime" => &mut attrs.runtime,
+                "sdk" => &mut attrs.sdk,
                 "version" => &mut attrs.version,
                 "timestamp" => &mut attrs.timestamp,
                 "date" => &mut attrs.date,
@@ -392,6 +428,18 @@ struct Builder {
     blocks: Vec<Block>,
     list: Option<(bool, Vec<String>)>,
     release_description: Vec<Block>,
+    /// `type="addon"`: becomes an [`Addon`], not an app.
+    is_addon: bool,
+    /// `<extends>` ids.
+    extends: Vec<String>,
+    /// `sdk=` of the flatpak bundle.
+    sdk: Option<String>,
+}
+
+/// A finished `<component>`.
+enum Component {
+    App(Box<App>),
+    Addon(Addon),
 }
 
 fn collapse(text: &str) -> String {
@@ -518,6 +566,7 @@ impl Builder {
                 if attrs.kind.as_deref() == Some("flatpak") {
                     self.app.bundle = Some(text.trim().to_string());
                     self.app.runtime = attrs.runtime.clone();
+                    self.sdk = attrs.sdk.clone();
                 }
             }
             Tag::Value => {
@@ -525,7 +574,11 @@ impl Builder {
                     self.app.verified = text.trim() == "true";
                 }
             }
-            Tag::Id | Tag::Name | Tag::Component | Tag::Developer | Tag::Other => {}
+            Tag::Extends if parent == Some(Tag::Component) => {
+                let id = text.trim();
+                self.extends.push(id.strip_suffix(".desktop").unwrap_or(id).to_string());
+            }
+            Tag::Id | Tag::Name | Tag::Extends | Tag::Component | Tag::Developer | Tag::Other => {}
         }
     }
 
@@ -540,11 +593,23 @@ impl Builder {
         }
     }
 
-    fn finish(mut self, icon_dir: &Path, remote: &str) -> Option<App> {
+    fn finish(mut self, icon_dir: &Path, remote: &str) -> Option<Component> {
         if self.app.id.is_empty() {
             return None;
         }
         self.app.remote = remote.to_string();
+        if self.is_addon {
+            let sdk_branch = self.sdk.as_deref().and_then(|sdk| sdk.split('/').nth(2)).map(str::to_string);
+            return Some(Component::Addon(Addon {
+                id: self.app.id,
+                name: self.app.name,
+                summary: self.app.summary,
+                extends: self.extends,
+                bundle: self.app.bundle,
+                sdk_branch,
+                remote: self.app.remote,
+            }));
+        }
         self.app.icon = [128, 64]
             .iter()
             .find_map(|&size| {
@@ -557,7 +622,7 @@ impl Builder {
         self.shots.sort_by_key(|(default, _)| !default);
         self.app.screenshots = self.shots.into_iter().map(|(_, s)| s).collect();
         self.app.releases.sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
-        Some(self.app)
+        Some(Component::App(Box::new(self.app)))
     }
 }
 
@@ -568,7 +633,7 @@ pub(crate) fn description_blocks(html: &str) -> Vec<Block> {
          <description>{html}</description></component></components>"
     );
     match parse(xml.as_bytes(), Path::new(""), "") {
-        Ok(mut apps) => apps.pop().map(|a| a.description).unwrap_or_default(),
+        Ok(mut parsed) => parsed.apps.pop().map(|a| a.description).unwrap_or_default(),
         Err(e) => {
             log::warn!("description markup: {e}");
             Vec::new()
@@ -581,11 +646,12 @@ fn is_application(kind: Option<&str>) -> bool {
     matches!(kind, Some("desktop-application" | "desktop" | "console-application"))
 }
 
-/// Streams `reader` (appstream XML), building one [`App`] per application component.
-fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>> {
+/// Streams `reader` (appstream XML), building one [`App`] per application component and one
+/// [`Addon`] per add-on component.
+fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> {
     let mut reader = Reader::from_reader(reader);
     let mut buf = Vec::new();
-    let mut apps = Vec::new();
+    let mut parsed = Parsed::default();
     let mut builder: Option<Builder> = None;
     let mut frames: Vec<(Tag, Attrs)> = Vec::new();
     let mut text = String::new();
@@ -611,7 +677,7 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>
             let tag = Tag::of(e.name().local_name().as_ref());
             let attrs = if tag.has_attrs() { Attrs::read(e) } else { Attrs::default() };
             let ignored = match &builder {
-                None if tag == Tag::Component => !is_application(attrs.kind.as_deref()),
+                None if tag == Tag::Component => !(is_application(attrs.kind.as_deref()) || attrs.kind.as_deref() == Some("addon")),
                 None => continue,
                 Some(_) => e.attributes_raw().contains("xml:lang"),
             };
@@ -622,7 +688,7 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>
                 continue;
             }
             if tag == Tag::Component && builder.is_none() {
-                builder = Some(Builder::default());
+                builder = Some(Builder { is_addon: attrs.kind.as_deref() == Some("addon"), ..Builder::default() });
             }
             let b = builder.as_mut().expect("inside a component");
             match tag {
@@ -663,7 +729,10 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>
                 if tag == Tag::Component
                     && let Some(done) = builder.take().and_then(|b| b.finish(icon_dir, remote))
                 {
-                    apps.push(done);
+                    match done {
+                        Component::App(app) => parsed.apps.push(*app),
+                        Component::Addon(addon) => parsed.addons.push(addon),
+                    }
                 }
             }
             Event::Text(t) if collecting && skip == 0 => text.push_str(&t),
@@ -686,7 +755,7 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>
             _ => {}
         }
     }
-    Ok(apps)
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -752,10 +821,65 @@ mod tests {
     <icon type="remote" width="64" height="64">https://example.org/term.png</icon>
   </component>
   <component type="desktop-application"><id>org.example.Paint</id><name>Dup</name></component>
+  <component type="addon">
+    <id>org.example.Paint.Plugin.Blur</id>
+    <name>Blur</name>
+    <name xml:lang="de">Unschärfe</name>
+    <summary>Blur filters</summary>
+    <extends>org.example.Paint</extends>
+    <extends>org.example.Term.desktop</extends>
+    <bundle type="flatpak" sdk="org.gnome.Sdk/x86_64/46">runtime/org.example.Paint.Plugin.Blur/x86_64/2-40</bundle>
+  </component>
+  <component type="addon">
+    <id>org.example.Paint.Plugin.Blur</id>
+    <name>Blur</name>
+    <extends>org.example.Paint.desktop</extends>
+    <bundle type="flatpak" sdk="org.gnome.Sdk/x86_64/50">runtime/org.example.Paint.Plugin.Blur/x86_64/3</bundle>
+  </component>
+  <component type="addon">
+    <id>org.example.Lonely</id>
+    <name>No bundle</name>
+    <extends>org.example.Paint</extends>
+  </component>
 </components>"#;
 
     fn parse_fixture(icons: &Path) -> Vec<App> {
-        parse(FIXTURE.as_bytes(), icons, "flathub").unwrap()
+        parse(FIXTURE.as_bytes(), icons, "flathub").unwrap().apps
+    }
+
+    #[test]
+    fn parses_addons_separately_from_apps() {
+        let parsed = parse(FIXTURE.as_bytes(), Path::new(""), "flathub").unwrap();
+        // Addons never show up as apps.
+        assert_eq!(parsed.apps.len(), 3);
+        assert_eq!(parsed.addons.len(), 3);
+        let blur = &parsed.addons[0];
+        assert_eq!(blur.id, "org.example.Paint.Plugin.Blur");
+        assert_eq!(blur.name, "Blur");
+        assert_eq!(blur.summary, "Blur filters");
+        assert_eq!(blur.extends, ["org.example.Paint", "org.example.Term"]);
+        assert_eq!(blur.bundle.as_deref(), Some("runtime/org.example.Paint.Plugin.Blur/x86_64/2-40"));
+        assert_eq!((blur.arch(), blur.branch(), blur.sdk_branch.as_deref()), (Some("x86_64"), "2-40", Some("46")));
+        assert_eq!(blur.remote, "flathub");
+        assert_eq!(parsed.addons[1].extends, ["org.example.Paint"]);
+        assert_eq!(parsed.addons[2].bundle, None);
+    }
+
+    #[test]
+    fn catalog_indexes_addons_by_extended_app() {
+        let mut catalog = Catalog::default();
+        catalog.add_addons(parse(FIXTURE.as_bytes(), Path::new(""), "flathub").unwrap().addons);
+        // The same component repeated in another remote's file does not double up.
+        catalog.add_addons(parse(FIXTURE.as_bytes(), Path::new(""), "other").unwrap().addons);
+        let paint: Vec<_> = catalog.addons_for("org.example.Paint").iter().map(|a| (a.id.as_str(), a.branch())).collect();
+        assert_eq!(
+            paint,
+            [("org.example.Paint.Plugin.Blur", "2-40"), ("org.example.Paint.Plugin.Blur", "3"), ("org.example.Lonely", "stable")]
+        );
+        assert_eq!(catalog.addons_for("org.example.Term").len(), 1);
+        assert!(catalog.addons_for("org.example.Nothing").is_empty());
+        let chosen = crate::addons::select(catalog.addons_for("org.example.Paint"), &[], "stable", Some("50"));
+        assert_eq!(chosen.iter().map(|a| (a.name.as_str(), a.branch())).collect::<Vec<_>>(), [("Blur", "3"), ("No bundle", "stable")]);
     }
 
     #[test]

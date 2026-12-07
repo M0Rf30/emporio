@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::{
     app::{Emporio, PAGE_PAD},
+    details::AppInfo,
     store::{JobState, Load},
     theme::Theme,
     widgets::{self, Kind},
@@ -134,12 +135,17 @@ impl Emporio {
                     .child(format!("End of life: {reason}")),
             );
         }
+        let info = self.store.update(cx, |s, cx| s.app_info(app, cx));
         page = page.child(self.actions(app, t, cx));
         if !app.screenshots.is_empty() {
             page = page.child(self.screenshots(app, window, t, cx));
         }
         if !app.description.is_empty() {
             page = page.child(self.block("About", blocks(&app.description, t), t));
+        }
+        page = page.child(self.safety_section(app, &info, t, cx));
+        if let Some(addons) = self.addons_section(app, &info, t, cx) {
+            page = page.child(addons);
         }
         if !app.releases.is_empty() {
             let releases = div().flex().flex_col().gap_4().children(app.releases.iter().take(3).map(|r| {
@@ -156,10 +162,10 @@ impl Emporio {
             }));
             page = page.child(self.block("What’s new", releases, t));
         }
-        page.child(self.block("Details", self.details(app, t, cx), t)).into_any_element()
+        page.child(self.block("Details", self.details(app, &info, t, cx), t)).into_any_element()
     }
 
-    fn block(&self, title: &str, body: impl IntoElement, t: &Theme) -> impl IntoElement {
+    pub(crate) fn block(&self, title: &str, body: impl IntoElement, t: &Theme) -> impl IntoElement {
         div().flex().flex_col().gap_3().child(widgets::section_title(title, t)).child(body)
     }
 
@@ -309,7 +315,7 @@ impl Emporio {
         section.into_any_element()
     }
 
-    fn details(&self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn details(&self, app: &Arc<App>, info: &Option<Load<Arc<AppInfo>>>, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = div().flex().flex_col().gap_2();
         if let Some(license) = &app.license {
             rows = rows.child(detail("License", license.clone(), t));
@@ -321,8 +327,24 @@ impl Emporio {
         if let Some(runtime) = &app.runtime {
             rows = rows.child(detail("Runtime", runtime.clone(), t));
         }
-        if let Some(r) = self.store.read(cx).installed_app(&app.id) {
+        let installed = self.store.read(cx).installed_app(&app.id).cloned();
+        if let Some(r) = &installed {
             rows = rows.child(detail("Installed", format!("{} ({}, from {})", r.branch, scope_label(r.scope), r.origin), t));
+            let size = match self.store.update(cx, |s, cx| s.disk_size(r, cx)) {
+                Load::Ready(bytes) => Some(widgets::bytes(bytes)),
+                Load::Loading => Some("Calculating…".to_string()),
+                Load::Failed(_) => None,
+            };
+            if let Some(size) = size {
+                rows = rows.child(detail("Size on disk", size, t));
+            }
+        } else if let Some(Load::Ready(info)) = info {
+            if let Some(bytes) = info.download_size {
+                rows = rows.child(detail("Download size", widgets::bytes(bytes), t));
+            }
+            if let Some(bytes) = info.installed_size {
+                rows = rows.child(detail("Installed size", widgets::bytes(bytes), t));
+            }
         }
         for (ix, (kind, url)) in app.urls.iter().enumerate() {
             let target = url.clone();

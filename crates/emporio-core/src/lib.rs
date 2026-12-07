@@ -4,7 +4,9 @@
 //!   read straight from disk (`repo/config`, `app/`, `runtime/`).
 //! - [`appstream`]: the catalog, parsed from each remote's cached
 //!   `appstream/<remote>/<arch>/active/appstream.xml.gz`, plus search.
-//! - [`flathub`]: the Flathub web API (collections, search, per-app appstream).
+//! - [`flathub`]: the Flathub web API (collections, search, per-app appstream, summary).
+//! - [`permissions`], [`safety`]: sandbox permissions (installed metadata plus overrides, or Flathub's
+//!   summary) and their safety rating; [`addons`]: appstream add-ons and extension points.
 //! - [`transaction`]: install, update and uninstall through the `flatpak` CLI, with progress
 //!   parsed from its non-tty output.
 //! - [`config`]: distributor configuration in Bazaar's formats (blocklists, curated page,
@@ -15,6 +17,7 @@
 //!
 //! Every call here blocks; the frontend runs them on a background executor.
 
+pub mod addons;
 pub mod appstream;
 pub mod config;
 pub mod flatpakref;
@@ -23,7 +26,10 @@ pub mod images;
 pub mod install;
 pub mod keyfile;
 pub mod model;
+pub mod permissions;
 pub mod provider;
+pub mod safety;
+pub mod size;
 pub mod transaction;
 
 pub use model::*;

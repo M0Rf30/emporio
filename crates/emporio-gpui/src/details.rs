@@ -1,0 +1,178 @@
+//! What the app page knows beyond appstream: permissions with their safety rating, sizes and
+//! extension points. Installed apps are read from their deploy (metadata plus overrides);
+//! other Flathub apps come from the summary API. Everything loads on first use in the
+//! background and is kept until the installed commit changes.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use emporio_core::{
+    App, InstalledRef, Scope,
+    addons::ExtensionPoint,
+    flathub::Flathub,
+    permissions,
+    safety::{self, Safety},
+    size,
+};
+use gpui::Context;
+
+use crate::store::{Load, Store};
+
+/// A failed fetch is tried again after this long, when the page is next drawn.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+pub struct AppInfo {
+    pub safety: Safety,
+    /// Where add-ons plug in; decides which of their branches fit.
+    pub extensions: Vec<ExtensionPoint>,
+    /// Flathub's figures, for apps that are not installed.
+    pub download_size: Option<u64>,
+    pub installed_size: Option<u64>,
+}
+
+type DeployKey = (Scope, String, String);
+
+pub struct Details {
+    flathub: Flathub,
+    remote: HashMap<String, Load<Arc<AppInfo>>>,
+    /// By scope, id and commit: an update makes a new entry.
+    local: HashMap<DeployKey, Load<Arc<AppInfo>>>,
+    disk: HashMap<DeployKey, Load<u64>>,
+    failed_at: HashMap<String, Instant>,
+    /// Sections the user expanded on the app page (`safety:<id>`, `addons:<id>`).
+    open: HashSet<String>,
+}
+
+impl Default for Details {
+    fn default() -> Details {
+        Details {
+            flathub: Flathub::new(),
+            remote: HashMap::new(),
+            local: HashMap::new(),
+            disk: HashMap::new(),
+            failed_at: HashMap::new(),
+            open: HashSet::new(),
+        }
+    }
+}
+
+impl Details {
+    pub fn is_open(&self, key: &str) -> bool {
+        self.open.contains(key)
+    }
+
+    pub fn toggle(&mut self, key: &str) {
+        if !self.open.remove(key) {
+            self.open.insert(key.to_string());
+        }
+    }
+}
+
+fn deploy_key(r: &InstalledRef) -> DeployKey {
+    (r.scope, r.id.clone(), r.commit.clone())
+}
+
+impl Store {
+    /// Permissions, safety and sizes for the app page: from the deploy when installed, else
+    /// from Flathub's summary. `None` when `app` comes from a remote with neither.
+    pub fn app_info(&mut self, app: &App, cx: &mut Context<Self>) -> Option<Load<Arc<AppInfo>>> {
+        if let Some(installed) = self.installed_app(&app.id).cloned() {
+            return Some(self.local_info(installed, cx));
+        }
+        (app.remote == "flathub").then(|| self.remote_info(&app.id, cx))
+    }
+
+    fn local_info(&mut self, installed: InstalledRef, cx: &mut Context<Self>) -> Load<Arc<AppInfo>> {
+        let key = deploy_key(&installed);
+        if let Some(state) = self.details.local.get(&key) {
+            return state.clone();
+        }
+        self.details.local.insert(key.clone(), Load::Loading);
+        let installations = self.installations.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let meta = permissions::load_installed(&installations, &installed)?;
+                    Ok::<_, emporio_core::Error>(AppInfo {
+                        safety: safety::classify(&installed.id, &meta.permissions),
+                        extensions: meta.extensions,
+                        download_size: None,
+                        installed_size: None,
+                    })
+                })
+                .await;
+            this.update(cx, |s, cx| {
+                let state = match loaded {
+                    Ok(info) => Load::Ready(Arc::new(info)),
+                    Err(e) => Load::Failed(e.to_string()),
+                };
+                s.details.local.insert(key, state);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Load::Loading
+    }
+
+    fn remote_info(&mut self, id: &str, cx: &mut Context<Self>) -> Load<Arc<AppInfo>> {
+        let retry = matches!(self.details.remote.get(id), Some(Load::Failed(_)))
+            && self.details.failed_at.get(id).is_some_and(|at| at.elapsed() > RETRY_AFTER);
+        if let Some(state) = self.details.remote.get(id).filter(|_| !retry) {
+            return state.clone();
+        }
+        self.details.remote.insert(id.to_string(), Load::Loading);
+        let flathub = self.details.flathub.clone();
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let key = id.clone();
+            let summary = cx.background_executor().spawn(async move { flathub.summary(&id).map(|s| (id, s)) }).await;
+            this.update(cx, |s, cx| {
+                let state = match summary {
+                    Ok((id, summary)) => Load::Ready(Arc::new(AppInfo {
+                        safety: safety::classify(&id, &summary.permissions),
+                        extensions: summary.extensions,
+                        download_size: summary.download_size,
+                        installed_size: summary.installed_size,
+                    })),
+                    Err(e) => {
+                        s.details.failed_at.insert(key.clone(), Instant::now());
+                        Load::Failed(e.to_string())
+                    }
+                };
+                s.details.remote.insert(key, state);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Load::Loading
+    }
+
+    /// Bytes on disk of an installed app's files, summed in the background on first use.
+    pub fn disk_size(&mut self, installed: &InstalledRef, cx: &mut Context<Self>) -> Load<u64> {
+        let key = deploy_key(installed);
+        if let Some(state) = self.details.disk.get(&key) {
+            return state.clone();
+        }
+        let Some(root) = self.installations.iter().find(|i| i.scope == installed.scope) else {
+            return Load::Failed("installation not found".into());
+        };
+        let files = root.path.join("app").join(&installed.id).join(&installed.arch).join(&installed.branch).join("active/files");
+        self.details.disk.insert(key.clone(), Load::Loading);
+        cx.spawn(async move |this, cx| {
+            let bytes = cx.background_executor().spawn(async move { size::dir_size(&files) }).await;
+            this.update(cx, |s, cx| {
+                s.details.disk.insert(key, Load::Ready(bytes));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Load::Loading
+    }
+}

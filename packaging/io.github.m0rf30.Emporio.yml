@@ -1,0 +1,60 @@
+# Build: flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.Emporio.yml
+# Needs the org.freedesktop.Sdk and org.freedesktop.Sdk.Extension.rust-stable 25.08 flatpaks.
+# After changing Cargo.lock, run packaging/gen-sources.sh to refresh cargo-sources.json.
+app-id: io.github.m0rf30.Emporio
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: emporio
+
+finish-args:
+  # Window system: gpui-ce renders through Vulkan on Wayland, with an X11 fallback.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Flathub API, appstream icons and screenshots, .flatpakref downloads.
+  - --share=network
+  # Every flatpak command runs on the host through `flatpak-spawn --host`.
+  - --talk-name=org.freedesktop.Flatpak
+  # Update notifications.
+  - --talk-name=org.freedesktop.Notifications
+  # Single instance and the GNOME Shell search provider.
+  - --own-name=io.github.m0rf30.Emporio
+  # Host installations and appstream data, read directly: the user one
+  # (~/.local/share/flatpak, or $XDG_DATA_HOME/flatpak) and /var/lib/flatpak.
+  - --filesystem=xdg-data/flatpak:ro
+  - --filesystem=/var/lib/flatpak:ro
+  # Distributor configuration: /run/host/etc/emporio/config.yaml and the files it names.
+  - --filesystem=host-etc:ro
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/emporio/cargo
+    CARGO_NET_OFFLINE: 'true'
+
+modules:
+  - name: emporio
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --locked
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/emporio -t /app/bin
+      - install -Dm644 data/io.github.m0rf30.Emporio.desktop -t /app/share/applications
+      - install -Dm644 data/io.github.m0rf30.Emporio.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 data/io.github.m0rf30.Emporio.search-provider.ini -t /app/share/gnome-shell/search-providers
+      - install -Dm644 data/io.github.m0rf30.Emporio.service -t /app/share/dbus-1/services
+      - sed -i 's|^Exec=.*|Exec=/app/bin/emporio --no-window|' /app/share/dbus-1/services/io.github.m0rf30.Emporio.service
+      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.m0rf30.Emporio.svg -t /app/share/icons/hicolor/scalable/apps
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - target
+          - packaging
+          - design
+      - cargo-sources.json

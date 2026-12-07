@@ -7,7 +7,7 @@
 //! Inside a Flatpak sandbox the command goes through `flatpak-spawn --host`.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -26,6 +26,8 @@ pub enum Op {
     /// `flatpak install --from <file>` for a `.flatpakref` (which adds the remotes it needs);
     /// `id` is the file's `Name`.
     InstallRef { file: PathBuf, id: String, scope: Scope },
+    /// An add-on: `flatpak install <remote> runtime/<id>/<arch>/<branch>`.
+    InstallRuntime { remote: String, id: String, arch: String, branch: String, scope: Scope },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,15 +123,23 @@ impl Iterator for Running {
 
 const LOCALE: &str = "C.UTF-8";
 
-fn sandboxed() -> bool {
-    Path::new("/.flatpak-info").exists()
+/// `flatpak <args>`, through `flatpak-spawn --host` inside a sandbox.
+///
+/// `tied` makes the host process die with this one (`--watch-bus`): right for transactions,
+/// which a cancel or a quit must stop, wrong for an app we launch.
+fn flatpak_command(args: &[String], tied: bool) -> Command {
+    command_for(crate::install::sandboxed(), args, tied)
 }
 
-/// `flatpak <args>`, through `flatpak-spawn --host` inside a sandbox.
-fn flatpak_command(args: &[String]) -> Command {
-    let mut command = if sandboxed() {
+fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
+    let mut command = if sandboxed {
         let mut c = Command::new("flatpak-spawn");
-        c.args(["--host", "--watch-bus", &format!("--env=LC_ALL={LOCALE}"), "flatpak"]);
+        c.arg("--host");
+        if tied {
+            c.arg("--watch-bus");
+        }
+        // The host's own LANGUAGE would translate the messages we parse; an empty one is unset.
+        c.args([&format!("--env=LC_ALL={LOCALE}"), "--env=LANGUAGE=", "flatpak"]);
         c
     } else {
         Command::new("flatpak")
@@ -149,6 +159,9 @@ fn argv(op: &Op) -> Vec<String> {
     match op {
         Op::Install { remote, id, branch, scope } => {
             vec!["install".into(), "-y".into(), scope_flag(*scope).into(), remote.clone(), format!("{id}//{branch}")]
+        }
+        Op::InstallRuntime { remote, id, arch, branch, scope } => {
+            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), remote.clone(), format!("runtime/{id}/{arch}/{branch}")]
         }
         Op::Update { ids, scope } => {
             let mut args = vec!["update".to_string(), "-y".into(), scope_flag(*scope).into()];
@@ -186,7 +199,7 @@ fn pump(reader: impl Read, events: Sender<Event>) {
 }
 
 pub fn spawn(op: &Op) -> Result<Running> {
-    let mut child = flatpak_command(&argv(op))
+    let mut child = flatpak_command(&argv(op), true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -269,7 +282,7 @@ pub fn updates() -> Result<Vec<Update>> {
         ]
         .map(String::from)
         .into();
-        let output = flatpak_command(&args).stdin(Stdio::null()).output().map_err(spawn_error)?;
+        let output = flatpak_command(&args, true).stdin(Stdio::null()).output().map_err(spawn_error)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let message = stderr.lines().rev().find_map(error_message).unwrap_or_else(|| stderr.trim());
@@ -322,7 +335,7 @@ fn parse_size(text: &str) -> Option<u64> {
 /// Starts an installed app detached (`flatpak run <id>`).
 pub fn launch(id: &str, scope: Scope) -> Result<()> {
     let args = ["run".to_string(), scope_flag(scope).to_string(), id.to_string()];
-    let mut child = flatpak_command(&args)
+    let mut child = flatpak_command(&args, false)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -335,7 +348,7 @@ pub fn launch(id: &str, scope: Scope) -> Result<()> {
 
 /// Whether the `flatpak` binary is reachable (on the host when sandboxed).
 pub fn available() -> bool {
-    flatpak_command(&["--version".to_string()])
+    flatpak_command(&["--version".to_string()], true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -405,6 +418,8 @@ mod tests {
         assert_eq!(argv(&install), ["install", "-y", "--user", "flathub", "org.gimp.GIMP//stable"]);
         let from = Op::InstallRef { file: "/tmp/gimp.flatpakref".into(), id: "org.gimp.GIMP".into(), scope: Scope::User };
         assert_eq!(argv(&from), ["install", "-y", "--user", "--from", "/tmp/gimp.flatpakref"]);
+        let addon = Op::InstallRuntime { remote: "flathub".into(), id: "org.gimp.GIMP.Plugin.X".into(), arch: "x86_64".into(), branch: "3".into(), scope: Scope::System };
+        assert_eq!(argv(&addon), ["install", "-y", "--system", "flathub", "runtime/org.gimp.GIMP.Plugin.X/x86_64/3"]);
         assert_eq!(argv(&Op::Update { ids: vec![], scope: Scope::System }), ["update", "-y", "--system"]);
         assert_eq!(
             argv(&Op::Update { ids: vec!["a".into(), "b".into()], scope: Scope::User }),
@@ -412,6 +427,23 @@ mod tests {
         );
         let uninstall = Op::Uninstall { id: "org.x.App".into(), branch: "beta".into(), scope: Scope::System };
         assert_eq!(argv(&uninstall), ["uninstall", "-y", "--system", "org.x.App//beta"]);
+    }
+
+    #[test]
+    fn sandbox_runs_flatpak_on_the_host() {
+        let args = ["install".to_string(), "-y".to_string()];
+        let words = |c: &Command| {
+            std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let tied = command_for(true, &args, true);
+        assert_eq!(
+            words(&tied),
+            ["flatpak-spawn", "--host", "--watch-bus", "--env=LC_ALL=C.UTF-8", "--env=LANGUAGE=", "flatpak", "install", "-y"]
+        );
+        // A launched app must outlive us.
+        let launched = command_for(true, &args, false);
+        assert!(!words(&launched).contains(&"--watch-bus".to_string()));
+        assert_eq!(words(&command_for(false, &args, true)), ["flatpak", "install", "-y"]);
     }
 
     #[test]

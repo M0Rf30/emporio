@@ -6,36 +6,48 @@ use std::path::{Path, PathBuf};
 use crate::keyfile::KeyFile;
 use crate::{InstalledRef, Installation, RefKind, Remote, Result, Scope};
 
-const FLATPAK_INFO: &str = "/.flatpak-info";
-const HOST_SYSTEM_DIR: &str = "/run/host/var/lib/flatpak";
+const FLATPAK_INFO: &str = ".flatpak-info";
+const SYSTEM_DIR: &str = "var/lib/flatpak";
+/// Where `--filesystem=host` (or `/var`) maps the host's system installation.
+const HOST_SYSTEM_DIR: &str = "run/host/var/lib/flatpak";
+
+/// Whether this process runs inside a Flatpak sandbox.
+pub fn sandboxed() -> bool {
+    sandboxed_in(Path::new("/"))
+}
+
+fn sandboxed_in(root: &Path) -> bool {
+    root.join(FLATPAK_INFO).exists()
+}
 
 /// The user (`$XDG_DATA_HOME/flatpak`, default `~/.local/share/flatpak`) and system
 /// (`/var/lib/flatpak`, or `$FLATPAK_SYSTEM_DIR`) installations that exist, user first.
-/// Inside a Flatpak sandbox the host paths are `/run/host/...` / the user's real home.
+/// Inside a Flatpak sandbox the host paths are the user's real home and `/var/lib/flatpak`
+/// (or `/run/host/var/lib/flatpak`), granted read-only by the manifest.
 pub fn installations() -> Vec<Installation> {
-    let sandboxed = Path::new(FLATPAK_INFO).exists();
     let env = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let host_system = Path::new(HOST_SYSTEM_DIR).is_dir();
-    candidates(env, sandboxed, host_system)
-        .into_iter()
-        .filter(|i| i.path.is_dir())
-        .collect()
+    candidates(Path::new("/"), env).into_iter().filter(|i| i.path.is_dir()).collect()
 }
 
-/// Installation directories before the existence check. Inside a sandbox `XDG_DATA_HOME`
-/// points at the app's private data, so the host's value (`HOST_XDG_DATA_HOME`) or the
-/// real home is used instead.
-fn candidates(
-    env: impl Fn(&str) -> Option<PathBuf>,
-    sandboxed: bool,
-    host_system: bool,
-) -> Vec<Installation> {
+/// Installation directories before the existence check, for a filesystem rooted at `root`.
+/// Inside a sandbox `XDG_DATA_HOME` points at the app's private data (`~/.var/app/<id>/data`),
+/// so the host's value (`HOST_XDG_DATA_HOME`) or the real home is used instead.
+fn candidates(root: &Path, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<Installation> {
+    let sandboxed = sandboxed_in(root);
     let data_home = if sandboxed { env("HOST_XDG_DATA_HOME") } else { env("XDG_DATA_HOME") }
         .or_else(|| env("HOME").map(|h| h.join(".local/share")));
     let system = match env("FLATPAK_SYSTEM_DIR") {
         Some(dir) => dir,
-        None if sandboxed && host_system => PathBuf::from(HOST_SYSTEM_DIR),
-        None => PathBuf::from("/var/lib/flatpak"),
+        None => {
+            let direct = root.join(SYSTEM_DIR);
+            let host = root.join(HOST_SYSTEM_DIR);
+            // The sandbox has an unrelated `/var/lib`: tell the grant apart by its `repo`.
+            if sandboxed && !direct.join("repo").is_dir() && host.join("repo").is_dir() {
+                host
+            } else {
+                direct
+            }
+        }
     };
     let mut out = Vec::new();
     if let Some(data_home) = data_home {
@@ -160,6 +172,7 @@ mod tests {
 
     #[test]
     fn candidate_paths() {
+        let root = scratch("candidates");
         let env = |key: &str| match key {
             "XDG_DATA_HOME" => Some(PathBuf::from("/xdg")),
             "HOME" => Some(PathBuf::from("/home/u")),
@@ -167,17 +180,57 @@ mod tests {
             "HOST_XDG_DATA_HOME" => Some(PathBuf::from("/hostxdg")),
             _ => None,
         };
-        let c = candidates(env, false, false);
+        let c = candidates(&root, env);
         assert_eq!(c[0].path, Path::new("/xdg/flatpak"));
         assert_eq!(c[1].path, Path::new("/sys/fp"));
-        assert_eq!(candidates(env, true, true)[0].path, Path::new("/hostxdg/flatpak"));
 
         let bare = |key: &str| (key == "HOME").then(|| PathBuf::from("/home/u"));
-        let c = candidates(bare, false, false);
+        let c = candidates(&root, bare);
         assert_eq!(c[0].path, Path::new("/home/u/.local/share/flatpak"));
-        assert_eq!(c[1].path, Path::new("/var/lib/flatpak"));
-        assert_eq!(candidates(bare, true, true)[1].path, Path::new(HOST_SYSTEM_DIR));
-        assert_eq!(candidates(bare, true, false)[1].path, Path::new("/var/lib/flatpak"));
+        assert_eq!(c[1].path, root.join("var/lib/flatpak"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sandbox_paths_use_the_host_home_and_the_granted_system_dir() {
+        let root = scratch("sandbox");
+        fs::write(root.join(FLATPAK_INFO), "[Application]\nname=io.github.m0rf30.Emporio\n").unwrap();
+        assert!(sandboxed_in(&root));
+        // XDG_DATA_HOME is the app's private dir; the installations are in the real home.
+        let env = |key: &str| match key {
+            "XDG_DATA_HOME" => Some(PathBuf::from("/home/u/.var/app/io.github.m0rf30.Emporio/data")),
+            "HOME" => Some(PathBuf::from("/home/u")),
+            _ => None,
+        };
+        let user = |c: &[Installation]| c.iter().find(|i| i.scope == Scope::User).unwrap().path.clone();
+        let system = |c: &[Installation]| c.iter().find(|i| i.scope == Scope::System).unwrap().path.clone();
+        assert_eq!(user(&candidates(&root, env)), Path::new("/home/u/.local/share/flatpak"));
+        // A host XDG_DATA_HOME wins over the home default.
+        let env_xdg = |key: &str| match key {
+            "HOST_XDG_DATA_HOME" => Some(PathBuf::from("/data/xdg")),
+            _ => env(key),
+        };
+        assert_eq!(user(&candidates(&root, env_xdg)), Path::new("/data/xdg/flatpak"));
+
+        // Nothing granted yet: the plain path is the answer (and is filtered out later).
+        assert_eq!(system(&candidates(&root, env)), root.join("var/lib/flatpak"));
+        // Granted through `host`: under /run/host.
+        fs::create_dir_all(root.join(HOST_SYSTEM_DIR).join("repo")).unwrap();
+        assert_eq!(system(&candidates(&root, env)), root.join(HOST_SYSTEM_DIR));
+        // Granted as /var/lib/flatpak itself: that one is preferred.
+        fs::create_dir_all(root.join("var/lib/flatpak/repo")).unwrap();
+        assert_eq!(system(&candidates(&root, env)), root.join("var/lib/flatpak"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn outside_a_sandbox_run_host_is_ignored() {
+        let root = scratch("plain");
+        fs::create_dir_all(root.join(HOST_SYSTEM_DIR).join("repo")).unwrap();
+        assert!(!sandboxed_in(&root));
+        let c = candidates(&root, |key| (key == "HOME").then(|| PathBuf::from("/home/u")));
+        assert_eq!(c[1].path, root.join("var/lib/flatpak"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

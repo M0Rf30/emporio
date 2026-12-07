@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.m0rf30.Emporio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Emporio</name>
+  <summary>Browse, install and update Flatpak apps</summary>
+  <developer id="io.github.m0rf30">
+    <name>Gianluca Boiano</name>
+  </developer>
+  <description>
+    <p>
+      Emporio is a fast app store for Flatpak. The catalog loads from the local appstream
+      cache, search runs as you type, and installs, updates and removals go through a queue
+      with live progress.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Explore popular, trending, new and recently updated apps from Flathub</li>
+      <li>Browse by category and search every configured remote</li>
+      <li>Install, update and remove apps in the user or system installation</li>
+      <li>Open .flatpakref files and flatpak+https links</li>
+      <li>GNOME Shell search provider and update notifications</li>
+      <li>Distributor configuration with blocklists and a curated page, compatible with Bazaar</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.m0rf30.Emporio.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/01-explore.png</image>
+      <caption>Explore</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/03-app-gimp.png</image>
+      <caption>An app page</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/09-queue-running.png</image>
+      <caption>The transaction queue</caption>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://github.com/M0Rf30/emporio</url>
+  <url type="bugtracker">https://github.com/M0Rf30/emporio/issues</url>
+  <provides>
+    <id>io.github.m0rf30.Emporio.desktop</id>
+    <mediatype>application/vnd.flatpak.ref</mediatype>
+    <mediatype>x-scheme-handler/flatpak+https</mediatype>
+    <mediatype>x-scheme-handler/flatpak+http</mediatype>
+    <mediatype>x-scheme-handler/appstream</mediatype>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>PackageManager</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-08">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

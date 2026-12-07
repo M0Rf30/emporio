@@ -54,9 +54,16 @@ mod tests {
     use crate::config::{Config, Distribution, Environment};
     use crate::{Installation, Remote, Scope};
 
+    /// A path unique to this call, so parallel tests never share files.
+    fn unique(stem: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("emporio-provider-{}-{n}-{stem}", std::process::id()))
+    }
+
     /// A catalog parsed from appstream XML in a temp directory.
     fn catalog(apps: &[(&str, &str, &str)]) -> Catalog {
-        let dir = std::env::temp_dir().join(format!("emporio-provider-{}-{}", std::process::id(), apps.len()));
+        let dir = unique("catalog");
         let active = dir.join("appstream/test/x86_64/active");
         std::fs::create_dir_all(&active).unwrap();
         let mut xml = String::from("<components version=\"0.16\">");
@@ -77,7 +84,7 @@ mod tests {
 
     fn blocking(ids: &[&str]) -> Distribution {
         let text = format!("blocklists:\n  - block: [{}]\n", ids.join(", "));
-        let path = std::env::temp_dir().join(format!("emporio-provider-blocklist-{}.yaml", std::process::id()));
+        let path = unique("blocklist.yaml");
         std::fs::write(&path, text).unwrap();
         let config = Config { yaml_blocklist_paths: vec![path.clone()], ..Config::default() };
         let dist = Distribution { policy: Policy::load(&config, &Environment::fixed(&["C"], &[])), ..Distribution::default() };

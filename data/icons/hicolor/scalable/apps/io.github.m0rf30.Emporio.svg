@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7a85ea"/>
+      <stop offset="1" stop-color="#4a54b8"/>
+    </linearGradient>
+    <linearGradient id="bag" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dfe2fb"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- shopping bag handle -->
+  <path d="M46 52V44a18 18 0 0 1 36 0v8" fill="none" stroke="#ffffff" stroke-opacity=".85" stroke-width="7" stroke-linecap="round"/>
+  <!-- bag body -->
+  <path d="M33 50h62a4 4 0 0 1 4 4.3l-3.6 44A8 8 0 0 1 87.4 105H40.6a8 8 0 0 1-8-6.7l-3.6-44A4 4 0 0 1 33 50z" fill="url(#bag)"/>
+  <!-- downward arrow: install -->
+  <path d="M64 63v22m-11-9 11 11 11-11" fill="none" stroke="#5e6ad2" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

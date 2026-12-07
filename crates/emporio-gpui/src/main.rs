@@ -1,14 +1,17 @@
 //! emporio: a Flatpak app store on gpui-ce.
 
+mod addons;
 mod app;
 mod assets;
 mod curated;
 mod daemon;
+mod details;
 mod explore;
 mod input;
 mod lists;
 mod markdown;
 mod page;
+mod safety;
 mod shell;
 mod store;
 mod theme;
