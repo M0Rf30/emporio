@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Emporio (background)
+Comment=Check for Flatpak updates and answer shell searches
+Exec=emporio --no-window
+Icon=system-software-install
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,3 @@
+# One app id per line. Blocked unconditionally, before the YAML rules are looked at.
+org.videolan.VLC
+com.discordapp.Discord

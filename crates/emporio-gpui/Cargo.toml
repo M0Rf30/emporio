@@ -1,0 +1,22 @@
+[package]
+name = "emporio-gpui"
+description = "emporio: a Flatpak app store on gpui-ce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "emporio"
+path = "src/main.rs"
+
+[dependencies]
+emporio-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+tracing-subscriber.workspace = true
+gpui_ce_elements = "0.3.0"
+palette = "0.7"
+futures = "0.3"
+zbus = "5"

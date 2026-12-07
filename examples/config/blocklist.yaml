@@ -1,0 +1,28 @@
+blocklists:
+  # Hide a few apps outright; plain ids are literal, *-regex entries match the whole id
+  - priority: 0
+    block:
+      - com.google.Chrome
+      - com.brave.Browser
+    block-regex:
+      - com\.valvesoftware\..*
+  # Lower number = stronger. This keeps Steam Link visible although the rule above blocks it
+  - priority: -1
+    allow:
+      - com.valvesoftware.SteamLink
+  # Only where KDE is the desktop
+  - priority: 0
+    conditions:
+      - match-envvar:
+          var: XDG_CURRENT_DESKTOP
+          regex: KDE
+    block:
+      - org.gnome.Boxes
+  # Everywhere except English-speaking locales
+  - priority: 0
+    conditions:
+      - match-locale:
+          regex: en.*
+        post-process: invert
+    block:
+      - org.mozilla.Thunderbird

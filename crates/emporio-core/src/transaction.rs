@@ -1,0 +1,427 @@
+//! Install, update and uninstall through the `flatpak` CLI.
+//!
+//! Runs `flatpak <verb> -y --<scope> ...` with a C.UTF-8 locale (untranslated messages, but
+//! the `…` and bar glyphs stay representable) and piped stdout; when stdout is not a tty,
+//! `flatpak` prints each new operation as `Installing 2/3…` and each progress tick as its own
+//! line ending in `NN%` (optionally followed by a speed), which we parse into [`Event`]s.
+//! Inside a Flatpak sandbox the command goes through `flatpak-spawn --host`.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use crate::install::installations;
+use crate::{Error, RefKind, Result, Scope, Update};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Install { remote: String, id: String, branch: String, scope: Scope },
+    /// Empty `ids` updates everything in `scope`.
+    Update { ids: Vec<String>, scope: Scope },
+    Uninstall { id: String, branch: String, scope: Scope },
+    /// `flatpak install --from <file>` for a `.flatpakref` (which adds the remotes it needs);
+    /// `id` is the file's `Name`.
+    InstallRef { file: PathBuf, id: String, scope: Scope },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Operation `index` (1-based) of `total` started, e.g. `Installing 2/3…`.
+    Step { index: u32, total: u32, label: String },
+    Progress { percent: u8, speed: Option<String> },
+    /// Any other output line.
+    Log(String),
+    /// Process exited; `Err` carries flatpak's `error:` line.
+    Finished(std::result::Result<(), String>),
+}
+
+struct Shared {
+    child: Mutex<Child>,
+    cancelled: AtomicBool,
+}
+
+/// A running `flatpak` process. Iterating blocks for the next event and ends after
+/// [`Event::Finished`].
+pub struct Running {
+    events: Receiver<Event>,
+    shared: Arc<Shared>,
+    last_error: Option<String>,
+    finished: bool,
+}
+
+/// Kills the process from another thread.
+#[derive(Clone)]
+pub struct Canceller {
+    shared: Arc<Shared>,
+}
+
+impl Canceller {
+    pub fn cancel(&self) {
+        self.shared.cancelled.store(true, Ordering::SeqCst);
+        // Already exited is fine: there is nothing left to kill.
+        let _ = self.shared.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    }
+}
+
+impl Running {
+    pub fn canceller(&self) -> Canceller {
+        Canceller { shared: self.shared.clone() }
+    }
+
+    fn finish(&mut self) -> Event {
+        self.finished = true;
+        if self.shared.cancelled.load(Ordering::SeqCst) {
+            return Event::Finished(Err("Cancelled".to_string()));
+        }
+        let status = self.shared.child.lock().unwrap_or_else(|e| e.into_inner()).wait();
+        Event::Finished(match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(self.last_error.take().unwrap_or_else(|| exit_message(status))),
+            Err(e) => Err(e.to_string()),
+        })
+    }
+}
+
+fn exit_message(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("flatpak exited with status {code}"),
+        None => "flatpak was terminated by a signal".to_string(),
+    }
+}
+
+impl Iterator for Running {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Event> {
+        if self.finished {
+            return None;
+        }
+        // After a cancel the pipes may stay open through grandchildren; do not wait for them.
+        if self.shared.cancelled.load(Ordering::SeqCst) {
+            return Some(self.finish());
+        }
+        // Both pipe readers hang up when the process closes its output.
+        match self.events.recv() {
+            Ok(event) => {
+                if let Event::Log(line) = &event
+                    && let Some(message) = error_message(line)
+                {
+                    self.last_error = Some(message.to_string());
+                }
+                Some(event)
+            }
+            Err(_) => Some(self.finish()),
+        }
+    }
+}
+
+const LOCALE: &str = "C.UTF-8";
+
+fn sandboxed() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
+/// `flatpak <args>`, through `flatpak-spawn --host` inside a sandbox.
+fn flatpak_command(args: &[String]) -> Command {
+    let mut command = if sandboxed() {
+        let mut c = Command::new("flatpak-spawn");
+        c.args(["--host", "--watch-bus", &format!("--env=LC_ALL={LOCALE}"), "flatpak"]);
+        c
+    } else {
+        Command::new("flatpak")
+    };
+    command.args(args).env("LC_ALL", LOCALE).env_remove("LANGUAGE");
+    command
+}
+
+fn scope_flag(scope: Scope) -> &'static str {
+    match scope {
+        Scope::User => "--user",
+        Scope::System => "--system",
+    }
+}
+
+fn argv(op: &Op) -> Vec<String> {
+    match op {
+        Op::Install { remote, id, branch, scope } => {
+            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), remote.clone(), format!("{id}//{branch}")]
+        }
+        Op::Update { ids, scope } => {
+            let mut args = vec!["update".to_string(), "-y".into(), scope_flag(*scope).into()];
+            args.extend(ids.iter().cloned());
+            args
+        }
+        Op::InstallRef { file, scope, .. } => {
+            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), "--from".into(), file.to_string_lossy().into_owned()]
+        }
+        Op::Uninstall { id, branch, scope } => {
+            vec!["uninstall".into(), "-y".into(), scope_flag(*scope).into(), format!("{id}//{branch}")]
+        }
+    }
+}
+
+fn spawn_error(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::Flatpak("the flatpak command was not found".to_string())
+    } else {
+        Error::Io(e)
+    }
+}
+
+/// Forwards each output line of `reader` as an [`Event`] until EOF.
+fn pump(reader: impl Read, events: Sender<Event>) {
+    for line in BufReader::new(reader).split(b'\n').map_while(|l| l.ok()) {
+        let line = String::from_utf8_lossy(&line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if events.send(parse_line(&line)).is_err() {
+            break;
+        }
+    }
+}
+
+pub fn spawn(op: &Op) -> Result<Running> {
+    let mut child = flatpak_command(&argv(op))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let (tx, events) = channel();
+    if let Some(stdout) = child.stdout.take() {
+        let tx = tx.clone();
+        thread::spawn(move || pump(stdout, tx));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || pump(stderr, tx));
+    }
+    Ok(Running {
+        events,
+        shared: Arc::new(Shared { child: Mutex::new(child), cancelled: AtomicBool::new(false) }),
+        last_error: None,
+        finished: false,
+    })
+}
+
+const VERBS: [&str; 3] = ["Installing", "Updating", "Uninstalling"];
+
+/// Classifies one line of non-tty `flatpak` output (see `app/flatpak-cli-transaction.c`):
+/// `Installing 2/3…`, `Installing 2/3… ████▌     45%  1.2 MB/s`, or anything else.
+fn parse_line(line: &str) -> Event {
+    let line = line.trim_end();
+    let Some(verb) = VERBS.iter().find(|v| line.starts_with(**v)) else {
+        return Event::Log(line.to_string());
+    };
+    let Some((label, rest)) = line.split_once('…').map(|(head, rest)| (&line[..head.len() + '…'.len_utf8()], rest)) else {
+        return Event::Log(line.to_string());
+    };
+    let counts = &label[verb.len()..label.len() - '…'.len_utf8()];
+    let (index, total) = match counts.trim().split_once('/') {
+        Some((i, t)) => match (i.parse(), t.parse()) {
+            (Ok(i), Ok(t)) => (i, t),
+            _ => return Event::Log(line.to_string()),
+        },
+        None if counts.is_empty() => (1, 1),
+        None => return Event::Log(line.to_string()),
+    };
+    if rest.is_empty() {
+        return Event::Step { index, total, label: label.to_string() };
+    }
+    parse_progress(rest).unwrap_or_else(|| Event::Log(line.to_string()))
+}
+
+/// `" ████▌     45%  1.2 MB/s"`: a bar of block glyphs and spaces, `%3d%%`, optional speed.
+fn parse_progress(rest: &str) -> Option<Event> {
+    const BAR: &str = " █▏▎▍▌▋▊▉";
+    let (before, after) = rest.split_once('%')?;
+    let digits = before.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let (bar, percent) = before.split_at(before.len() - digits);
+    if digits == 0 || !bar.starts_with(' ') || !bar.chars().all(|c| BAR.contains(c)) {
+        return None;
+    }
+    let speed = after.strip_prefix("  ").map(str::trim).filter(|s| !s.is_empty());
+    if !after.is_empty() && speed.is_none() {
+        return None;
+    }
+    Some(Event::Progress { percent: percent.parse::<u32>().ok()?.min(100) as u8, speed: speed.map(str::to_string) })
+}
+
+/// The message of an `error: ...` / `Error: ...` line.
+fn error_message(line: &str) -> Option<&str> {
+    line.strip_prefix("error: ").or_else(|| line.strip_prefix("Error: "))
+}
+
+/// Refs with pending updates across both scopes
+/// (`flatpak remote-ls --updates --<scope> --columns=...`).
+pub fn updates() -> Result<Vec<Update>> {
+    let mut all = Vec::new();
+    for installation in installations() {
+        let args: Vec<String> = [
+            "remote-ls",
+            "--updates",
+            scope_flag(installation.scope),
+            "--columns=ref,origin,download-size",
+        ]
+        .map(String::from)
+        .into();
+        let output = flatpak_command(&args).stdin(Stdio::null()).output().map_err(spawn_error)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = stderr.lines().rev().find_map(error_message).unwrap_or_else(|| stderr.trim());
+            return Err(Error::Flatpak(message.to_string()));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        all.extend(stdout.lines().filter_map(|line| parse_update(line, installation.scope)));
+    }
+    Ok(all)
+}
+
+/// One tab-separated `ref  origin  download-size` row of `remote-ls`.
+fn parse_update(line: &str, scope: Scope) -> Option<Update> {
+    let mut columns = line.split('\t');
+    let mut parts = columns.next()?.trim().split('/');
+    let kind = match parts.next()? {
+        "app" => RefKind::App,
+        "runtime" => RefKind::Runtime,
+        _ => return None,
+    };
+    let (id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?);
+    let remote = columns.next()?.trim();
+    Some(Update {
+        scope,
+        kind,
+        id: id.to_string(),
+        arch: arch.to_string(),
+        branch: branch.to_string(),
+        remote: remote.to_string(),
+        download_size: columns.next().and_then(parse_size),
+    })
+}
+
+/// Parses `g_format_size` output (`1.2 MB`, `512 bytes`, `< 1 kB`) into bytes.
+fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim().trim_start_matches('<').trim();
+    let (number, unit) = text.split_once(char::is_whitespace)?;
+    let unit = unit.trim();
+    let scale: f64 = match unit {
+        "byte" | "bytes" => 1.0,
+        "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    Some((number.parse::<f64>().ok()? * scale).round() as u64)
+}
+
+/// Starts an installed app detached (`flatpak run <id>`).
+pub fn launch(id: &str, scope: Scope) -> Result<()> {
+    let args = ["run".to_string(), scope_flag(scope).to_string(), id.to_string()];
+    let mut child = flatpak_command(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(spawn_error)?;
+    // Reap it when the app exits.
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Whether the `flatpak` binary is reachable (on the host when sandboxed).
+pub fn available() -> bool {
+    flatpak_command(&["--version".to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(index: u32, total: u32, label: &str) -> Event {
+        Event::Step { index, total, label: label.to_string() }
+    }
+
+    #[test]
+    fn parses_steps() {
+        assert_eq!(parse_line("Installing…"), step(1, 1, "Installing…"));
+        assert_eq!(parse_line("Installing 2/3…"), step(2, 3, "Installing 2/3…"));
+        assert_eq!(parse_line("Updating 1/12…"), step(1, 12, "Updating 1/12…"));
+        assert_eq!(parse_line("Uninstalling…"), step(1, 1, "Uninstalling…"));
+    }
+
+    #[test]
+    fn parses_progress() {
+        assert_eq!(
+            parse_line("Installing 2/3… ████████▌           42%"),
+            Event::Progress { percent: 42, speed: None }
+        );
+        assert_eq!(
+            parse_line("Installing… ████████████████████ 100%  1.2 MB/s"),
+            Event::Progress { percent: 100, speed: Some("1.2 MB/s".into()) }
+        );
+        assert_eq!(
+            parse_line("Updating 1/2… ▏                    5%  356.4 kB/s  12 seconds"),
+            Event::Progress { percent: 5, speed: Some("356.4 kB/s  12 seconds".into()) }
+        );
+        assert_eq!(
+            parse_line("Uninstalling… ▉                     0%"),
+            Event::Progress { percent: 0, speed: None }
+        );
+    }
+
+    #[test]
+    fn other_lines_are_logs() {
+        for line in [
+            "Looking for matches…",
+            "Installing the thing at 50% off",
+            "Installing org.x.App… 50%",
+            "Warning: org.x.App already installed",
+            "error: Failed to install org.x.App: boom",
+        ] {
+            assert_eq!(parse_line(line), Event::Log(line.to_string()), "{line}");
+        }
+    }
+
+    #[test]
+    fn error_lines() {
+        assert_eq!(error_message("error: Failed to install org.x.App: boom"), Some("Failed to install org.x.App: boom"));
+        assert_eq!(error_message("Error: Not enough disk space"), Some("Not enough disk space"));
+        assert_eq!(error_message("Installing…"), None);
+    }
+
+    #[test]
+    fn builds_argv() {
+        let install = Op::Install { remote: "flathub".into(), id: "org.gimp.GIMP".into(), branch: "stable".into(), scope: Scope::User };
+        assert_eq!(argv(&install), ["install", "-y", "--user", "flathub", "org.gimp.GIMP//stable"]);
+        let from = Op::InstallRef { file: "/tmp/gimp.flatpakref".into(), id: "org.gimp.GIMP".into(), scope: Scope::User };
+        assert_eq!(argv(&from), ["install", "-y", "--user", "--from", "/tmp/gimp.flatpakref"]);
+        assert_eq!(argv(&Op::Update { ids: vec![], scope: Scope::System }), ["update", "-y", "--system"]);
+        assert_eq!(
+            argv(&Op::Update { ids: vec!["a".into(), "b".into()], scope: Scope::User }),
+            ["update", "-y", "--user", "a", "b"]
+        );
+        let uninstall = Op::Uninstall { id: "org.x.App".into(), branch: "beta".into(), scope: Scope::System };
+        assert_eq!(argv(&uninstall), ["uninstall", "-y", "--system", "org.x.App//beta"]);
+    }
+
+    #[test]
+    fn parses_update_rows() {
+        let u = parse_update("app/org.gimp.GIMP/x86_64/stable\tflathub\t12.3\u{a0}MB", Scope::User).unwrap();
+        assert_eq!((u.kind, u.id.as_str(), u.arch.as_str(), u.branch.as_str()), (RefKind::App, "org.gimp.GIMP", "x86_64", "stable"));
+        assert_eq!(u.remote, "flathub");
+        assert_eq!(u.download_size, Some(12_300_000));
+        let r = parse_update("runtime/org.gnome.Platform/x86_64/47\tflathub\t512 bytes", Scope::System).unwrap();
+        assert_eq!((r.kind, r.scope, r.download_size), (RefKind::Runtime, Scope::System, Some(512)));
+        assert!(parse_update("garbage", Scope::User).is_none());
+    }
+}

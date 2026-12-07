@@ -1,0 +1,162 @@
+# emporio
+
+A Flatpak app store in Rust on gpui-ce, modelled on [Bazaar](https://github.com/bazaar-org/bazaar)
+(GTK4/libadwaita, C, libflatpak).
+
+## Goals
+
+- Browse, search, install, update and remove Flatpak apps from every configured remote.
+- Fast: the catalog loads from the local appstream cache and search runs in-process as you type.
+- No GLib/libflatpak/libostree in the process: Rust code only, plus gpui-ce's own system libraries.
+
+## Backend: how "pure Rust" talks to Flatpak
+
+Only libflatpak (C) exposes the full transaction API that Bazaar uses. emporio splits the work:
+
+| Need | Source | Why |
+|---|---|---|
+| Installations, remotes | `~/.local/share/flatpak`, `/var/lib/flatpak`: `repo/config` keyfile | Plain files; no daemon |
+| Installed refs | `{app,runtime}/<id>/<arch>/<branch>/active` + `metadata` keyfile + `deploy` (origin at offset 0) | Plain files |
+| Catalog | `appstream/<remote>/<arch>/active/appstream.xml.gz` + cached `icons/` | flatpak keeps it up to date; works offline |
+| Explore (popular, trending, new, updated) | `https://flathub.org/api/v2` | Same data Bazaar shows |
+| Install / update / uninstall | `flatpak` CLI, `LC_ALL=C`, piped stdout | Without a tty, the CLI prints one line per operation (`Installing 2/3…`) and per progress tick (`… 42%  1.2 MB/s`), which can be parsed. System scope authorizes through polkit as usual |
+| Pending updates | `flatpak remote-ls --updates` | Needs remote summaries; the CLI already fetches and verifies them |
+
+When emporio itself runs as a Flatpak, every CLI call goes through `flatpak-spawn --host`, and
+the host installations are read via `--filesystem=host:ro` / `/run/host`.
+
+Not done in Rust: OSTree pulls and GPG verification. Reimplementing them would duplicate
+flatpak's security-critical code for no user-visible gain.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  ui[emporio-gpui] -->|background executor| core[emporio-core]
+  core --> disk[(installations: repo/config, deploys, appstream)]
+  core --> api[Flathub API]
+  core --> cli[flatpak CLI]
+  core --> cache[(image cache)]
+```
+
+- `emporio-core`: blocking APIs, no UI types: `install`, `appstream::Catalog`, `flathub`,
+  `transaction`, `images`, `keyfile`, `flatpakref`, `provider` (search provider results),
+  `config` (distributor configuration).
+- `emporio-gpui`: one window with a sidebar (Explore, Curated when configured, Installed,
+  Updates, Queue), a search field, app pages and a transaction queue that runs one `flatpak`
+  process at a time. `daemon` owns the D-Bus side (below); the store lives at application
+  level, so it keeps working with no window.
+
+## Background service
+
+```
+emporio [--no-window] [--search QUERY] [PATH|URI]...
+```
+
+The first instance takes `io.github.m0rf30.Emporio` on the session bus (zbus, on its own
+executor thread). Any later invocation sends its arguments to it and exits: no arguments
+calls `Activate()` (window shown or raised), each `PATH|URI` calls `OpenRef(uri)`, `--search`
+calls `Search(query)`. Relative paths are made absolute first, since the owner runs elsewhere.
+`OpenRef` takes what `flatpakref::normalize` accepts: a path or `file://` URI, an `https://`
+URL, `flatpak+https://` (becomes `https://`) or `appstream:<id>`. Without a session bus the
+app runs as a plain single window.
+
+`--no-window` starts without a window, as `bazaar-daemon` does. Closing the last window quits
+unless the process was started with `--no-window` or `run-in-background: true` is set in the main
+config. `Ctrl+Q` always quits.
+
+| Object | Interface | Calls |
+|---|---|---|
+| `/io/github/m0rf30/Emporio` | `io.github.m0rf30.Emporio` | `Activate()`, `OpenRef(s)`, `Search(s)` |
+| `/io/github/m0rf30/Emporio/SearchProvider` | `org.gnome.Shell.SearchProvider2` | `GetInitialResultSet`, `GetSubsearchResultSet`, `GetResultMetas`, `ActivateResult` (opens the app page), `LaunchSearch` (opens the window on the search) |
+
+**Search provider.** Uses the same `Catalog::search` and blocklist `Policy` as the search
+field, up to 20 results; a request that arrives before the first catalog load waits for it.
+`GetResultMetas` returns `id`, `name`, `description` and `gicon`: the icon's absolute path
+(remote icons are fetched into the image cache first), or the `icon` key with a serialized
+`GBytesIcon` (`('bytes', <ay>)`) when running in a Flatpak sandbox, where the shell cannot read our
+files. Apps without an icon get `application-x-executable`.
+
+**`.flatpakref`.** `core::flatpakref` parses the `[Flatpak Ref]` group (`Name`, `Branch`,
+`Url`, `SuggestRemoteName`, `Title`, `Comment`, `Description`, `Homepage`, `Icon`, `RuntimeRepo`,
+`IsRuntime`, `GPGKey`; names and branches are validated since they end up in URLs). A URL is
+downloaded (1 MiB cap) to `$XDG_CACHE_HOME/emporio/flatpakref/`. The window then opens the app page
+of `Name`, from the catalog, else Flathub, else built from the file itself (third-party repos). While
+that page is open and the app is not installed, Install runs
+`flatpak install -y --user --from <file>` (`Op::InstallRef`); flatpak adds the remotes the file names.
+
+**Update checks.** The process runs `flatpak remote-ls --updates` every `update-check-interval`
+minutes (config, default 360, 0 = off; changes apply live) and feeds the Updates badge. When a
+check finds refs that were not pending at the previous one, it sends one
+`org.freedesktop.Notifications.Notify` (replacing the last one). The first check after startup
+only notifies in a `--no-window` start.
+
+**Files to install** (`data/`, names follow the desktop id; paths for a `/usr` prefix):
+
+| File | Destination |
+|---|---|
+| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `x-scheme-handler/flatpak+https`, `appstream`) |
+| `io.github.m0rf30.Emporio.service` | `/usr/share/dbus-1/services/` (activates `emporio --no-window` for the first shell search; fix `Exec=` to the binary path) |
+| `io.github.m0rf30.Emporio.search-provider.ini` | `/usr/share/gnome-shell/search-providers/` |
+| `io.github.m0rf30.Emporio.autostart.desktop` | `/etc/xdg/autostart/` (optional: start in the background at login, for update checks) |
+
+To make it the handler: `xdg-mime default io.github.m0rf30.Emporio.desktop application/vnd.flatpak.ref x-scheme-handler/flatpak+https`.
+
+## Distributor configuration
+
+Distributors steer the store with the same files as [Bazaar](https://github.com/bazaar-org/bazaar/blob/main/docs/overview.md),
+so existing configs work unchanged (the file is `emporio/config.yaml` instead of
+`bazaar/config.yaml`).
+
+**Main config.** The first of: `$EMPORIO_CONFIG` (used even if missing), `$XDG_CONFIG_HOME/emporio/config.yaml`,
+`/etc/emporio/config.yaml`, `/run/host/etc/emporio/config.yaml` (Flatpak with `host-etc`).
+Relative paths inside it, and inside the curated files, are relative to the file's directory.
+
+| Key | Effect |
+| --- | --- |
+| `yaml-blocklist-paths`, `txt-blocklist-paths` | blocklists, see below |
+| `curated-config-paths` | files for the Curated page; the sidebar entry exists when this is non-empty |
+| `start-on-curated` | open on Curated instead of Explore |
+| `override-eol-markings` | app ids whose end-of-life warning is not shown on their page |
+| `hide-auto-update-options` | parsed, not used yet: there is no preferences dialog |
+| `run-in-background` | keep running after the last window closes (default `false`) |
+| `update-check-interval` | minutes between update checks in the running process (default `360`, `0` disables) |
+
+**Blocklists** hide apps from Explore, search, categories (and their counts) and Flathub hits.
+Installed apps and their updates are never hidden. Semantics follow Bazaar's C code:
+TXT lists (one id per line, `#` comments, first 2048 ids) are checked first. YAML rules
+(`blocklists:` with `priority`, `conditions`, `allow`, `allow-regex`, `block`, `block-regex`)
+all apply when their conditions hold: `match-envvar` (`var`, `regex`), `match-locale` (`regex`,
+tried against the locale's variants) and `post-process: invert`. Plain ids are literal, `*-regex`
+entries match the whole id, an invalid regex is skipped, a condition regex only has to match
+the start of the value. Per id the lowest priority number among matching `block` rules is compared
+with the lowest among `allow` rules: blocked only if strictly lower. A missing priority is 0.
+
+**Curated page** (`curated.yaml`, any number of files; rows are shown in order). Rows:
+`banner` (`height` 150-400, default 250; `image` with `uri` or `light-uri`/`dark-uri`, `fit`,
+`halign`, `alt`; `light-color`/`dark-color` as a CSS color or `linear-gradient(...)`), `section`
+(`title`, `subtitle` as markdown, `appids`, `list-type: compact|rich`, `overflow-count` with a
+"Show more" chip, `enable-bulk-install`), `featured-carousel` (`appids`, `disable-auto-rotate`;
+it turns every 6 s) and `articles` (`aspect-ratio`, `uri` of a feed, `list` as fallback;
+each article has `title`, `subtitle`, `image`, `uri` of a markdown document). Texts can be a
+string or a map of language to string. `appids` lists use `list:`. Articles are rendered in the
+app (headings, lists, tables, code, quotes, images, links; `![](appstream://id,...)` shows app
+tiles). Blocked or unavailable apps are skipped. A broken curated file is skipped with a
+note on the page; the other files still render. `examples/config/` has a full set.
+
+**Live reload.** The config, blocklists, curated files and the local articles, feeds and images
+they reference are watched (`notify`, 150 ms debounce, parent directories so atomic saves
+are seen). Any change reloads everything: the Curated page, the visible catalog and the
+open articles refresh without restarting; the sidebar entry appears or disappears.
+
+**Not implemented.** `hooks` (shell hooks and their dialogs) and search biases are ignored;
+`bazaar-hook://` tiles in articles are shown but do nothing when clicked.
+
+## Roadmap
+
+1. **Now**: catalog, search, explore, app page, install/update/remove queue with progress, launch.
+2. ~~Background daemon~~ (done): single instance and `--no-window` over zbus, keeps running
+   after the window closes (`run-in-background`), periodic update checks with notifications,
+   `org.gnome.Shell.SearchProvider2`, `.flatpakref` / `flatpak+https` handling.
+3. Flathub login and bookmarks; addons and permissions on the app page.
+4. Packaging as a Flatpak (`flatpak-spawn --host`, host filesystem read access).

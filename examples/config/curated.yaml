@@ -1,0 +1,63 @@
+rows:
+  - banner:
+      height: 200
+      image:
+        uri: images/banner.png
+        fit: cover
+        halign: center
+      dark-color: "#2b1f3d"
+      light-color: "linear-gradient(135deg, #2b1f3d 0%, #778cf7 100%)"
+  - section:
+      title: "Welcome to emporio"
+      subtitle:
+        string: |
+          Discover apps you'll love. Start with [GNOME Calculator](appstream://org.gnome.Calculator).
+      overflow-count: 6
+      appids:
+        list:
+          - org.gnome.Calendar
+          - org.gnome.Contacts
+          - org.gnome.Maps
+          - org.gnome.Calculator
+          - org.gnome.TextEditor
+          - org.gnome.Loupe
+          - org.mozilla.firefox
+          - org.gnome.Boxes
+          - org.gnome.Weather
+  - featured-carousel:
+      appids:
+        list:
+          - org.gimp.GIMP
+          - org.inkscape.Inkscape
+          - org.kde.krita
+  - section:
+      title: "Web Browsers"
+      list-type: rich
+      appids:
+        list:
+          - org.mozilla.firefox
+          - com.google.Chrome  # blocked by blocklist.yaml: not shown
+          - org.chromium.Chromium
+          - io.gitlab.librewolf-community
+  - articles:
+      aspect-ratio: 1.777
+      list:
+        - title: "Getting started"
+          subtitle: "An article from a local markdown file"
+          image: images/article-1.png
+          uri: getting-started.md
+        - title: "Editors' picks"
+          subtitle: "Apps, as tiles"
+          image: images/article-2.png
+          uri: getting-started.md
+  - section:
+      title: "Developer Tools"
+      subtitle:
+        string: Install these to become the *ultimate* developer
+      list-type: rich
+      enable-bulk-install: true
+      appids:
+        list:
+          - org.gnome.Builder
+          - re.sonny.Workbench
+          - me.iepure.devtoolbox

@@ -1,0 +1,900 @@
+//! The catalog: appstream components of every enabled remote, plus search.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use flate2::read::GzDecoder;
+use quick_xml::XmlVersion;
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+use crate::{App, Block, Error, Icon, Installation, Release, Remote, Result, Screenshot, UrlKind};
+
+/// Every app of the given remotes, deduplicated by id (user installation wins, then the
+/// first remote). Missing appstream files are skipped, not errors.
+#[derive(Default)]
+pub struct Catalog {
+    apps: Vec<App>,
+    index: HashMap<String, usize>,
+    /// Lowercased search fields, parallel to `apps`.
+    haystacks: Vec<Haystack>,
+}
+
+struct Haystack {
+    id: String,
+    /// Last dot-separated segment of the id: `gimp` for `org.gimp.GIMP`.
+    id_tail: String,
+    name: String,
+    name_words: Vec<String>,
+    keywords: Vec<String>,
+    summary: String,
+    developer: String,
+}
+
+impl Haystack {
+    fn new(app: &App) -> Haystack {
+        let id = app.id.to_lowercase();
+        let name = app.name.to_lowercase();
+        Haystack {
+            id_tail: id.rsplit('.').next().unwrap_or_default().to_string(),
+            name_words: name
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect(),
+            name,
+            id,
+            keywords: app.keywords.iter().map(|k| k.to_lowercase()).collect(),
+            summary: app.summary.to_lowercase(),
+            developer: app.developer.as_deref().unwrap_or_default().to_lowercase(),
+        }
+    }
+
+    /// How well one search term matches, 0 for no match.
+    fn score(&self, term: &str) -> u32 {
+        if self.id == term || self.name == term {
+            100
+        } else if self.id_tail == term {
+            90
+        } else if self.name.starts_with(term) {
+            80
+        } else if self.name_words.iter().any(|w| w.starts_with(term)) {
+            60
+        } else if self.name.contains(term) {
+            40
+        } else if self.keywords.iter().any(|k| k.contains(term)) {
+            30
+        } else if self.id.contains(term) {
+            25
+        } else if self.summary.contains(term) {
+            20
+        } else if self.developer.contains(term) {
+            10
+        } else {
+            0
+        }
+    }
+}
+
+/// The freedesktop main categories shown in the sidebar.
+const MAIN_CATEGORIES: [&str; 13] = [
+    "AudioVideo", "Audio", "Video", "Development", "Education", "Game", "Graphics", "Network",
+    "Office", "Science", "Settings", "System", "Utility",
+];
+
+impl Catalog {
+    /// Loads `<installation>/appstream/<remote>/<arch>/active/appstream.xml.gz` (or `.xml`)
+    /// for each `(installation, remote)` pair.
+    pub fn load(sources: &[(Installation, Remote)], arch: &str) -> Catalog {
+        let mut ordered: Vec<&(Installation, Remote)> =
+            sources.iter().filter(|(_, remote)| remote.enabled).collect();
+        // Stable: User scope first, otherwise the caller's remote order.
+        ordered.sort_by_key(|(installation, _)| installation.scope != crate::Scope::User);
+
+        let mut catalog = Catalog::default();
+        for (installation, remote) in ordered {
+            let dir = installation.path.join("appstream").join(&remote.name).join(arch).join("active");
+            let file = ["appstream.xml.gz", "appstream.xml"]
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|path| path.is_file());
+            let Some(file) = file else { continue };
+            match Catalog::parse_file(&file, &remote.name) {
+                Ok(apps) => catalog.extend(apps),
+                Err(e) => log::warn!("appstream {}: {e}", file.display()),
+            }
+        }
+        catalog
+    }
+
+    fn extend(&mut self, apps: Vec<App>) {
+        for app in apps {
+            if self.index.contains_key(&app.id) {
+                continue;
+            }
+            self.index.insert(app.id.clone(), self.apps.len());
+            self.haystacks.push(Haystack::new(&app));
+            self.apps.push(app);
+        }
+    }
+
+    /// Parses one appstream file; icons resolve against its `icons/` sibling directory.
+    pub fn parse_file(path: &Path, remote: &str) -> Result<Vec<App>> {
+        let file = BufReader::with_capacity(1 << 16, File::open(path)?);
+        let icon_dir = path.parent().unwrap_or(Path::new(".")).join("icons");
+        if path.extension().is_some_and(|e| e == "gz") {
+            parse(BufReader::with_capacity(1 << 16, GzDecoder::new(file)), &icon_dir, remote)
+        } else {
+            parse(file, &icon_dir, remote)
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.apps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn apps(&self) -> &[App] {
+        &self.apps
+    }
+
+    pub fn get(&self, id: &str) -> Option<&App> {
+        self.index.get(id).map(|&i| &self.apps[i])
+    }
+
+    /// Ranked matches for `query` (case-insensitive; id, name, keywords, summary,
+    /// developer in decreasing weight), best first, at most `limit`. Every
+    /// whitespace-separated term must match somewhere.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
+        let query = query.to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let mut hits: Vec<(u32, usize)> = Vec::new();
+        'apps: for (i, haystack) in self.haystacks.iter().enumerate() {
+            let mut total = 0;
+            for term in &terms {
+                match haystack.score(term) {
+                    0 => continue 'apps,
+                    score => total += score,
+                }
+            }
+            hits.push((total, i));
+        }
+        hits.sort_unstable_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| self.haystacks[a.1].name.cmp(&self.haystacks[b.1].name)).then(a.1.cmp(&b.1))
+        });
+        hits.into_iter().take(limit).map(|(_, i)| &self.apps[i]).collect()
+    }
+
+    /// Distinct main categories (freedesktop main categories only) with app counts,
+    /// most populated first.
+    pub fn categories(&self) -> Vec<(String, usize)> {
+        self.categories_where(|_| true)
+    }
+
+    /// [`Catalog::categories`] counting only the apps `keep` accepts.
+    pub fn categories_where(&self, keep: impl Fn(&App) -> bool) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = MAIN_CATEGORIES
+            .iter()
+            .map(|&category| {
+                let n = self.apps.iter().filter(|a| a.categories.iter().any(|c| c == category) && keep(a)).count();
+                (category.to_string(), n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        counts
+    }
+
+    /// Apps listing `category`, by name.
+    pub fn in_category(&self, category: &str) -> Vec<&App> {
+        let mut apps: Vec<(&str, &App)> = self
+            .haystacks
+            .iter()
+            .zip(&self.apps)
+            .filter(|(_, app)| app.categories.iter().any(|c| c == category))
+            .map(|(h, app)| (h.name.as_str(), app))
+            .collect();
+        apps.sort_by(|a, b| a.0.cmp(b.0));
+        apps.into_iter().map(|(_, app)| app).collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tag {
+    Component,
+    Id,
+    Name,
+    Summary,
+    License,
+    Developer,
+    DeveloperName,
+    Description,
+    P,
+    Ul,
+    Ol,
+    Li,
+    Category,
+    Keyword,
+    Url,
+    Icon,
+    Screenshot,
+    Caption,
+    Image,
+    Release,
+    Bundle,
+    Value,
+    Other,
+}
+
+impl Tag {
+    fn of(name: &str) -> Tag {
+        match name {
+            "component" => Tag::Component,
+            "id" => Tag::Id,
+            "name" => Tag::Name,
+            "summary" => Tag::Summary,
+            "project_license" => Tag::License,
+            "developer" => Tag::Developer,
+            "developer_name" => Tag::DeveloperName,
+            "description" => Tag::Description,
+            "p" => Tag::P,
+            "ul" => Tag::Ul,
+            "ol" => Tag::Ol,
+            "li" => Tag::Li,
+            "category" => Tag::Category,
+            "keyword" => Tag::Keyword,
+            "url" => Tag::Url,
+            "icon" => Tag::Icon,
+            "screenshot" => Tag::Screenshot,
+            "caption" => Tag::Caption,
+            "image" => Tag::Image,
+            "release" => Tag::Release,
+            "bundle" => Tag::Bundle,
+            "value" => Tag::Value,
+            _ => Tag::Other,
+        }
+    }
+
+    /// Tags whose text content is read.
+    fn collects_text(self) -> bool {
+        matches!(
+            self,
+            Tag::Id
+                | Tag::Name
+                | Tag::Summary
+                | Tag::License
+                | Tag::DeveloperName
+                | Tag::P
+                | Tag::Li
+                | Tag::Category
+                | Tag::Keyword
+                | Tag::Url
+                | Tag::Icon
+                | Tag::Caption
+                | Tag::Image
+                | Tag::Bundle
+                | Tag::Value
+        )
+    }
+
+    /// Tags whose attributes are read.
+    fn has_attrs(self) -> bool {
+        matches!(
+            self,
+            Tag::Component
+                | Tag::Url
+                | Tag::Icon
+                | Tag::Screenshot
+                | Tag::Image
+                | Tag::Release
+                | Tag::Bundle
+                | Tag::Value
+        )
+    }
+}
+
+#[derive(Default)]
+struct Attrs {
+    kind: Option<String>,
+    width: Option<String>,
+    height: Option<String>,
+    scale: Option<String>,
+    key: Option<String>,
+    runtime: Option<String>,
+    version: Option<String>,
+    timestamp: Option<String>,
+    date: Option<String>,
+}
+
+impl Attrs {
+    fn read(e: &BytesStart<'_>) -> Attrs {
+        let mut attrs = Attrs::default();
+        for attr in e.attributes().flatten() {
+            let slot = match attr.key.as_ref() {
+                "type" => &mut attrs.kind,
+                "width" => &mut attrs.width,
+                "height" => &mut attrs.height,
+                "scale" => &mut attrs.scale,
+                "key" => &mut attrs.key,
+                "runtime" => &mut attrs.runtime,
+                "version" => &mut attrs.version,
+                "timestamp" => &mut attrs.timestamp,
+                "date" => &mut attrs.date,
+                _ => continue,
+            };
+            if let Ok(value) = attr.normalized_value(XmlVersion::Implicit1_0) {
+                *slot = Some(value.into_owned());
+            }
+        }
+        attrs
+    }
+
+    fn width(&self) -> u32 {
+        self.width.as_deref().and_then(|w| w.parse().ok()).unwrap_or(0)
+    }
+
+    fn height(&self) -> u32 {
+        self.height.as_deref().and_then(|h| h.parse().ok()).unwrap_or(0)
+    }
+
+    /// Scale 1 (or unspecified).
+    fn unscaled(&self) -> bool {
+        self.scale.as_deref().is_none_or(|s| s == "1")
+    }
+}
+
+#[derive(Default)]
+struct ShotBuilder {
+    default: bool,
+    caption: Option<String>,
+    /// `(is_source, width, url)`
+    images: Vec<(bool, u32, String)>,
+}
+
+impl ShotBuilder {
+    fn finish(self) -> Option<(bool, Screenshot)> {
+        let full = self
+            .images
+            .iter()
+            .filter(|i| i.0)
+            .max_by_key(|i| i.1)
+            .or_else(|| self.images.iter().max_by_key(|i| i.1))?
+            .2
+            .clone();
+        let thumbnail = self
+            .images
+            .iter()
+            .filter(|i| !i.0 && i.1 >= 224)
+            .min_by_key(|i| i.1)
+            .map(|i| i.2.clone());
+        Some((self.default, Screenshot { caption: self.caption, full, thumbnail }))
+    }
+}
+
+/// An app being assembled from one `<component>`.
+#[derive(Default)]
+struct Builder {
+    app: App,
+    /// `(width, height, file)` of `type="cached"` icons.
+    cached_icons: Vec<(u32, u32, String)>,
+    remote_icon: Option<String>,
+    shot: ShotBuilder,
+    /// `(is_default, screenshot)`
+    shots: Vec<(bool, Screenshot)>,
+    blocks: Vec<Block>,
+    list: Option<(bool, Vec<String>)>,
+    release_description: Vec<Block>,
+}
+
+fn collapse(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn url_kind(kind: &str) -> UrlKind {
+    match kind {
+        "homepage" => UrlKind::Homepage,
+        "bugtracker" => UrlKind::BugTracker,
+        "donation" => UrlKind::Donation,
+        "help" => UrlKind::Help,
+        "translate" => UrlKind::Translate,
+        "vcs-browser" => UrlKind::VcsBrowser,
+        "contact" => UrlKind::Contact,
+        _ => UrlKind::Other,
+    }
+}
+
+/// Seconds since the epoch of `YYYY-MM-DD` (UTC midnight).
+fn parse_date(date: &str) -> Option<i64> {
+    let mut parts = date.get(..10)?.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400)
+}
+
+impl Builder {
+    fn end(&mut self, tag: Tag, parent: Option<Tag>, attrs: &Attrs, text: &str) {
+        match tag {
+            // Only the component's own <id>, not <provides><id> or similar.
+            Tag::Id if parent == Some(Tag::Component) => {
+                let id = text.trim();
+                self.app.id = id.strip_suffix(".desktop").unwrap_or(id).to_string();
+            }
+            Tag::Name if parent == Some(Tag::Developer) => self.app.developer = Some(collapse(text)),
+            Tag::Name if parent == Some(Tag::Component) => self.app.name = collapse(text),
+            Tag::Summary => self.app.summary = collapse(text),
+            Tag::License => self.app.license = Some(text.trim().to_string()),
+            Tag::DeveloperName => {
+                if self.app.developer.is_none() {
+                    self.app.developer = Some(collapse(text));
+                }
+            }
+            Tag::P => {
+                let paragraph = collapse(text);
+                if !paragraph.is_empty() {
+                    self.blocks.push(Block::Paragraph(paragraph));
+                }
+            }
+            Tag::Ul | Tag::Ol => {
+                if let Some((ordered, items)) = self.list.take()
+                    && !items.is_empty()
+                {
+                    self.blocks.push(Block::List { ordered, items });
+                }
+            }
+            Tag::Li => {
+                let item = collapse(text);
+                if let Some((_, items)) = &mut self.list
+                    && !item.is_empty()
+                {
+                    items.push(item);
+                }
+            }
+            Tag::Description => {
+                let blocks = std::mem::take(&mut self.blocks);
+                if parent == Some(Tag::Release) {
+                    self.release_description = blocks;
+                } else {
+                    self.app.description = blocks;
+                }
+            }
+            Tag::Category => self.app.categories.push(text.trim().to_string()),
+            Tag::Keyword => self.app.keywords.push(collapse(text)),
+            Tag::Url => {
+                let url = text.trim();
+                if !url.is_empty() {
+                    self.app.urls.push((url_kind(attrs.kind.as_deref().unwrap_or_default()), url.to_string()));
+                }
+            }
+            Tag::Icon => self.end_icon(attrs, text.trim()),
+            Tag::Caption => self.shot.caption = Some(collapse(text)),
+            Tag::Image => {
+                let url = text.trim();
+                if !url.is_empty() {
+                    let source = attrs.kind.as_deref() != Some("thumbnail");
+                    self.shot.images.push((source, attrs.width(), url.to_string()));
+                }
+            }
+            Tag::Screenshot => {
+                let mut shot = std::mem::take(&mut self.shot);
+                shot.default = attrs.kind.as_deref() == Some("default");
+                if let Some(done) = shot.finish() {
+                    self.shots.push(done);
+                }
+            }
+            Tag::Release => {
+                let timestamp = attrs
+                    .timestamp
+                    .as_deref()
+                    .and_then(|t| t.parse().ok())
+                    .or_else(|| attrs.date.as_deref().and_then(parse_date));
+                self.app.releases.push(Release {
+                    version: attrs.version.clone().unwrap_or_default(),
+                    timestamp,
+                    description: std::mem::take(&mut self.release_description),
+                });
+            }
+            Tag::Bundle => {
+                if attrs.kind.as_deref() == Some("flatpak") {
+                    self.app.bundle = Some(text.trim().to_string());
+                    self.app.runtime = attrs.runtime.clone();
+                }
+            }
+            Tag::Value => {
+                if attrs.key.as_deref() == Some("flathub::verification::verified") {
+                    self.app.verified = text.trim() == "true";
+                }
+            }
+            Tag::Id | Tag::Name | Tag::Component | Tag::Developer | Tag::Other => {}
+        }
+    }
+
+    fn end_icon(&mut self, attrs: &Attrs, text: &str) {
+        if text.is_empty() || !attrs.unscaled() {
+            return;
+        }
+        match attrs.kind.as_deref() {
+            Some("cached") => self.cached_icons.push((attrs.width(), attrs.height(), text.to_string())),
+            Some("remote") if self.remote_icon.is_none() => self.remote_icon = Some(text.to_string()),
+            _ => {}
+        }
+    }
+
+    fn finish(mut self, icon_dir: &Path, remote: &str) -> Option<App> {
+        if self.app.id.is_empty() {
+            return None;
+        }
+        self.app.remote = remote.to_string();
+        self.app.icon = [128, 64]
+            .iter()
+            .find_map(|&size| {
+                let (w, h, file) = self.cached_icons.iter().find(|i| i.0 == size)?;
+                let path = icon_dir.join(format!("{w}x{h}")).join(file);
+                path.is_file().then_some(Icon::Local(path))
+            })
+            .or(self.remote_icon.map(Icon::Remote));
+        // `type="default"` first, otherwise file order.
+        self.shots.sort_by_key(|(default, _)| !default);
+        self.app.screenshots = self.shots.into_iter().map(|(_, s)| s).collect();
+        self.app.releases.sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
+        Some(self.app)
+    }
+}
+
+/// Flattens an HTML description (as served by the Flathub API) into blocks.
+pub(crate) fn description_blocks(html: &str) -> Vec<Block> {
+    let xml = format!(
+        "<components><component type=\"desktop-application\"><id>x</id>\
+         <description>{html}</description></component></components>"
+    );
+    match parse(xml.as_bytes(), Path::new(""), "") {
+        Ok(mut apps) => apps.pop().map(|a| a.description).unwrap_or_default(),
+        Err(e) => {
+            log::warn!("description markup: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Component types the store lists.
+fn is_application(kind: Option<&str>) -> bool {
+    matches!(kind, Some("desktop-application" | "desktop" | "console-application"))
+}
+
+/// Streams `reader` (appstream XML), building one [`App`] per application component.
+fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Vec<App>> {
+    let mut reader = Reader::from_reader(reader);
+    let mut buf = Vec::new();
+    let mut apps = Vec::new();
+    let mut builder: Option<Builder> = None;
+    let mut frames: Vec<(Tag, Attrs)> = Vec::new();
+    let mut text = String::new();
+    let mut collecting = false;
+    // Depth inside an element being ignored (translated or non-application).
+    let mut skip = 0usize;
+
+    loop {
+        buf.clear();
+        let event = reader.read_event_into(&mut buf).map_err(|e| Error::Parse(e.to_string()))?;
+        let (start, empty) = match &event {
+            Event::Start(e) => (Some(e), false),
+            Event::Empty(e) => (Some(e), true),
+            _ => (None, false),
+        };
+        if let Some(e) = start {
+            if skip > 0 {
+                if !empty {
+                    skip += 1;
+                }
+                continue;
+            }
+            let tag = Tag::of(e.name().local_name().as_ref());
+            let attrs = if tag.has_attrs() { Attrs::read(e) } else { Attrs::default() };
+            let ignored = match &builder {
+                None if tag == Tag::Component => !is_application(attrs.kind.as_deref()),
+                None => continue,
+                Some(_) => e.attributes_raw().contains("xml:lang"),
+            };
+            if ignored {
+                if !empty {
+                    skip = 1;
+                }
+                continue;
+            }
+            if tag == Tag::Component && builder.is_none() {
+                builder = Some(Builder::default());
+            }
+            let b = builder.as_mut().expect("inside a component");
+            match tag {
+                Tag::Ul | Tag::Ol => b.list = Some((tag == Tag::Ol, Vec::new())),
+                _ if tag.collects_text() => {
+                    text.clear();
+                    collecting = true;
+                }
+                _ => {}
+            }
+            if empty {
+                let parent = frames.last().map(|f| f.0);
+                b.end(tag, parent, &attrs, "");
+                collecting = false;
+                if tag == Tag::Component {
+                    builder = None;
+                }
+            } else {
+                frames.push((tag, attrs));
+            }
+            continue;
+        }
+        match event {
+            Event::End(_) => {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                let Some((tag, attrs)) = frames.pop() else { continue };
+                let parent = frames.last().map(|f| f.0);
+                let Some(b) = builder.as_mut() else { continue };
+                b.end(tag, parent, &attrs, &text);
+                // Inline markup (`<em>`) inside `<p>`/`<li>` is not a frame of interest, so
+                // text keeps accumulating until the enclosing text tag closes.
+                if tag.collects_text() {
+                    collecting = false;
+                }
+                if tag == Tag::Component
+                    && let Some(done) = builder.take().and_then(|b| b.finish(icon_dir, remote))
+                {
+                    apps.push(done);
+                }
+            }
+            Event::Text(t) if collecting && skip == 0 => text.push_str(&t),
+            Event::CData(c) if collecting && skip == 0 => text.push_str(&c),
+            Event::GeneralRef(r) if collecting && skip == 0 => {
+                if let Ok(Some(c)) = r.resolve_char_ref() {
+                    text.push(c);
+                } else {
+                    match &*r {
+                        "amp" => text.push('&'),
+                        "lt" => text.push('<'),
+                        "gt" => text.push('>'),
+                        "quot" => text.push('"'),
+                        "apos" => text.push('\''),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(apps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<components version="0.16" origin="flathub">
+  <component type="desktop-application">
+    <id>org.example.Paint.desktop</id>
+    <provides><id>paint.desktop</id><binary>paint</binary></provides>
+    <name>Paint</name>
+    <name xml:lang="de">Malen</name>
+    <summary>Draw &amp; edit</summary>
+    <summary xml:lang="de">Zeichnen</summary>
+    <project_license>GPL-3.0+</project_license>
+    <developer id="org.example"><name>Example Team</name></developer>
+    <developer_name>Old Team</developer_name>
+    <description>
+      <p>Hello   <em>big</em> <code>world</code>.
+         Second line.</p>
+      <ul><li>One</li><li>Two <em>2</em></li></ul>
+      <ol><li>First</li></ol>
+      <p>Tail</p>
+    </description>
+    <description xml:lang="de"><p>Hallo</p></description>
+    <icon height="64" type="cached" width="64">paint.png</icon>
+    <icon height="128" type="cached" width="128">paint.png</icon>
+    <icon type="stock">paint</icon>
+    <icon height="128" type="remote" width="128">https://example.org/paint.png</icon>
+    <url type="homepage">https://example.org</url>
+    <url type="bugtracker">https://example.org/bugs</url>
+    <url type="vcs-browser">https://example.org/src</url>
+    <url type="faq">https://example.org/faq</url>
+    <categories><category>Graphics</category><category>2DGraphics</category></categories>
+    <keywords><keyword>draw</keyword><keyword xml:lang="de">zeichnen</keyword><keyword>sketch</keyword></keywords>
+    <screenshots>
+      <screenshot>
+        <caption>Other</caption>
+        <image type="source" width="800">https://example.org/other.png</image>
+      </screenshot>
+      <screenshot type="default">
+        <caption>Main window</caption>
+        <image type="source" width="1920">https://example.org/big.png</image>
+        <image type="thumbnail" width="752">https://example.org/752.png</image>
+        <image type="thumbnail" width="224">https://example.org/224.png</image>
+        <image type="thumbnail" width="112">https://example.org/112.png</image>
+      </screenshot>
+    </screenshots>
+    <releases>
+      <release version="1.0" timestamp="1000"/>
+      <release version="2.0" timestamp="300000"><description><p>Big &#x26; new</p></description></release>
+      <release version="1.5" date="1970-01-02"/>
+    </releases>
+    <custom><value key="flathub::verification::verified">true</value></custom>
+    <bundle type="flatpak" runtime="org.gnome.Platform/x86_64/47">app/org.example.Paint/x86_64/stable</bundle>
+  </component>
+  <component type="runtime"><id>org.example.Runtime</id><name>Runtime</name></component>
+  <component type="console-application">
+    <id>org.example.Term</id><name>Term</name>
+    <developer_name>Solo</developer_name>
+    <icon type="remote" width="64" height="64">https://example.org/term.png</icon>
+  </component>
+  <component type="desktop-application"><id>org.example.Paint</id><name>Dup</name></component>
+</components>"#;
+
+    fn parse_fixture(icons: &Path) -> Vec<App> {
+        parse(FIXTURE.as_bytes(), icons, "flathub").unwrap()
+    }
+
+    #[test]
+    fn parses_every_field() {
+        let dir = std::env::temp_dir().join(format!("emporio-appstream-{}", std::process::id()));
+        fs::create_dir_all(dir.join("128x128")).unwrap();
+        fs::write(dir.join("128x128/paint.png"), b"png").unwrap();
+        let apps = parse_fixture(&dir);
+        assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["org.example.Paint", "org.example.Term", "org.example.Paint"]);
+
+        let a = &apps[0];
+        assert_eq!(a.name, "Paint");
+        assert_eq!(a.summary, "Draw & edit");
+        assert_eq!(a.license.as_deref(), Some("GPL-3.0+"));
+        assert_eq!(a.developer.as_deref(), Some("Example Team"));
+        assert_eq!(a.categories, ["Graphics", "2DGraphics"]);
+        assert_eq!(a.keywords, ["draw", "sketch"]);
+        assert_eq!(a.icon, Some(Icon::Local(dir.join("128x128/paint.png"))));
+        assert_eq!(
+            a.urls,
+            [
+                (UrlKind::Homepage, "https://example.org".to_string()),
+                (UrlKind::BugTracker, "https://example.org/bugs".to_string()),
+                (UrlKind::VcsBrowser, "https://example.org/src".to_string()),
+                (UrlKind::Other, "https://example.org/faq".to_string()),
+            ]
+        );
+        assert_eq!(a.bundle.as_deref(), Some("app/org.example.Paint/x86_64/stable"));
+        assert_eq!(a.runtime.as_deref(), Some("org.gnome.Platform/x86_64/47"));
+        assert_eq!(a.branch(), "stable");
+        assert!(a.verified);
+        assert_eq!(a.remote, "flathub");
+
+        assert_eq!(a.screenshots.len(), 2);
+        assert_eq!(a.screenshots[0].caption.as_deref(), Some("Main window"));
+        assert_eq!(a.screenshots[0].full, "https://example.org/big.png");
+        assert_eq!(a.screenshots[0].thumbnail.as_deref(), Some("https://example.org/224.png"));
+        assert_eq!(a.screenshots[1].thumbnail, None);
+
+        let versions: Vec<_> = a.releases.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(versions, ["2.0", "1.5", "1.0"]);
+        assert_eq!(a.releases[0].description, [Block::Paragraph("Big & new".into())]);
+        assert_eq!(a.releases[1].timestamp, Some(86_400));
+
+        let term = &apps[1];
+        assert_eq!(term.developer.as_deref(), Some("Solo"));
+        assert_eq!(term.icon, Some(Icon::Remote("https://example.org/term.png".into())));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flattens_descriptions() {
+        let apps = parse_fixture(Path::new("/nonexistent"));
+        assert_eq!(
+            apps[0].description,
+            [
+                Block::Paragraph("Hello big world. Second line.".into()),
+                Block::List { ordered: false, items: vec!["One".into(), "Two 2".into()] },
+                Block::List { ordered: true, items: vec!["First".into()] },
+                Block::Paragraph("Tail".into()),
+            ]
+        );
+        // No cached file on disk: falls back to the remote URL.
+        assert_eq!(apps[0].icon, Some(Icon::Remote("https://example.org/paint.png".into())));
+    }
+
+    #[test]
+    fn dedupes_first_wins() {
+        let mut catalog = Catalog::default();
+        catalog.extend(parse_fixture(Path::new("/nonexistent")));
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.get("org.example.Paint").unwrap().name, "Paint");
+    }
+
+    fn app(id: &str, name: &str, summary: &str, keywords: &[&str], developer: &str, categories: &[&str]) -> App {
+        App {
+            id: id.into(),
+            name: name.into(),
+            summary: summary.into(),
+            developer: Some(developer.into()),
+            keywords: keywords.iter().map(|k| k.to_string()).collect(),
+            categories: categories.iter().map(|c| c.to_string()).collect(),
+            ..App::default()
+        }
+    }
+
+    fn sample_catalog() -> Catalog {
+        let mut c = Catalog::default();
+        c.extend(vec![
+            app("a.Dev", "Zeta", "mentions gimp inside", &[], "Nobody", &["Utility"]),
+            app("b.Dev", "Image Gimp Tool", "", &[], "", &["Graphics", "Utility"]),
+            app("c.Dev", "Editor", "", &["gimp"], "", &["Graphics"]),
+            app("d.Dev", "Gimpish", "", &[], "", &["Graphics"]),
+            app("e.Dev", "Other", "", &[], "The Gimp Team", &["Game"]),
+            app("org.gimp.GIMP", "GNU Image Manipulation Program", "", &["GIMP"], "", &["Graphics"]),
+            app("f.Dev", "Gimp", "", &[], "", &["Graphics"]),
+        ]);
+        c
+    }
+
+    #[test]
+    fn search_ranking_order() {
+        let c = sample_catalog();
+        let ids: Vec<_> = c.search("GIMP", 20).iter().map(|a| a.id.as_str()).collect();
+        // exact name, id tail, name prefix, word prefix, keyword, summary, developer
+        assert_eq!(ids, ["f.Dev", "org.gimp.GIMP", "d.Dev", "b.Dev", "c.Dev", "a.Dev", "e.Dev"]);
+        assert_eq!(c.search("gimp", 2).len(), 2);
+        assert!(c.search("  ", 5).is_empty());
+    }
+
+    #[test]
+    fn multi_term_requires_every_term() {
+        let c = sample_catalog();
+        let ids: Vec<_> = c.search("image gimp", 20).iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["org.gimp.GIMP", "b.Dev"]);
+        assert!(c.search("gimp zzz", 20).is_empty());
+    }
+
+    #[test]
+    fn categories_main_only_sorted() {
+        let c = sample_catalog();
+        assert_eq!(
+            c.categories(),
+            [("Graphics".to_string(), 5), ("Utility".to_string(), 2), ("Game".to_string(), 1)]
+        );
+        let names: Vec<_> = c.in_category("Utility").iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Image Gimp Tool", "Zeta"]);
+    }
+
+    #[test]
+    #[ignore = "reads the real ~/.local/share/flatpak catalog"]
+    fn real_catalog() {
+        let user = crate::install::installations().into_iter().find(|i| i.scope == crate::Scope::User).unwrap();
+        let sources: Vec<_> =
+            crate::install::remotes(&user).unwrap().into_iter().map(|r| (user.clone(), r)).collect();
+        let start = std::time::Instant::now();
+        let catalog = Catalog::load(&sources, crate::install::default_arch());
+        println!("{} apps in {:?}", catalog.len(), start.elapsed());
+        assert!(catalog.len() > 1000);
+        assert!(!catalog.search("gimp", 5).is_empty());
+    }
+}

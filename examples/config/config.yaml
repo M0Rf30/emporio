@@ -1,0 +1,15 @@
+# emporio distributor configuration, same format as Bazaar's.
+# Point emporio at it with EMPORIO_CONFIG=/path/to/config.yaml, or install it as
+# $XDG_CONFIG_HOME/emporio/config.yaml or /etc/emporio/config.yaml.
+# Relative paths are resolved against this file's directory.
+yaml-blocklist-paths:
+  - blocklist.yaml
+txt-blocklist-paths:
+  - blocklist.txt
+curated-config-paths:
+  - curated.yaml
+start-on-curated: false
+hide-auto-update-options: false
+# Apps whose end-of-life warning is not shown on their page
+override-eol-markings:
+  - com.obsproject.Studio
