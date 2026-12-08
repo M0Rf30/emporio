@@ -126,6 +126,49 @@ The app page shows a Safety section and an Add-ons section, both loaded in the b
 - **Sizes**: installed apps show the size on disk of `active/files`, summed in the background
   (`size`, hard links counted once).
 
+## Permissions page
+
+What Flatseal does, inside the store. "Edit permissions" on the Safety section of an installed
+app (or "Permissions" in the Installed list) opens the editor of that app; the sidebar's
+Permissions entry edits the overrides of every app.
+
+- **Overrides** (`overrides::Editor`): the user's file `overrides/<id>` (or `overrides/global`)
+  in the user installation, the one `flatpak override --user` writes, is read as a layer on top
+  of everything below it: the app's metadata, the system `global` and `<id>` files and the user's
+  `global` (for the global page, only the system `global`). The page lists share, sockets,
+  devices and features as switches (the names flatpak documents, plus any the layers mention),
+  filesystems with Off / Read-only / Read & write / Create, persistent folders, environment
+  variables (set, or unset with `unset-environment`), and session and system bus names with
+  None / See / Talk / Own. Typed entries are checked first (paths as flatpak accepts them,
+  D-Bus names with an optional `.*`, `NAME=value`).
+- A change is written at once. A setting equal to the layers below is dropped from the file, so
+  the file only holds real changes; when nothing is left it is deleted. Keys and groups emporio
+  does not edit are kept. "Reset" deletes the file, like `flatpak override --reset`. Each row
+  shows a "changed" mark when the user's file mentions it, and the app page shows the Safety
+  rating of the result. System overrides are read, never written (they need root).
+- **Portals** (`portal`, `portal_store`): the answers xdg-desktop-portal stores per app in
+  `org.freedesktop.impl.portal.PermissionStore` (run in the background, notifications, camera,
+  microphone, speakers, location, screenshots) as Ask / Allow / Deny. Ask deletes the entry, so
+  the portal asks again.
+- **Updates that ask for more** (`overrides::update_grants`): for each pending app update the
+  Updates page runs `flatpak remote-info --show-metadata` and compares the new metadata with the
+  installed one, overrides applied to both. New shares, sockets, devices, features, paths (or
+  write access to a read-only one) and higher bus policies are listed under the update, with
+  "Update, keep restricted": it writes overrides that take exactly those away, then queues the
+  update.
+
+## Repositories page
+
+The sidebar's Repositories entry lists the remotes of the user and system installations. Each
+change is a queued `flatpak` command, so the system installation goes through polkit as usual,
+and the remotes and catalog (with fresh appstream) are read again when it ends:
+
+- switch a remote on or off: `remote-modify --enable|--disable`;
+- remove one: `remote-delete`, with `--force` when apps are installed from it (the button says
+  how many go with it);
+- add one from a `.flatpakrepo` URL or file: `remote-add --if-not-exists`, named after the file
+  unless a name is given; "Add Flathub" appears while no remote points at Flathub.
+
 ## Flathub account and bookmarks
 
 `emporio_core::account` talks to the Flathub API (`/auth/*`, `/favorites/*`), the same
@@ -226,6 +269,8 @@ open articles refresh without restarting; the sidebar entry appears or disappear
 3. ~~Flathub login and bookmarks~~ (done): see "Flathub account and bookmarks" below.
    ~~Addons and permissions on the app page~~ (done): see "Safety and add-ons" below.
 4. ~~Packaging as a Flatpak~~ (done): `packaging/` manifest, see below.
+5. ~~Permission overrides, portal permissions, new permissions of updates~~ (done): see
+   "Permissions page" above.
 
 ## Flatpak packaging
 
@@ -241,7 +286,9 @@ flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0r
 Permissions: Wayland, fallback X11, IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
 `own-name=io.github.m0rf30.Emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
-`host-etc` (distributor config in `/run/host/etc/emporio/`). Sandbox detection is
+`host-etc` (distributor config in `/run/host/etc/emporio/`), writable
+`xdg-data/flatpak/overrides` and `talk-name=org.freedesktop.impl.portal.PermissionStore` (the
+Permissions page). Sandbox detection is
 `/.flatpak-info`. Transactions run with `--watch-bus` (a cancel or quit stops the host process);
 launching an app does not, so it outlives the store. The `.desktop`, D-Bus service (`Exec=`
 rewritten to `/app/bin/emporio --no-window`), search provider ini, metainfo and SVG icon are

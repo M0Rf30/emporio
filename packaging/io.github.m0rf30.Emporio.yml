@@ -27,6 +27,10 @@ finish-args:
   # (~/.local/share/flatpak, or $XDG_DATA_HOME/flatpak) and /var/lib/flatpak.
   - --filesystem=xdg-data/flatpak:ro
   - --filesystem=/var/lib/flatpak:ro
+  # The Permissions page writes the user's override files, as `flatpak override --user` does.
+  - --filesystem=xdg-data/flatpak/overrides:create
+  # Portal permissions of installed apps (camera, background, ...).
+  - --talk-name=org.freedesktop.impl.portal.PermissionStore
   # Distributor configuration: /run/host/etc/emporio/config.yaml and the files it names.
   - --filesystem=host-etc:ro
 

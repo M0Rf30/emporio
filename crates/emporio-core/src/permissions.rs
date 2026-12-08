@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -39,6 +40,28 @@ pub enum BusPolicy {
     Own,
 }
 
+impl BusPolicy {
+    pub fn parse(text: &str) -> Option<BusPolicy> {
+        match text {
+            "none" => Some(BusPolicy::None),
+            "see" => Some(BusPolicy::See),
+            "talk" => Some(BusPolicy::Talk),
+            "own" => Some(BusPolicy::Own),
+            _ => None,
+        }
+    }
+
+    /// The keyfile spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BusPolicy::None => "none",
+            BusPolicy::See => "see",
+            BusPolicy::Talk => "talk",
+            BusPolicy::Own => "own",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusName {
     pub name: String,
@@ -61,6 +84,8 @@ pub struct Permissions {
     pub system_bus: Vec<BusName>,
     /// Home-relative paths that persist in the sandbox's home.
     pub persistent: Vec<String>,
+    /// Variables set in the sandbox (`[Environment]`), after unsets.
+    pub environment: Vec<(String, String)>,
     /// An override file changed something.
     pub overridden: bool,
 }
@@ -104,15 +129,18 @@ impl Permissions {
 /// that a later layer can take away what an earlier one granted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Context {
-    shared: BTreeMap<String, bool>,
-    sockets: BTreeMap<String, bool>,
-    devices: BTreeMap<String, bool>,
-    features: BTreeMap<String, bool>,
-    persistent: BTreeMap<String, bool>,
-    filesystems: BTreeMap<String, Option<FsMode>>,
-    reset_filesystems: bool,
-    session_bus: BTreeMap<String, BusPolicy>,
-    system_bus: BTreeMap<String, BusPolicy>,
+    pub(crate) shared: BTreeMap<String, bool>,
+    pub(crate) sockets: BTreeMap<String, bool>,
+    pub(crate) devices: BTreeMap<String, bool>,
+    pub(crate) features: BTreeMap<String, bool>,
+    pub(crate) persistent: BTreeMap<String, bool>,
+    /// `None` denies the path (`!path`).
+    pub(crate) filesystems: BTreeMap<String, Option<FsMode>>,
+    pub(crate) reset_filesystems: bool,
+    pub(crate) session_bus: BTreeMap<String, BusPolicy>,
+    pub(crate) system_bus: BTreeMap<String, BusPolicy>,
+    /// `None` unsets the variable (`unset-environment`).
+    pub(crate) environment: BTreeMap<String, Option<String>>,
 }
 
 /// `a;!b;c` as `(a, true), (b, false), (c, true)`.
@@ -136,7 +164,7 @@ fn set_flag(map: &mut BTreeMap<String, bool>, entry: &str) {
 }
 
 /// `~`, `~/x`, `/x/`, `xdg-download/` as flatpak spells them internally.
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     let path = match path.strip_prefix('~') {
         Some("") => "home".to_string(),
         Some(rest) if rest.starts_with('/') => format!("home{rest}"),
@@ -150,7 +178,7 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-fn parse_mode(mode: &str) -> Option<FsMode> {
+pub(crate) fn parse_mode(mode: &str) -> Option<FsMode> {
     match mode {
         "ro" => Some(FsMode::ReadOnly),
         "rw" => Some(FsMode::ReadWrite),
@@ -189,13 +217,9 @@ impl Context {
         );
     }
 
-    fn set_bus(map: &mut BTreeMap<String, BusPolicy>, name: &str, policy: &str) {
-        let policy = match policy.trim() {
-            "none" => BusPolicy::None,
-            "see" => BusPolicy::See,
-            "talk" => BusPolicy::Talk,
-            "own" => BusPolicy::Own,
-            _ => return,
+    fn add_bus(map: &mut BTreeMap<String, BusPolicy>, name: &str, policy: &str) {
+        let Some(policy) = BusPolicy::parse(policy.trim()) else {
+            return;
         };
         if !name.trim().is_empty() {
             map.insert(name.trim().to_string(), policy);
@@ -228,12 +252,20 @@ impl Context {
                         value.split(';').for_each(|e| ctx.set_filesystem(e))
                     }
                     ("Session Bus Policy", name) => {
-                        Self::set_bus(&mut ctx.session_bus, name, value)
+                        Self::add_bus(&mut ctx.session_bus, name, value)
                     }
-                    ("System Bus Policy", name) => Self::set_bus(&mut ctx.system_bus, name, value),
+                    ("System Bus Policy", name) => Self::add_bus(&mut ctx.system_bus, name, value),
+                    ("Environment", name) if !name.is_empty() => {
+                        ctx.environment.insert(name.into(), Some(value.clone()));
+                    }
                     _ => {}
                 }
             }
+        }
+        // flatpak writes an unset variable both as `NAME=` and in `unset-environment`; the
+        // latter wins whatever the group order.
+        if let Some(unset) = file.get("Context", "unset-environment") {
+            flags(unset).for_each(|(n, _)| _ = ctx.environment.insert(n.into(), None));
         }
         ctx
     }
@@ -259,6 +291,12 @@ impl Context {
             .extend(other.session_bus.iter().map(|(k, v)| (k.clone(), *v)));
         self.system_bus
             .extend(other.system_bus.iter().map(|(k, v)| (k.clone(), *v)));
+        self.environment.extend(
+            other
+                .environment
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
     }
 
     /// What is allowed after merging, sorted.
@@ -296,6 +334,11 @@ impl Context {
             session_bus: bus(&self.session_bus),
             system_bus: bus(&self.system_bus),
             persistent: on(&self.persistent),
+            environment: self
+                .environment
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.clone()?)))
+                .collect(),
             overridden: false,
         }
     }
@@ -343,7 +386,7 @@ impl From<FlathubPermissions> for Permissions {
         ] {
             for (policy, names) in policies.unwrap_or_default() {
                 for name in names.unwrap_or_default() {
-                    Context::set_bus(map, &name, &policy);
+                    Context::add_bus(map, &name, &policy);
                 }
             }
         }
@@ -359,12 +402,60 @@ pub struct InstalledMetadata {
     pub extensions: Vec<ExtensionPoint>,
 }
 
-/// Reads `active/metadata` of `installed` and layers the system overrides, then the user's
-/// (`overrides/global`, then `overrides/<id>` of each).
-pub fn load_installed(
-    installations: &[Installation],
-    installed: &InstalledRef,
-) -> Result<InstalledMetadata> {
+/// The layers flatpak merges for an installed ref, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Layers {
+    /// `active/metadata`.
+    pub metadata: Context,
+    pub system_global: Context,
+    pub system_app: Context,
+    pub user_global: Context,
+    pub user_app: Context,
+}
+
+impl Layers {
+    /// Every layer but the user's own file for the app: what a user override starts from.
+    pub fn below_user_app(&self) -> Context {
+        let mut ctx = self.metadata.clone();
+        for layer in [&self.system_global, &self.system_app, &self.user_global] {
+            ctx.merge(layer);
+        }
+        ctx
+    }
+
+    /// All layers merged, flagged when an override changed anything.
+    pub fn permissions(&self) -> Permissions {
+        let mut ctx = self.below_user_app();
+        ctx.merge(&self.user_app);
+        let mut permissions = ctx.permissions();
+        permissions.overridden = [
+            &self.system_global,
+            &self.system_app,
+            &self.user_global,
+            &self.user_app,
+        ]
+        .iter()
+        .any(|layer| **layer != Context::default());
+        permissions
+    }
+
+    /// The same overrides on top of another `metadata` (an update's).
+    pub fn with_metadata(&self, metadata: &str) -> Layers {
+        Layers {
+            metadata: Context::from_keyfile(&KeyFile::parse(metadata)),
+            ..self.clone()
+        }
+    }
+}
+
+/// `<installation>/overrides/<name>` as a layer; a missing file is an empty one.
+pub fn override_layer(installation: &Installation, name: &str) -> Context {
+    fs::read_to_string(installation.path.join("overrides").join(name))
+        .map(|text| Context::from_keyfile(&KeyFile::parse(&text)))
+        .unwrap_or_default()
+}
+
+fn metadata_path(installations: &[Installation], installed: &InstalledRef) -> Result<PathBuf> {
     let own = installations
         .iter()
         .find(|i| i.scope == installed.scope)
@@ -373,36 +464,53 @@ pub fn load_installed(
         crate::RefKind::App => "app",
         crate::RefKind::Runtime => "runtime",
     };
-    let metadata = own
+    Ok(own
         .path
         .join(kind)
         .join(&installed.id)
         .join(&installed.arch)
         .join(&installed.branch)
-        .join("active/metadata");
-    let keyfile = KeyFile::parse(&fs::read_to_string(metadata)?);
-    let mut context = Context::from_keyfile(&keyfile);
+        .join("active/metadata"))
+}
 
-    let mut overridden = false;
-    for scope in [Scope::System, Scope::User] {
-        let Some(installation) = installations.iter().find(|i| i.scope == scope) else {
-            continue;
+/// Reads `active/metadata` of `installed` and the override files of both installations.
+pub fn load_layers(installations: &[Installation], installed: &InstalledRef) -> Result<Layers> {
+    read_layers(installations, installed).map(|(_, layers)| layers)
+}
+
+fn read_layers(
+    installations: &[Installation],
+    installed: &InstalledRef,
+) -> Result<(KeyFile, Layers)> {
+    let metadata = KeyFile::parse(&fs::read_to_string(metadata_path(
+        installations,
+        installed,
+    )?)?);
+    let mut layers = Layers {
+        metadata: Context::from_keyfile(&metadata),
+        ..Layers::default()
+    };
+    for installation in installations {
+        let (global, app) = match installation.scope {
+            Scope::System => (&mut layers.system_global, &mut layers.system_app),
+            Scope::User => (&mut layers.user_global, &mut layers.user_app),
         };
-        for name in ["global", installed.id.as_str()] {
-            let Ok(text) = fs::read_to_string(installation.path.join("overrides").join(name))
-            else {
-                continue;
-            };
-            let layer = Context::from_keyfile(&KeyFile::parse(&text));
-            overridden |= layer != Context::default();
-            context.merge(&layer);
-        }
+        *global = override_layer(installation, "global");
+        *app = override_layer(installation, &installed.id);
     }
-    let mut permissions = context.permissions();
-    permissions.overridden = overridden;
+    Ok((metadata, layers))
+}
+
+/// Reads `active/metadata` of `installed` and layers the system overrides, then the user's
+/// (`overrides/global`, then `overrides/<id>` of each).
+pub fn load_installed(
+    installations: &[Installation],
+    installed: &InstalledRef,
+) -> Result<InstalledMetadata> {
+    let (metadata, layers) = read_layers(installations, installed)?;
     Ok(InstalledMetadata {
-        permissions,
-        extensions: ExtensionPoint::from_keyfile(&keyfile),
+        permissions: layers.permissions(),
+        extensions: ExtensionPoint::from_keyfile(&metadata),
     })
 }
 
@@ -410,7 +518,6 @@ pub fn load_installed(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
 
     const BUILDER: &str = "\
 [Application]

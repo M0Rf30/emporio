@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use emporio_core::{
     App,
+    overrides::Target,
     safety::{Finding, Rating, Safety, Severity},
 };
 use gpui::{
@@ -12,7 +13,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use crate::{app::Emporio, details::AppInfo, store::Load, theme::Theme, widgets};
+use crate::{
+    app::Emporio,
+    details::AppInfo,
+    store::Load,
+    theme::Theme,
+    widgets::{self, Kind},
+};
 
 fn severity_style(severity: Severity, t: &Theme) -> (&'static str, Rgba) {
     match severity {
@@ -22,7 +29,7 @@ fn severity_style(severity: Severity, t: &Theme) -> (&'static str, Rgba) {
     }
 }
 
-fn rating_style(rating: Rating, t: &Theme) -> (&'static str, Rgba) {
+pub(crate) fn rating_style(rating: Rating, t: &Theme) -> (&'static str, Rgba) {
     match rating {
         Rating::Safe => ("shield-check", t.success),
         Rating::PotentiallyUnsafe => ("warning", t.warning),
@@ -48,7 +55,35 @@ impl Emporio {
             }
             Some(Load::Ready(info)) => self.safety_card(&app.id, &info.safety, t, cx),
         };
-        self.block("Safety", body, t).into_any_element()
+        let installed = self.store.read(cx).installed_app(&app.id).is_some();
+        let edit =
+            installed.then(|| {
+                let id = app.id.clone();
+                widgets::button(
+                    "edit-permissions",
+                    "Edit permissions",
+                    Kind::Secondary,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_permissions(Target::App(id.clone()), cx)
+                }))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(widgets::section_title("Safety", t))
+                    .children(edit),
+            )
+            .child(body)
+            .into_any_element()
     }
 
     fn safety_card(

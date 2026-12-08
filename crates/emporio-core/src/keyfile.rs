@@ -1,7 +1,7 @@
-//! A minimal GKeyFile (`repo/config`, `metadata`) reader.
+//! A minimal GKeyFile (`repo/config`, `metadata`, override files) reader and writer.
 
 /// Groups in file order; each group's keys in file order. Comments and blank lines dropped.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct KeyFile {
     pub groups: Vec<(String, Vec<(String, String)>)>,
 }
@@ -34,6 +34,21 @@ impl KeyFile {
             .rev()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The file as text; groups without keys are left out.
+    pub fn serialize(&self) -> String {
+        let mut out = String::new();
+        for (name, keys) in self.groups.iter().filter(|(_, keys)| !keys.is_empty()) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("[{name}]\n"));
+            for (key, value) in keys {
+                out.push_str(&format!("{key}={value}\n"));
+            }
+        }
+        out
     }
 }
 

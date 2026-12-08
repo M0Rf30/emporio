@@ -123,6 +123,31 @@ pub fn chip(
     el
 }
 
+/// An on/off switch; the caller attaches `on_click`.
+pub fn switch(id: impl Into<gpui::ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
+    let track = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(40.0))
+        .h(px(22.0))
+        .p(px(3.0))
+        .rounded_full()
+        .bg(if on { t.accent } else { t.surface_2 })
+        .border_1()
+        .border_color(if on { t.accent } else { t.border })
+        .cursor_pointer();
+    let track = if on { track.justify_end() } else { track };
+    track
+        .id(id)
+        .child(
+            div()
+                .size(px(14.0))
+                .rounded_full()
+                .bg(if on { t.accent_fg } else { t.muted }),
+        )
+}
+
 /// A small filled counter, e.g. the number of pending updates.
 pub fn badge(n: usize, t: &Theme) -> impl IntoElement {
     div()

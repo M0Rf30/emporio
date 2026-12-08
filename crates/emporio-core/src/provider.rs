@@ -98,6 +98,7 @@ mod tests {
             title: None,
             url: String::new(),
             enabled: true,
+            disabled: false,
         };
         let catalog = Catalog::load(&[(installation, remote)], "x86_64");
         std::fs::remove_dir_all(dir).unwrap();

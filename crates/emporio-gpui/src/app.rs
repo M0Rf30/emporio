@@ -11,6 +11,7 @@ use std::{
 use emporio_core::{
     config::curated::Location,
     flatpakref::{self, Source, Target},
+    overrides,
     transaction::Op,
 };
 use gpui::{
@@ -54,6 +55,10 @@ pub enum Page {
     Bookmarks,
     /// Sign-in, or the signed-in Flathub account.
     Account,
+    /// The user's overrides of one installed app, or of every app.
+    Permissions(overrides::Target),
+    /// The configured remotes, with add, remove and switch on/off.
+    Remotes,
     Category(String),
     Search,
     App(String),
@@ -71,6 +76,14 @@ pub struct Emporio {
     pub search: Entity<InputState>,
     /// The address pasted to finish a Flathub sign-in.
     pub signin_input: Entity<InputState>,
+    /// The fields of the permissions page.
+    pub perm_inputs: crate::perms::Inputs,
+    /// The Repositories page's "Add a repository" fields and chosen installation.
+    pub remote_source: Entity<InputState>,
+    pub remote_name: Entity<InputState>,
+    pub remote_scope: emporio_core::Scope,
+    /// The remote whose removal (with what is installed from it) waits for a second click.
+    pub remote_confirm: Option<(emporio_core::Scope, String)>,
     pub stack: Vec<Page>,
     pub focus: FocusHandle,
     /// Selected screenshot on the app page.
@@ -88,6 +101,7 @@ impl Emporio {
         store.update(cx, |s, cx| s.ensure_sections(cx));
         let search = input::new_state(cx);
         let signin_input = input::new_state(cx);
+        let perm_inputs = crate::perms::Inputs::new(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_focus = input::focus_handle(&search, cx);
@@ -134,6 +148,11 @@ impl Emporio {
             store,
             search,
             signin_input,
+            perm_inputs,
+            remote_source: input::new_state(cx),
+            remote_name: input::new_state(cx),
+            remote_scope: emporio_core::Scope::User,
+            remote_confirm: None,
             stack: vec![first],
             focus,
             shot: 0,
@@ -171,6 +190,10 @@ impl Emporio {
 
     /// Replaces the whole stack (sidebar navigation).
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if let Page::Permissions(target) = &page {
+            // Another tool may have changed the file since it was read.
+            self.store.update(cx, |s, _| s.reload_permissions(target));
+        }
         if page == Page::Bookmarks {
             // Bookmarks may have changed on flathub.org since they were last read.
             self.store.update(cx, |s, cx| s.reload_favorites(cx));
@@ -458,6 +481,15 @@ impl Emporio {
             )
             .child(self.nav_item("installed", "Installed", Page::Installed, None, t, cx))
             .child(self.nav_item("updates", "Updates", Page::Updates, updates_extra, t, cx))
+            .child(self.nav_item(
+                "shield-check",
+                "Permissions",
+                Page::Permissions(overrides::Target::Global),
+                None,
+                t,
+                cx,
+            ))
+            .child(self.nav_item("package", "Repositories", Page::Remotes, None, t, cx))
             .child(queue)
             .child(div().flex_1())
             .child(self.account_entry(t, cx))
@@ -510,6 +542,8 @@ impl Render for Emporio {
             Page::Queue => self.render_queue(&t, cx),
             Page::Bookmarks => self.render_bookmarks(window, &t, cx),
             Page::Account => self.render_account(&t, cx),
+            Page::Permissions(target) => self.render_permissions(&target, &t, cx),
+            Page::Remotes => self.render_remotes(&t, cx),
         };
         div()
             .key_context("Emporio")

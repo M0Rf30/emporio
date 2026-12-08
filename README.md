@@ -7,6 +7,11 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
 
 - Browse Flathub collections and categories, search every configured remote as you type.
 - App pages with screenshots, releases, safety rating from permissions, add-ons and sizes.
+- Flatseal-style permission editing for each installed app and for all apps, portal
+  permissions (camera, background, location, ...), and a warning when an update asks for
+  more, with an option to update but keep the old permissions.
+- Manage repositories: add one from a `.flatpakrepo` (or Flathub in one click), switch
+  remotes off and on, remove them.
 - Install, update and remove through a queue with progress; launch installed apps.
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
 - Background mode with a GNOME Shell search provider, `.flatpakref` handling and update

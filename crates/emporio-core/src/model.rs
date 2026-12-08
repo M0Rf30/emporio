@@ -29,6 +29,8 @@ pub struct Remote {
     pub url: String,
     /// `xa.disable` / `xa.noenumerate` remotes are skipped by the catalog.
     pub enabled: bool,
+    /// `xa.disable`: switched off by the user (`flatpak remote-modify --disable`).
+    pub disabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

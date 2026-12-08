@@ -47,6 +47,45 @@ pub enum Op {
         branch: String,
         scope: Scope,
     },
+    /// `flatpak remote-add --if-not-exists <name> <source>`: `source` is a `.flatpakrepo`
+    /// URL or path.
+    RemoteAdd {
+        name: String,
+        source: String,
+        scope: Scope,
+    },
+    /// `flatpak remote-delete`; `force` also uninstalls what came from it.
+    RemoteDelete {
+        name: String,
+        scope: Scope,
+        force: bool,
+    },
+    /// `flatpak remote-modify --enable|--disable`.
+    RemoteEnable {
+        name: String,
+        scope: Scope,
+        enable: bool,
+    },
+}
+
+/// Flathub's repository file, for "Add Flathub".
+pub const FLATHUB_REPO: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+
+/// A remote name flatpak accepts: letters, digits, `-`, `_` and `.`, not starting with `-`
+/// or `.` (it ends up on the command line and in `repo/config`).
+pub fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The name a `.flatpakrepo` suggests by its file name: `…/m0rf30.flatpakrepo` → `m0rf30`.
+pub fn remote_name_from_source(source: &str) -> Option<String> {
+    let file = source.trim_end_matches('/').rsplit('/').next()?;
+    let stem = file.strip_suffix(".flatpakrepo")?;
+    valid_remote_name(stem).then(|| stem.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +295,37 @@ fn argv(op: &Op) -> Vec<String> {
                 format!("{id}//{branch}"),
             ]
         }
+        Op::RemoteAdd {
+            name,
+            source,
+            scope,
+        } => vec![
+            "remote-add".into(),
+            "--if-not-exists".into(),
+            scope_flag(*scope).into(),
+            "--".into(),
+            name.clone(),
+            source.clone(),
+        ],
+        Op::RemoteDelete { name, scope, force } => {
+            let mut args = vec!["remote-delete".to_string(), scope_flag(*scope).into()];
+            if *force {
+                args.push("--force".into());
+            }
+            args.extend(["--".into(), name.clone()]);
+            args
+        }
+        Op::RemoteEnable {
+            name,
+            scope,
+            enable,
+        } => vec![
+            "remote-modify".into(),
+            scope_flag(*scope).into(),
+            if *enable { "--enable" } else { "--disable" }.into(),
+            "--".into(),
+            name.clone(),
+        ],
     }
 }
 
@@ -369,6 +439,17 @@ fn error_message(line: &str) -> Option<&str> {
         .or_else(|| line.strip_prefix("Error: "))
 }
 
+/// The error of a failed `flatpak` call: its last `error:` line, else all of stderr.
+fn failure(stderr: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr);
+    let message = stderr
+        .lines()
+        .rev()
+        .find_map(error_message)
+        .unwrap_or_else(|| stderr.trim());
+    Error::Flatpak(message.to_string())
+}
+
 /// Refs with pending updates across both scopes
 /// (`flatpak remote-ls --updates --<scope> --columns=...`).
 pub fn updates() -> Result<Vec<Update>> {
@@ -387,13 +468,7 @@ pub fn updates() -> Result<Vec<Update>> {
             .output()
             .map_err(spawn_error)?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr
-                .lines()
-                .rev()
-                .find_map(error_message)
-                .unwrap_or_else(|| stderr.trim());
-            return Err(Error::Flatpak(message.to_string()));
+            return Err(failure(&output.stderr));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         all.extend(
@@ -419,16 +494,32 @@ pub fn refresh_appstream() -> Result<()> {
             .output()
             .map_err(spawn_error)?;
         if !output.status.success() && first_error.is_none() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr
-                .lines()
-                .rev()
-                .find_map(error_message)
-                .unwrap_or_else(|| stderr.trim());
-            first_error = Some(Error::Flatpak(message.to_string()));
+            first_error = Some(failure(&output.stderr));
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// The `metadata` of the newest commit of `flatpak_ref` (`app/<id>/<arch>/<branch>`) in
+/// `remote`: what an update would install (`flatpak remote-info --show-metadata`).
+pub fn remote_metadata(scope: Scope, remote: &str, flatpak_ref: &str) -> Result<String> {
+    let args: Vec<String> = [
+        "remote-info",
+        "--show-metadata",
+        scope_flag(scope),
+        remote,
+        flatpak_ref,
+    ]
+    .map(String::from)
+    .into();
+    let output = flatpak_command(&args, true)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(spawn_error)?;
+    if !output.status.success() {
+        return Err(failure(&output.stderr));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// One tab-separated `ref  origin  download-size` row of `remote-ls`.
@@ -746,6 +837,54 @@ mod tests {
             argv(&uninstall),
             ["uninstall", "-y", "--system", "org.x.App//beta"]
         );
+    }
+
+    #[test]
+    fn remote_argv_and_names() {
+        let add = Op::RemoteAdd {
+            name: "flathub".into(),
+            source: FLATHUB_REPO.into(),
+            scope: Scope::User,
+        };
+        assert_eq!(
+            argv(&add),
+            [
+                "remote-add",
+                "--if-not-exists",
+                "--user",
+                "--",
+                "flathub",
+                FLATHUB_REPO
+            ]
+        );
+        let delete = Op::RemoteDelete {
+            name: "m0rf30".into(),
+            scope: Scope::System,
+            force: true,
+        };
+        assert_eq!(
+            argv(&delete),
+            ["remote-delete", "--system", "--force", "--", "m0rf30"]
+        );
+        let disable = Op::RemoteEnable {
+            name: "m0rf30".into(),
+            scope: Scope::User,
+            enable: false,
+        };
+        assert_eq!(
+            argv(&disable),
+            ["remote-modify", "--user", "--disable", "--", "m0rf30"]
+        );
+
+        assert_eq!(
+            remote_name_from_source("https://m0rf30.github.io/flatpak/m0rf30.flatpakrepo"),
+            Some("m0rf30".to_string())
+        );
+        assert_eq!(remote_name_from_source("/tmp/x.flatpakref"), None);
+        assert!(valid_remote_name("gnome-nightly"));
+        assert!(!valid_remote_name("-x"));
+        assert!(!valid_remote_name("a b"));
+        assert!(!valid_remote_name(""));
     }
 
     #[test]

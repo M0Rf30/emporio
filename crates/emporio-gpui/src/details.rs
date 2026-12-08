@@ -69,6 +69,12 @@ impl Details {
             self.open.insert(key.to_string());
         }
     }
+
+    /// Drops the installed permissions of `id`, or of every app, after an override changed.
+    pub fn forget_local(&mut self, id: Option<&str>) {
+        self.local
+            .retain(|(_, app, _), _| id.is_some_and(|id| id != app));
+    }
 }
 
 fn deploy_key(r: &InstalledRef) -> DeployKey {

@@ -1,6 +1,6 @@
 //! Installed, Updates and Queue pages.
 
-use emporio_core::{RefKind, Scope, transaction::Op};
+use emporio_core::{RefKind, Scope, overrides::Target, transaction::Op};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
@@ -248,6 +248,21 @@ impl Emporio {
                             }))
                             .into_any_element(),
                     );
+                    let id = r.id.clone();
+                    right.push(
+                        widgets::button(
+                            ("permissions", ix),
+                            "Permissions",
+                            Kind::Secondary,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_permissions(Target::App(id.clone()), cx)
+                        }))
+                        .into_any_element(),
+                    );
                 }
                 let (id, branch, scope, title) = (
                     r.id.clone(),
@@ -379,14 +394,29 @@ impl Emporio {
                     cx,
                 );
             }));
-            body = body.child(row(
+            let grants = if busy[ix] {
+                None
+            } else {
+                self.update_grants_note(ix, &u, blocked.clone(), t, cx)
+            };
+            let item = row(
                 ("update-row", ix),
                 icon,
                 &names[ix],
                 subtitle,
                 vec![button.into_any_element()],
                 t,
-            ));
+            );
+            body = body.child(match grants {
+                Some(note) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(item)
+                    .child(note)
+                    .into_any_element(),
+                None => item.into_any_element(),
+            });
         }
         page(header, body)
     }

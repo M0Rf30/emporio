@@ -25,15 +25,26 @@ fn sandboxed_in(root: &Path) -> bool {
 /// Inside a Flatpak sandbox the host paths are the user's real home and `/var/lib/flatpak`
 /// (or `/run/host/var/lib/flatpak`), granted read-only by the manifest.
 pub fn installations() -> Vec<Installation> {
-    let env = |key: &str| {
-        std::env::var_os(key)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    candidates(Path::new("/"), env)
+    candidates(Path::new("/"), env_path)
         .into_iter()
         .filter(|i| i.path.is_dir())
         .collect()
+}
+
+/// A non-empty environment variable as a path.
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The user installation's directory, whether or not it exists yet: where user overrides
+/// are written.
+pub fn user_dir() -> Option<PathBuf> {
+    candidates(Path::new("/"), env_path)
+        .into_iter()
+        .find(|i| i.scope == Scope::User)
+        .map(|i| i.path)
 }
 
 /// Installation directories before the existence check, for a filesystem rooted at `root`.
@@ -97,6 +108,7 @@ pub fn remotes(installation: &Installation) -> Result<Vec<Remote>> {
                 title: get("xa.title").filter(|t| !t.is_empty()),
                 url: get("url").unwrap_or_default(),
                 enabled: !is_true(keys, "xa.disable") && !is_true(keys, "xa.noenumerate"),
+                disabled: is_true(keys, "xa.disable"),
             })
         })
         .collect())

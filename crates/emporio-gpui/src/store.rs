@@ -88,6 +88,7 @@ impl Job {
             | Op::InstallRuntime { id: i, .. }
             | Op::Uninstall { id: i, .. } => i == id,
             Op::Update { ids, .. } => ids.iter().any(|i| i == id),
+            Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. } => false,
         }
     }
 }
@@ -140,6 +141,8 @@ pub struct Store {
     pub details: crate::details::Details,
     /// The Flathub account: session, sign-in and bookmarks.
     pub accounts: crate::account::Accounts,
+    /// Override editors, portal permissions and what updates would grant.
+    pub perms: crate::perms::Perms,
 }
 
 impl Store {
@@ -191,6 +194,7 @@ impl Store {
             updates_seen: None,
             details: Default::default(),
             accounts: Default::default(),
+            perms: Default::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());
@@ -416,21 +420,7 @@ impl Store {
     fn load_local(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let bg = cx.background_executor().clone();
-            let (installations, remotes) = bg
-                .spawn(async {
-                    let installations = install::installations();
-                    let remotes: Vec<Remote> = installations
-                        .iter()
-                        .flat_map(|i| {
-                            install::remotes(i).unwrap_or_else(|e| {
-                                log::warn!("remotes of {}: {e}", i.path.display());
-                                Vec::new()
-                            })
-                        })
-                        .collect();
-                    (installations, remotes)
-                })
-                .await;
+            let (installations, remotes) = bg.spawn(async { read_remotes() }).await;
 
             let sources = catalog_sources(&installations, &remotes);
             let catalog = bg.spawn(async move { Catalog::load(&sources, install::default_arch()) });
@@ -496,6 +486,25 @@ impl Store {
                 })
                 .await;
             this.update(cx, |s, cx| s.set_catalog(catalog, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Reads the remotes again (one was added, removed or switched), then the catalog with
+    /// fresh appstream data for them.
+    pub fn reload_remotes(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let (installations, remotes) = cx
+                .background_executor()
+                .spawn(async { read_remotes() })
+                .await;
+            this.update(cx, |s, cx| {
+                s.installations = installations;
+                s.remotes = remotes;
+                s.refresh_appstream(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -918,6 +927,15 @@ impl Store {
     }
 
     fn finish(&mut self, id: u64, result: Result<(), String>, cx: &mut Context<Self>) {
+        let changed_remotes = self.jobs.iter().find(|j| j.id == id).is_some_and(|j| {
+            matches!(
+                j.op,
+                Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. }
+            )
+        });
+        if changed_remotes {
+            self.reload_remotes(cx);
+        }
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             job.canceller = None;
             job.state = match result {
@@ -931,6 +949,21 @@ impl Store {
         self.pump(cx);
         cx.notify();
     }
+}
+
+/// The installations and every remote they configure.
+fn read_remotes() -> (Vec<Installation>, Vec<Remote>) {
+    let installations = install::installations();
+    let remotes = installations
+        .iter()
+        .flat_map(|i| {
+            install::remotes(i).unwrap_or_else(|e| {
+                log::warn!("remotes of {}: {e}", i.path.display());
+                Vec::new()
+            })
+        })
+        .collect();
+    (installations, remotes)
 }
 
 /// Every enabled remote paired with its installation.

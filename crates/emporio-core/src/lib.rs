@@ -7,6 +7,8 @@
 //! - [`flathub`]: the Flathub web API (collections, search, per-app appstream, summary).
 //! - [`permissions`], [`safety`]: sandbox permissions (installed metadata plus overrides, or Flathub's
 //!   summary) and their safety rating; [`addons`]: appstream add-ons and extension points.
+//! - [`overrides`]: editing the user's override files, and what an update would grant;
+//!   [`portal`]: the portal permissions xdg-desktop-portal stores per app.
 //! - [`transaction`]: install, update and uninstall through the `flatpak` CLI, with progress
 //!   parsed from its non-tty output.
 //! - [`config`]: distributor configuration in Bazaar's formats (blocklists, curated page,
@@ -28,7 +30,9 @@ pub mod images;
 pub mod install;
 pub mod keyfile;
 pub mod model;
+pub mod overrides;
 pub mod permissions;
+pub mod portal;
 pub mod provider;
 pub mod safety;
 pub mod size;
