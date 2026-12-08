@@ -298,6 +298,23 @@ pub fn updates() -> Result<Vec<Update>> {
     Ok(all)
 }
 
+/// Downloads fresh appstream data for every remote of every installation
+/// (`flatpak update --appstream --<scope>`), so new remotes and new apps reach the
+/// catalog. Returns the first failure after trying all installations.
+pub fn refresh_appstream() -> Result<()> {
+    let mut first_error = None;
+    for installation in installations() {
+        let args: Vec<String> = ["update", "--appstream", scope_flag(installation.scope)].map(String::from).into();
+        let output = flatpak_command(&args, true).stdin(Stdio::null()).output().map_err(spawn_error)?;
+        if !output.status.success() && first_error.is_none() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = stderr.lines().rev().find_map(error_message).unwrap_or_else(|| stderr.trim());
+            first_error = Some(Error::Flatpak(message.to_string()));
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 /// One tab-separated `ref  origin  download-size` row of `remote-ls`.
 fn parse_update(line: &str, scope: Scope) -> Option<Update> {
     let mut columns = line.split('\t');

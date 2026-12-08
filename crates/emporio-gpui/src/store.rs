@@ -398,11 +398,7 @@ impl Store {
                 })
                 .await;
 
-            let sources: Vec<(Installation, Remote)> = remotes
-                .iter()
-                .filter(|r| r.enabled)
-                .filter_map(|r| Some((installations.iter().find(|i| i.scope == r.scope)?.clone(), r.clone())))
-                .collect();
+            let sources = catalog_sources(&installations, &remotes);
             let catalog = bg.spawn(async move { Catalog::load(&sources, install::default_arch()) });
             let for_installed = installations.clone();
             let installed = bg.spawn(async move { read_installed(&for_installed) });
@@ -430,15 +426,42 @@ impl Store {
             .ok();
             let catalog = catalog.await;
             this.update(cx, |s, cx| {
-                s.catalog = Arc::new(catalog);
-                if let Some(daemon) = &s.daemon {
-                    daemon.shared.publish_catalog(s.catalog.clone());
-                }
-                s.categories = s.visible_categories();
-                s.catalog_loading = false;
-                cx.notify();
+                s.set_catalog(catalog, cx);
+                s.refresh_appstream(cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn set_catalog(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
+        self.catalog = Arc::new(catalog);
+        if let Some(daemon) = &self.daemon {
+            daemon.shared.publish_catalog(self.catalog.clone());
+        }
+        self.categories = self.visible_categories();
+        self.catalog_loading = false;
+        cx.notify();
+    }
+
+    /// Fetches fresh appstream data through `flatpak`, then reloads the catalog from it:
+    /// the cached data can be stale or, for a just-added remote, missing.
+    fn refresh_appstream(&mut self, cx: &mut Context<Self>) {
+        if !self.flatpak {
+            return;
+        }
+        let sources = catalog_sources(&self.installations, &self.remotes);
+        cx.spawn(async move |this, cx| {
+            let catalog = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Err(e) = transaction::refresh_appstream() {
+                        log::warn!("appstream refresh: {e}");
+                    }
+                    Catalog::load(&sources, install::default_arch())
+                })
+                .await;
+            this.update(cx, |s, cx| s.set_catalog(catalog, cx)).ok();
         })
         .detach();
     }
@@ -785,6 +808,15 @@ impl Store {
         self.pump(cx);
         cx.notify();
     }
+}
+
+/// Every enabled remote paired with its installation.
+fn catalog_sources(installations: &[Installation], remotes: &[Remote]) -> Vec<(Installation, Remote)> {
+    remotes
+        .iter()
+        .filter(|r| r.enabled)
+        .filter_map(|r| Some((installations.iter().find(|i| i.scope == r.scope)?.clone(), r.clone())))
+        .collect()
 }
 
 fn read_installed(installations: &[Installation]) -> (Vec<InstalledRef>, HashMap<String, App>) {
