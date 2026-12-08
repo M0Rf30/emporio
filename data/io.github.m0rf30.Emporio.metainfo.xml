@@ -63,6 +63,17 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-08">
+      <description>
+        <p>Permissions and repositories.</p>
+        <ul>
+          <li>Edit the permissions of each installed app, or of all apps, and reset them</li>
+          <li>Allow or deny portal permissions such as camera, location and background</li>
+          <li>See what an update newly asks for, and update while keeping the old permissions</li>
+          <li>Add, switch off and remove Flatpak repositories</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-08">
       <description>
         <p>Linux binary archives for x86_64 and aarch64 alongside the Flatpak bundles.</p>
