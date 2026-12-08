@@ -19,4 +19,4 @@ tracing-subscriber.workspace = true
 gpui_ce_elements = "0.3.0"
 palette = "0.7"
 futures = "0.3"
-zbus = "5"
+zbus = "6"

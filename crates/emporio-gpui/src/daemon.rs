@@ -28,7 +28,7 @@ use emporio_core::{
     provider::{self, Meta},
 };
 use futures::channel::{mpsc, oneshot};
-use zbus::{Connection, connection::Builder, fdo, zvariant::Value};
+use zbus::{Connection, Variant, connection::Builder, fdo};
 
 /// Well-known bus name, desktop id and window `app_id`.
 pub const NAME: &str = "io.github.m0rf30.Emporio";
@@ -245,7 +245,7 @@ impl SearchProvider {
         provider::subsearch_results(&catalog, &dist.policy, &previous_results, &terms)
     }
 
-    async fn get_result_metas(&self, identifiers: Vec<String>) -> Vec<HashMap<String, Value<'static>>> {
+    async fn get_result_metas(&self, identifiers: Vec<String>) -> Vec<HashMap<String, Variant<'static>>> {
         let (catalog, _) = self.shared.snapshot().await;
         let metas = provider::result_metas(&catalog, &identifiers);
         let images = self.images.clone();
@@ -300,15 +300,15 @@ fn resolve_icon(icon: Option<&Icon>, images: &ImageCache, inline: bool) -> Shell
 /// One `a{sv}` of `GetResultMetas`: `id`, `name`, `description`, and either `gicon` (the
 /// string form of a GIcon: a themed name or an absolute path) or `icon` (a serialized
 /// GIcon: `('bytes', <bytes>)`).
-fn meta_dict(meta: &Meta, icon: ShellIcon) -> HashMap<String, Value<'static>> {
+fn meta_dict(meta: &Meta, icon: ShellIcon) -> HashMap<String, Variant<'static>> {
     let mut dict = HashMap::new();
-    dict.insert("id".to_string(), Value::from(meta.id.clone()));
-    dict.insert("name".to_string(), Value::from(meta.name.clone()));
-    dict.insert("description".to_string(), Value::from(meta.description.clone()));
+    dict.insert("id".to_string(), Variant::from(meta.id.clone()));
+    dict.insert("name".to_string(), Variant::from(meta.name.clone()));
+    dict.insert("description".to_string(), Variant::from(meta.description.clone()));
     match icon {
-        ShellIcon::Name(name) => dict.insert("gicon".to_string(), Value::from(name.to_string())),
-        ShellIcon::File(path) => dict.insert("gicon".to_string(), Value::from(path)),
-        ShellIcon::Bytes(bytes) => dict.insert("icon".to_string(), Value::from(("bytes".to_string(), Value::from(bytes)))),
+        ShellIcon::Name(name) => dict.insert("gicon".to_string(), Variant::from(name.to_string())),
+        ShellIcon::File(path) => dict.insert("gicon".to_string(), Variant::from(path)),
+        ShellIcon::Bytes(bytes) => dict.insert("icon".to_string(), Variant::from(("bytes".to_string(), Variant::from(bytes)))),
     };
     dict
 }
@@ -338,8 +338,8 @@ pub fn updates_message(new: usize, total: usize) -> (String, String) {
 impl Notifier {
     pub async fn updates(&self, new: usize, total: usize) -> zbus::Result<()> {
         let (summary, body) = updates_message(new, total);
-        let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
-        hints.insert("desktop-entry", Value::from(NAME));
+        let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        hints.insert("desktop-entry", Variant::from(NAME));
         let reply = self
             .connection
             .call_method(
@@ -380,10 +380,10 @@ pub fn acquire() -> Acquired {
         let (tx, commands) = mpsc::unbounded();
         let shared = Shared::new();
         let built = async {
-            Builder::session()?
-                .serve_at(PATH, Service { tx: tx.clone() })?
-                .serve_at(PROVIDER_PATH, SearchProvider { shared: shared.clone(), tx, images: ImageCache::new() })?
-                .name(NAME)?
+            Builder::session()
+                .serve_at(PATH, Service { tx: tx.clone() })
+                .serve_at(PROVIDER_PATH, SearchProvider { shared: shared.clone(), tx, images: ImageCache::new() })
+                .name(NAME)
                 // zbus asks to replace the owner by default; a second instance must not.
                 .allow_name_replacements(false)
                 .replace_existing_names(false)
@@ -506,17 +506,17 @@ mod tests {
     #[test]
     fn meta_with_a_file_icon_uses_gicon() {
         let dict = meta_dict(&meta(), ShellIcon::File("/icons/gimp.png".into()));
-        assert_eq!(dict["id"], Value::from("org.gimp.GIMP"));
-        assert_eq!(dict["name"], Value::from("GIMP"));
-        assert_eq!(dict["description"], Value::from("Edit images"));
-        assert_eq!(dict["gicon"], Value::from("/icons/gimp.png"));
+        assert_eq!(dict["id"], Variant::from("org.gimp.GIMP"));
+        assert_eq!(dict["name"], Variant::from("GIMP"));
+        assert_eq!(dict["description"], Variant::from("Edit images"));
+        assert_eq!(dict["gicon"], Variant::from("/icons/gimp.png"));
         assert!(!dict.contains_key("icon"));
     }
 
     #[test]
     fn meta_with_icon_bytes_serializes_a_gicon() {
         let dict = meta_dict(&meta(), ShellIcon::Bytes(vec![1, 2, 3]));
-        assert_eq!(dict["icon"], Value::from(("bytes".to_string(), Value::from(vec![1u8, 2, 3]))));
+        assert_eq!(dict["icon"], Variant::from(("bytes".to_string(), Variant::from(vec![1u8, 2, 3]))));
         assert!(!dict.contains_key("gicon"));
         // The shape the shell expects: a struct of (string, variant).
         assert_eq!(dict["icon"].value_signature().to_string(), "(sv)");
