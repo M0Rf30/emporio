@@ -107,7 +107,8 @@ const MAIN_CATEGORIES: [&str; 13] = [
 
 impl Catalog {
     /// Loads `<installation>/appstream/<remote>/<arch>/active/appstream.xml.gz` (or `.xml`)
-    /// for each `(installation, remote)` pair.
+    /// for each `(installation, remote)` pair. OCI remotes (`oci+https://`) have no OSTree
+    /// `active` checkout: flatpak writes their file straight into `<arch>/`.
     pub fn load(sources: &[(Installation, Remote)], arch: &str) -> Catalog {
         let mut ordered: Vec<&(Installation, Remote)> = sources
             .iter()
@@ -118,15 +119,14 @@ impl Catalog {
 
         let mut catalog = Catalog::default();
         for (installation, remote) in ordered {
-            let dir = installation
+            let arch_dir = installation
                 .path
                 .join("appstream")
                 .join(&remote.name)
-                .join(arch)
-                .join("active");
-            let file = ["appstream.xml.gz", "appstream.xml"]
+                .join(arch);
+            let file = [arch_dir.join("active"), arch_dir]
                 .iter()
-                .map(|name| dir.join(name))
+                .flat_map(|dir| ["appstream.xml.gz", "appstream.xml"].map(|name| dir.join(name)))
                 .find(|path| path.is_file());
             let Some(file) = file else { continue };
             match Catalog::parse_file(&file, &remote.name) {
@@ -1198,6 +1198,47 @@ mod tests {
             .map(|a| a.name.as_str())
             .collect();
         assert_eq!(names, ["Image Gimp Tool", "Zeta"]);
+    }
+
+    #[test]
+    fn loads_oci_remote_without_active_dir() {
+        // OCI remotes keep appstream.xml.gz and icons/ directly under <arch>/.
+        let root =
+            std::env::temp_dir().join(format!("emporio-oci-appstream-{}", std::process::id()));
+        let arch_dir = root.join("appstream/artcraft-oci/x86_64");
+        fs::create_dir_all(arch_dir.join("icons/64x64")).unwrap();
+        fs::write(arch_dir.join("icons/64x64/ai.x.Photo.png"), b"png").unwrap();
+        let xml = r#"<components version="0.8" origin="flatpak">
+  <component type="desktop-application"><id>ai.x.Photo</id><name>PhotoCraft</name>
+    <summary>Edit photos</summary>
+    <icon type="cached" width="64" height="64">ai.x.Photo.png</icon></component>
+</components>"#;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, xml.as_bytes()).unwrap();
+        fs::write(arch_dir.join("appstream.xml.gz"), gz.finish().unwrap()).unwrap();
+
+        let installation = Installation {
+            scope: crate::Scope::System,
+            path: root.clone(),
+        };
+        let remote = Remote {
+            scope: crate::Scope::System,
+            name: "artcraft-oci".into(),
+            title: None,
+            url: "oci+https://getartcraft.com".into(),
+            enabled: true,
+            disabled: false,
+        };
+        let catalog = Catalog::load(&[(installation, remote)], "x86_64");
+        fs::remove_dir_all(&root).unwrap();
+
+        let app = catalog.get("ai.x.Photo").expect("OCI app loaded");
+        assert_eq!(app.name, "PhotoCraft");
+        assert_eq!(app.remote, "artcraft-oci");
+        assert_eq!(
+            app.icon,
+            Some(Icon::Local(arch_dir.join("icons/64x64/ai.x.Photo.png")))
+        );
     }
 
     #[test]
