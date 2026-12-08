@@ -147,6 +147,24 @@ pub fn app_icon(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyE
     }
 }
 
+/// A round user picture: the image when `path` is known, else the initial of `name`.
+pub fn avatar(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyElement {
+    let disc = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
+    match path {
+        Some(path) => disc.child(img(path).size_full().object_fit(ObjectFit::Cover)).into_any_element(),
+        None => disc
+            .bg(t.accent_tint)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(t.fg_2)
+            .text_size(px(size * 0.45))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+            .into_any_element(),
+    }
+}
+
 pub fn section_title(text: &str, t: &Theme) -> impl IntoElement {
     div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(text.to_string())
 }

@@ -17,3 +17,5 @@ regex.workspace = true
 serde-saphyr.workspace = true
 notify.workspace = true
 pulldown-cmark.workspace = true
+oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
+futures-lite = "2"

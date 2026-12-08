@@ -1458,8 +1458,10 @@ name = "emporio-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "futures-lite",
  "log",
  "notify",
+ "oo7",
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "regex",

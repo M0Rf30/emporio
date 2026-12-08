@@ -14,5 +14,5 @@ macro_rules! icons {
 }
 
 pub fn registry() -> AssetRegistry {
-    AssetRegistry::from_iter(icons!["explore", "curated", "installed", "updates", "queue", "back", "verified", "search", "close", "shield-check", "shield-alert", "warning", "info", "package", "chevron-down", "chevron-up"])
+    AssetRegistry::from_iter(icons!["explore", "curated", "installed", "updates", "queue", "back", "verified", "search", "close", "shield-check", "shield-alert", "warning", "info", "package", "chevron-down", "chevron-up", "bookmark", "bookmark-filled", "user"])
 }

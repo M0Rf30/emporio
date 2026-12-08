@@ -46,6 +46,10 @@ pub enum Page {
     Installed,
     Updates,
     Queue,
+    /// The user's Flathub bookmarks.
+    Bookmarks,
+    /// Sign-in, or the signed-in Flathub account.
+    Account,
     Category(String),
     Search,
     App(String),
@@ -61,6 +65,8 @@ const CAROUSEL_INTERVAL: Duration = Duration::from_secs(6);
 pub struct Emporio {
     pub store: Entity<Store>,
     pub search: Entity<InputState>,
+    /// The address pasted to finish a Flathub sign-in.
+    pub signin_input: Entity<InputState>,
     pub stack: Vec<Page>,
     pub focus: FocusHandle,
     /// Selected screenshot on the app page.
@@ -77,6 +83,7 @@ impl Emporio {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         store.update(cx, |s, cx| s.ensure_sections(cx));
         let search = input::new_state(cx);
+        let signin_input = input::new_state(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_focus = input::focus_handle(&search, cx);
@@ -84,6 +91,10 @@ impl Emporio {
             cx.observe(&store, |this, store, cx| {
                 // The curated config may have gone away with a reload.
                 if !store.read(cx).dist.has_curated() && matches!(this.stack[0], Page::Curated) {
+                    this.stack = vec![Page::Explore];
+                }
+                // Bookmarks belong to a signed-in user.
+                if store.read(cx).accounts.user.is_none() && this.stack.contains(&Page::Bookmarks) {
                     this.stack = vec![Page::Explore];
                 }
                 cx.notify();
@@ -107,6 +118,7 @@ impl Emporio {
         Self {
             store,
             search,
+            signin_input,
             stack: vec![first],
             focus,
             shot: 0,
@@ -142,6 +154,10 @@ impl Emporio {
 
     /// Replaces the whole stack (sidebar navigation).
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Bookmarks {
+            // Bookmarks may have changed on flathub.org since they were last read.
+            self.store.update(cx, |s, cx| s.reload_favorites(cx));
+        }
         self.stack = vec![page];
         self.clear_search(cx);
         cx.notify();
@@ -316,7 +332,7 @@ impl Emporio {
             )
     }
 
-    fn sidebar(&self, window: &Window, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, window: &Window, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let updates = store.updates.len();
         let active = store.jobs.iter().filter(|j| j.active()).count();
@@ -325,6 +341,7 @@ impl Emporio {
             _ => None,
         });
         let has_curated = store.dist.has_curated();
+        let signed_in = store.accounts.user.is_some();
         let hint = (store.ready && !store.flatpak).then_some("flatpak not found: install, update and remove are disabled");
 
         let focused = input::is_focused(&self.search, window, cx);
@@ -339,7 +356,7 @@ impl Emporio {
             .border_1()
             .border_color(if focused { t.accent } else { t.border })
             .child(widgets::icon("search", 16.0, t.muted))
-            .child(div().flex_1().min_w_0().child(input::field(&self.search, "Search apps", t)));
+            .child(div().flex_1().min_w_0().child(input::field("search", &self.search, "Search apps", t)));
 
         let queue_extra = (active > 0).then(|| widgets::badge(active, t).into_any_element());
         let mut queue = self.nav_item("queue", "Queue", Page::Queue, queue_extra, t, cx).into_any_element();
@@ -362,10 +379,12 @@ impl Emporio {
             .child(div().pb_3().child(search))
             .child(self.nav_item("explore", "Explore", Page::Explore, None, t, cx))
             .children(has_curated.then(|| self.nav_item("curated", "Curated", Page::Curated, None, t, cx)))
+            .children(signed_in.then(|| self.nav_item("bookmark", "Bookmarks", Page::Bookmarks, None, t, cx)))
             .child(self.nav_item("installed", "Installed", Page::Installed, None, t, cx))
             .child(self.nav_item("updates", "Updates", Page::Updates, updates_extra, t, cx))
             .child(queue)
             .child(div().flex_1())
+            .child(self.account_entry(t, cx))
             .children(hint.map(|h| div().p_2().text_xs().text_color(t.warning).child(h)))
     }
 
@@ -413,6 +432,8 @@ impl Render for Emporio {
             Page::Installed => self.render_installed(&t, cx),
             Page::Updates => self.render_updates(&t, cx),
             Page::Queue => self.render_queue(&t, cx),
+            Page::Bookmarks => self.render_bookmarks(window, &t, cx),
+            Page::Account => self.render_account(&t, cx),
         };
         div()
             .key_context("Emporio")

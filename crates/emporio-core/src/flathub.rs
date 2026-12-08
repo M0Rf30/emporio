@@ -11,7 +11,7 @@ use crate::appstream::description_blocks;
 use crate::permissions::{FlathubPermissions, Permissions};
 use crate::{App, Error, Icon, Release, Result, Screenshot, UrlKind};
 
-const BASE: &str = "https://flathub.org/api/v2";
+pub(crate) const BASE: &str = "https://flathub.org/api/v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Collection {

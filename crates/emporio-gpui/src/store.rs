@@ -129,6 +129,8 @@ pub struct Store {
     updates_seen: Option<HashSet<String>>,
     /// Permissions, sizes and expanded sections of the app page.
     pub details: crate::details::Details,
+    /// The Flathub account: session, sign-in and bookmarks.
+    pub accounts: crate::account::Accounts,
 }
 
 impl Store {
@@ -174,6 +176,7 @@ impl Store {
             daemon,
             updates_seen: None,
             details: Default::default(),
+            accounts: Default::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());
@@ -206,6 +209,7 @@ impl Store {
         })
         .detach();
         store.load_local(cx);
+        store.start_account(cx);
         store
     }
 

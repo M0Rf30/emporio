@@ -106,6 +106,7 @@ impl Emporio {
         }
         heading = heading.child(div().pt_1().text_color(t.fg_2).child(app.summary.clone()));
 
+        let bookmark = self.bookmark_button(app, t, cx);
         let mut page = div()
             .flex()
             .flex_col()
@@ -118,7 +119,8 @@ impl Emporio {
                     .flex()
                     .gap_5()
                     .child(widgets::app_icon(icon, &app.name, 96.0, t))
-                    .child(heading),
+                    .child(heading)
+                    .children(bookmark),
             );
         let eol = app.eol.as_ref().filter(|_| !self.store.read(cx).dist.policy.eol_overridden(&app.id));
         if let Some(reason) = eol {

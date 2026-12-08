@@ -21,9 +21,9 @@ pub fn new_state<T: 'static>(cx: &mut Context<T>) -> Entity<InputState> {
     cx.new(|cx| InputState::new(StringStorage::default(), cx))
 }
 
-/// The single-line field bound to `state`.
-pub fn field(state: &Entity<InputState>, placeholder: &'static str, theme: &Theme) -> impl IntoElement {
-    text_input("search")
+/// The single-line field `id` bound to `state`.
+pub fn field(id: &'static str, state: &Entity<InputState>, placeholder: &'static str, theme: &Theme) -> impl IntoElement {
+    text_input(id)
         .state(state.downgrade())
         .placeholder(placeholder)
         .placeholder_color(rgb_to_hsla(theme.muted))

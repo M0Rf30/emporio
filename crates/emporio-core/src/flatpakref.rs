@@ -45,7 +45,7 @@ pub struct FlatpakRef {
     pub gpg_key: Option<String>,
 }
 
-fn valid_id(text: &str) -> bool {
+pub(crate) fn valid_id(text: &str) -> bool {
     !text.is_empty() && !text.starts_with('-') && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 

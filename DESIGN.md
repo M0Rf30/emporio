@@ -43,9 +43,9 @@ flowchart LR
 
 - `emporio-core`: blocking APIs, no UI types: `install`, `appstream::Catalog`, `flathub`,
   `transaction`, `images`, `keyfile`, `flatpakref`, `provider` (search provider results),
-  `config` (distributor configuration).
-- `emporio-gpui`: one window with a sidebar (Explore, Curated when configured, Installed,
-  Updates, Queue), a search field, app pages and a transaction queue that runs one `flatpak`
+  `config` (distributor configuration), `account` (Flathub login and bookmarks).
+- `emporio-gpui`: one window with a sidebar (Explore, Curated when configured, Bookmarks when signed in,
+  Installed, Updates, Queue, and the Flathub account entry), a search field, app pages and a transaction queue that runs one `flatpak`
   process at a time. `daemon` owns the D-Bus side (below); the store lives at application
   level, so it keeps working with no window.
 
@@ -126,6 +126,47 @@ The app page shows a Safety section and an Add-ons section, both loaded in the b
 - **Sizes**: installed apps show the size on disk of `active/files`, summed in the background
   (`size`, hard links counted once).
 
+## Flathub account and bookmarks
+
+`emporio_core::account` talks to the Flathub API (`/auth/*`, `/favorites/*`), the same
+endpoints Bazaar uses; Flathub calls bookmarks "favorites", so they are the ones of the user's
+flathub.org account.
+
+**Sign-in.** Flathub only knows OAuth redirect URIs of the form
+`https://flathub.org/login/{provider}` (GitHub, GitLab, GNOME GitLab, KDE GitLab; the list
+comes from `GET /auth/login`), so a loopback listener or a custom URI scheme cannot receive the
+code, and a pure-Rust app has no web view to intercept it as Bazaar does. The flow is:
+
+1. `GET /auth/login/{provider}` returns the provider's authorize URL and a `session` cookie
+   that remembers the flow; emporio opens the URL in the browser.
+2. After authorizing, the browser lands on `https://flathub.org/login/{provider}?code=…&state=…`.
+   The browser has no matching flow cookie, so Flathub answers its own request with an error
+   before the code is used. This page is expected to show a failure.
+3. The user pastes that address into emporio (an empty field reads the clipboard). emporio
+   checks the host is `flathub.org`, then POSTs `{code, state}` to `/auth/login/{provider}` with
+   the flow cookie, which returns the signed-in `session` cookie, and reads `/auth/userinfo`
+   (display name, login, avatar).
+
+The e-mail login of Flathub is not offered: its endpoints reject any request whose `Origin` is
+not flathub.org.
+
+**Session.** The `session` cookie is a signed Starlette cookie, valid 24 hours since the last
+request: every authenticated response carries a renewed cookie, which emporio stores again, and
+the running app verifies the session every 6 hours. After a day without use, or after
+`401 not_logged_in`, the session is dropped and a notice asks to sign in again. It is stored in
+the Secret Service keyring (`oo7`, pure Rust; attributes `application=io.github.m0rf30.Emporio`,
+`service=flathub-session`; inside a Flatpak oo7 uses the Secret portal). Without a keyring it
+falls back to `$XDG_DATA_HOME/emporio/flathub-session.json`, written 0600 and atomically.
+Sign out calls `POST /auth/logout` and deletes the stored session.
+
+**UI.** The sidebar's last entry shows the avatar and name, or "Sign in to Flathub". The
+account page lists the providers, then the paste step (open the browser again, cancel), then,
+once signed in, the user, a summary, "Open bookmarks" and "Sign out". Signed in users get a
+Bookmarks page (app cards from the catalog, or fetched from Flathub when the catalog does not
+have them; the distributor's visibility filter applies) that reloads on every visit, and a
+Bookmark toggle in the heading of the page of every Flathub app. The toggle changes at once and
+is undone with a notice if Flathub refuses; a `401` signs the user out.
+
 ## Distributor configuration
 
 Distributors steer the store with the same files as [Bazaar](https://github.com/bazaar-org/bazaar/blob/main/docs/overview.md),
@@ -182,8 +223,8 @@ open articles refresh without restarting; the sidebar entry appears or disappear
 2. ~~Background daemon~~ (done): single instance and `--no-window` over zbus, keeps running
    after the window closes (`run-in-background`), periodic update checks with notifications,
    `org.gnome.Shell.SearchProvider2`, `.flatpakref` / `flatpak+https` handling.
-3. Flathub login and bookmarks. ~~Addons and permissions on the app page~~ (done): see
-   "Safety and add-ons" below.
+3. ~~Flathub login and bookmarks~~ (done): see "Flathub account and bookmarks" below.
+   ~~Addons and permissions on the app page~~ (done): see "Safety and add-ons" below.
 4. ~~Packaging as a Flatpak~~ (done): `packaging/` manifest, see below.
 
 ## Flatpak packaging
@@ -199,7 +240,7 @@ flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0r
 
 Permissions: Wayland, fallback X11, IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
-`own-name=io.github.m0rf30.Emporio`, read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
+`own-name=io.github.m0rf30.Emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
 `host-etc` (distributor config in `/run/host/etc/emporio/`). Sandbox detection is
 `/.flatpak-info`. Transactions run with `--watch-bus` (a cancel or quit stops the host process);
 launching an app does not, so it outlives the store. The `.desktop`, D-Bus service (`Exec=`

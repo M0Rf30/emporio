@@ -1,5 +1,6 @@
 //! emporio: a Flatpak app store on gpui-ce.
 
+mod account;
 mod addons;
 mod app;
 mod assets;

@@ -13,10 +13,12 @@
 //!   EOL overrides) and file watching.
 //! - [`flatpakref`]: `.flatpakref` files and the URIs (`flatpak+https:`, paths) that name them.
 //! - [`provider`]: the result sets of GNOME Shell's search provider, from the catalog and blocklists.
+//! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`images`]: a disk cache for remote icons and screenshots.
 //!
 //! Every call here blocks; the frontend runs them on a background executor.
 
+pub mod account;
 pub mod addons;
 pub mod appstream;
 pub mod config;
@@ -46,6 +48,11 @@ pub enum Error {
     Http(String),
     /// The `flatpak` CLI failed; carries its last error line.
     Flatpak(String),
+    /// Flathub refused or could not finish a sign-in; carries a message for the user.
+    Auth(String),
+    /// A call that needs a Flathub session was made without one, or Flathub no longer
+    /// accepts the stored session (it lasts 24 hours from the last request).
+    Unauthorized,
 }
 
 impl std::fmt::Display for Error {
@@ -55,6 +62,8 @@ impl std::fmt::Display for Error {
             Error::Parse(e) => write!(f, "parse error: {e}"),
             Error::Http(e) => write!(f, "network error: {e}"),
             Error::Flatpak(e) => write!(f, "flatpak: {e}"),
+            Error::Auth(e) => write!(f, "{e}"),
+            Error::Unauthorized => write!(f, "not signed in to Flathub, or the session expired"),
         }
     }
 }
