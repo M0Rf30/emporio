@@ -27,7 +27,14 @@ flatpak install --user m0rf30 io.github.m0rf30.Emporio
 ```
 
 Each [release](https://github.com/M0Rf30/emporio/releases) also carries single-file
-`.flatpak` bundles for x86_64 and aarch64.
+`.flatpak` bundles and Linux binary archives for x86_64 and aarch64. To install a binary
+archive (needs the `flatpak` command on the host):
+
+```sh
+tar xzf emporio-<version>-x86_64-unknown-linux-gnu.tar.gz
+cd emporio-<version>-x86_64-unknown-linux-gnu
+sudo just install
+```
 
 ## Build
 

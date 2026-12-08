@@ -19,22 +19,48 @@ use crate::{Error, RefKind, Result, Scope, Update};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    Install { remote: String, id: String, branch: String, scope: Scope },
+    Install {
+        remote: String,
+        id: String,
+        branch: String,
+        scope: Scope,
+    },
     /// Empty `ids` updates everything in `scope`.
     Update { ids: Vec<String>, scope: Scope },
-    Uninstall { id: String, branch: String, scope: Scope },
+    Uninstall {
+        id: String,
+        branch: String,
+        scope: Scope,
+    },
     /// `flatpak install --from <file>` for a `.flatpakref` (which adds the remotes it needs);
     /// `id` is the file's `Name`.
-    InstallRef { file: PathBuf, id: String, scope: Scope },
+    InstallRef {
+        file: PathBuf,
+        id: String,
+        scope: Scope,
+    },
     /// An add-on: `flatpak install <remote> runtime/<id>/<arch>/<branch>`.
-    InstallRuntime { remote: String, id: String, arch: String, branch: String, scope: Scope },
+    InstallRuntime {
+        remote: String,
+        id: String,
+        arch: String,
+        branch: String,
+        scope: Scope,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Operation `index` (1-based) of `total` started, e.g. `Installing 2/3…`.
-    Step { index: u32, total: u32, label: String },
-    Progress { percent: u8, speed: Option<String> },
+    Step {
+        index: u32,
+        total: u32,
+        label: String,
+    },
+    Progress {
+        percent: u8,
+        speed: Option<String>,
+    },
     /// Any other output line.
     Log(String),
     /// Process exited; `Err` carries flatpak's `error:` line.
@@ -65,13 +91,20 @@ impl Canceller {
     pub fn cancel(&self) {
         self.shared.cancelled.store(true, Ordering::SeqCst);
         // Already exited is fine: there is nothing left to kill.
-        let _ = self.shared.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        let _ = self
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kill();
     }
 }
 
 impl Running {
     pub fn canceller(&self) -> Canceller {
-        Canceller { shared: self.shared.clone() }
+        Canceller {
+            shared: self.shared.clone(),
+        }
     }
 
     fn finish(&mut self) -> Event {
@@ -79,10 +112,18 @@ impl Running {
         if self.shared.cancelled.load(Ordering::SeqCst) {
             return Event::Finished(Err("Cancelled".to_string()));
         }
-        let status = self.shared.child.lock().unwrap_or_else(|e| e.into_inner()).wait();
+        let status = self
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .wait();
         Event::Finished(match status {
             Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(self.last_error.take().unwrap_or_else(|| exit_message(status))),
+            Ok(status) => Err(self
+                .last_error
+                .take()
+                .unwrap_or_else(|| exit_message(status))),
             Err(e) => Err(e.to_string()),
         })
     }
@@ -139,12 +180,19 @@ fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
             c.arg("--watch-bus");
         }
         // The host's own LANGUAGE would translate the messages we parse; an empty one is unset.
-        c.args([&format!("--env=LC_ALL={LOCALE}"), "--env=LANGUAGE=", "flatpak"]);
+        c.args([
+            &format!("--env=LC_ALL={LOCALE}"),
+            "--env=LANGUAGE=",
+            "flatpak",
+        ]);
         c
     } else {
         Command::new("flatpak")
     };
-    command.args(args).env("LC_ALL", LOCALE).env_remove("LANGUAGE");
+    command
+        .args(args)
+        .env("LC_ALL", LOCALE)
+        .env_remove("LANGUAGE");
     command
 }
 
@@ -157,11 +205,34 @@ fn scope_flag(scope: Scope) -> &'static str {
 
 fn argv(op: &Op) -> Vec<String> {
     match op {
-        Op::Install { remote, id, branch, scope } => {
-            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), remote.clone(), format!("{id}//{branch}")]
+        Op::Install {
+            remote,
+            id,
+            branch,
+            scope,
+        } => {
+            vec![
+                "install".into(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                remote.clone(),
+                format!("{id}//{branch}"),
+            ]
         }
-        Op::InstallRuntime { remote, id, arch, branch, scope } => {
-            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), remote.clone(), format!("runtime/{id}/{arch}/{branch}")]
+        Op::InstallRuntime {
+            remote,
+            id,
+            arch,
+            branch,
+            scope,
+        } => {
+            vec![
+                "install".into(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                remote.clone(),
+                format!("runtime/{id}/{arch}/{branch}"),
+            ]
         }
         Op::Update { ids, scope } => {
             let mut args = vec!["update".to_string(), "-y".into(), scope_flag(*scope).into()];
@@ -169,10 +240,21 @@ fn argv(op: &Op) -> Vec<String> {
             args
         }
         Op::InstallRef { file, scope, .. } => {
-            vec!["install".into(), "-y".into(), scope_flag(*scope).into(), "--from".into(), file.to_string_lossy().into_owned()]
+            vec![
+                "install".into(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                "--from".into(),
+                file.to_string_lossy().into_owned(),
+            ]
         }
         Op::Uninstall { id, branch, scope } => {
-            vec!["uninstall".into(), "-y".into(), scope_flag(*scope).into(), format!("{id}//{branch}")]
+            vec![
+                "uninstall".into(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                format!("{id}//{branch}"),
+            ]
         }
     }
 }
@@ -215,7 +297,10 @@ pub fn spawn(op: &Op) -> Result<Running> {
     }
     Ok(Running {
         events,
-        shared: Arc::new(Shared { child: Mutex::new(child), cancelled: AtomicBool::new(false) }),
+        shared: Arc::new(Shared {
+            child: Mutex::new(child),
+            cancelled: AtomicBool::new(false),
+        }),
         last_error: None,
         finished: false,
     })
@@ -230,7 +315,10 @@ fn parse_line(line: &str) -> Event {
     let Some(verb) = VERBS.iter().find(|v| line.starts_with(**v)) else {
         return Event::Log(line.to_string());
     };
-    let Some((label, rest)) = line.split_once('…').map(|(head, rest)| (&line[..head.len() + '…'.len_utf8()], rest)) else {
+    let Some((label, rest)) = line
+        .split_once('…')
+        .map(|(head, rest)| (&line[..head.len() + '…'.len_utf8()], rest))
+    else {
         return Event::Log(line.to_string());
     };
     let counts = &label[verb.len()..label.len() - '…'.len_utf8()];
@@ -243,7 +331,11 @@ fn parse_line(line: &str) -> Event {
         None => return Event::Log(line.to_string()),
     };
     if rest.is_empty() {
-        return Event::Step { index, total, label: label.to_string() };
+        return Event::Step {
+            index,
+            total,
+            label: label.to_string(),
+        };
     }
     parse_progress(rest).unwrap_or_else(|| Event::Log(line.to_string()))
 }
@@ -257,7 +349,10 @@ fn parse_progress(rest: &str) -> Option<Event> {
     if digits == 0 || !bar.starts_with(' ') || !bar.chars().all(|c| BAR.contains(c)) {
         return None;
     }
-    let speed = after.strip_prefix("  ").map(str::trim).filter(|s| !s.is_empty());
+    let speed = after
+        .strip_prefix("  ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if !after.is_empty() && speed.is_none() {
         return None;
     }
@@ -270,7 +365,8 @@ fn parse_progress(rest: &str) -> Option<Event> {
 
 /// The message of an `error: ...` / `Error: ...` line.
 fn error_message(line: &str) -> Option<&str> {
-    line.strip_prefix("error: ").or_else(|| line.strip_prefix("Error: "))
+    line.strip_prefix("error: ")
+        .or_else(|| line.strip_prefix("Error: "))
 }
 
 /// Refs with pending updates across both scopes
@@ -286,14 +382,25 @@ pub fn updates() -> Result<Vec<Update>> {
         ]
         .map(String::from)
         .into();
-        let output = flatpak_command(&args, true).stdin(Stdio::null()).output().map_err(spawn_error)?;
+        let output = flatpak_command(&args, true)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(spawn_error)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr.lines().rev().find_map(error_message).unwrap_or_else(|| stderr.trim());
+            let message = stderr
+                .lines()
+                .rev()
+                .find_map(error_message)
+                .unwrap_or_else(|| stderr.trim());
             return Err(Error::Flatpak(message.to_string()));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        all.extend(stdout.lines().filter_map(|line| parse_update(line, installation.scope)));
+        all.extend(
+            stdout
+                .lines()
+                .filter_map(|line| parse_update(line, installation.scope)),
+        );
     }
     Ok(all)
 }
@@ -304,11 +411,20 @@ pub fn updates() -> Result<Vec<Update>> {
 pub fn refresh_appstream() -> Result<()> {
     let mut first_error = None;
     for installation in installations() {
-        let args: Vec<String> = ["update", "--appstream", scope_flag(installation.scope)].map(String::from).into();
-        let output = flatpak_command(&args, true).stdin(Stdio::null()).output().map_err(spawn_error)?;
+        let args: Vec<String> = ["update", "--appstream", scope_flag(installation.scope)]
+            .map(String::from)
+            .into();
+        let output = flatpak_command(&args, true)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(spawn_error)?;
         if !output.status.success() && first_error.is_none() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr.lines().rev().find_map(error_message).unwrap_or_else(|| stderr.trim());
+            let message = stderr
+                .lines()
+                .rev()
+                .find_map(error_message)
+                .unwrap_or_else(|| stderr.trim());
             first_error = Some(Error::Flatpak(message.to_string()));
         }
     }
@@ -355,7 +471,11 @@ fn parse_size(text: &str) -> Option<u64> {
 
 /// Starts an installed app detached (`flatpak run <id>`).
 pub fn launch(id: &str, scope: Scope) -> Result<()> {
-    let args = ["run".to_string(), scope_flag(scope).to_string(), id.to_string()];
+    let args = [
+        "run".to_string(),
+        scope_flag(scope).to_string(),
+        id.to_string(),
+    ];
     let mut child = flatpak_command(&args, false)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -382,7 +502,11 @@ mod tests {
     use super::*;
 
     fn step(index: u32, total: u32, label: &str) -> Event {
-        Event::Step { index, total, label: label.to_string() }
+        Event::Step {
+            index,
+            total,
+            label: label.to_string(),
+        }
     }
 
     #[test]
@@ -397,19 +521,31 @@ mod tests {
     fn parses_progress() {
         assert_eq!(
             parse_line("Installing 2/3… ████████▌           42%"),
-            Event::Progress { percent: 42, speed: None }
+            Event::Progress {
+                percent: 42,
+                speed: None
+            }
         );
         assert_eq!(
             parse_line("Installing… ████████████████████ 100%  1.2 MB/s"),
-            Event::Progress { percent: 100, speed: Some("1.2 MB/s".into()) }
+            Event::Progress {
+                percent: 100,
+                speed: Some("1.2 MB/s".into())
+            }
         );
         assert_eq!(
             parse_line("Updating 1/2… ▏                    5%  356.4 kB/s  12 seconds"),
-            Event::Progress { percent: 5, speed: Some("356.4 kB/s  12 seconds".into()) }
+            Event::Progress {
+                percent: 5,
+                speed: Some("356.4 kB/s  12 seconds".into())
+            }
         );
         assert_eq!(
             parse_line("Uninstalling… ▉                     0%"),
-            Event::Progress { percent: 0, speed: None }
+            Event::Progress {
+                percent: 0,
+                speed: None
+            }
         );
     }
 
@@ -418,9 +554,15 @@ mod tests {
     #[test]
     fn real_install_output() {
         let text = include_str!("../tests/fixtures/install-user-flathub.txt");
-        let events: Vec<Event> =
-            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
-        let steps: Vec<_> = events.iter().filter(|e| matches!(e, Event::Step { .. })).collect();
+        let events: Vec<Event> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(parse_line)
+            .collect();
+        let steps: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, Event::Step { .. }))
+            .collect();
         assert_eq!(steps, [&step(1, 1, "Installing…")]);
         let percents: Vec<u8> = events
             .iter()
@@ -431,7 +573,10 @@ mod tests {
             .collect();
         assert_eq!(percents, [0, 0, 11, 21, 74, 100]);
         // The speed has no non-breaking space left in it.
-        assert!(events.contains(&Event::Progress { percent: 100, speed: Some("125.0 kB/s".into()) }));
+        assert!(events.contains(&Event::Progress {
+            percent: 100,
+            speed: Some("125.0 kB/s".into())
+        }));
         // Nothing but the preamble and the footer is left as a log line.
         let logs: Vec<&str> = events
             .iter()
@@ -441,34 +586,71 @@ mod tests {
             })
             .collect();
         assert_eq!(logs.last(), Some(&"Installation complete."));
-        assert!(logs.iter().all(|l| !l.contains('%') || !l.contains('…') || l.starts_with("Looking")));
+        assert!(
+            logs.iter()
+                .all(|l| !l.contains('%') || !l.contains('…') || l.starts_with("Looking"))
+        );
     }
 
     /// Two refs in one command: `Installing 1/2…`, then `Installing 2/2…`, each with its bar.
     #[test]
     fn real_install_output_with_two_refs() {
         let text = include_str!("../tests/fixtures/install-user-two-refs.txt");
-        let events: Vec<Event> =
-            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
-        let steps: Vec<&Event> = events.iter().filter(|e| matches!(e, Event::Step { .. })).collect();
-        assert_eq!(steps, [&step(1, 2, "Installing 1/2…"), &step(2, 2, "Installing 2/2…")]);
-        let progress = events.iter().filter(|e| matches!(e, Event::Progress { .. })).count();
+        let events: Vec<Event> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(parse_line)
+            .collect();
+        let steps: Vec<&Event> = events
+            .iter()
+            .filter(|e| matches!(e, Event::Step { .. }))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                &step(1, 2, "Installing 1/2…"),
+                &step(2, 2, "Installing 2/2…")
+            ]
+        );
+        let progress = events
+            .iter()
+            .filter(|e| matches!(e, Event::Progress { .. }))
+            .count();
         assert_eq!(progress, 7);
-        assert!(events.contains(&Event::Progress { percent: 29, speed: None }));
+        assert!(events.contains(&Event::Progress {
+            percent: 29,
+            speed: None
+        }));
     }
 
     /// `flatpak update -y --user <id>`: `Updating…`, bars, then `Updates complete.`.
     #[test]
     fn real_update_output() {
         let text = include_str!("../tests/fixtures/update-user.txt");
-        let events: Vec<Event> =
-            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
+        let events: Vec<Event> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(parse_line)
+            .collect();
         assert!(events.contains(&step(1, 1, "Updating…")));
-        assert_eq!(events.iter().filter(|e| matches!(e, Event::Progress { percent: 100, .. })).count(), 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Progress { percent: 100, .. }))
+                .count(),
+            2
+        );
         assert_eq!(events.last(), Some(&Event::Log("Updates complete.".into())));
         // The `remote-ls --updates` row of the same ref, in the user installation.
-        let u = parse_update("app/io.github.fragglet.sdl_sopwith/x86_64/stable\tflathub\t145.9\u{a0}kB", Scope::User).unwrap();
-        assert_eq!((u.id.as_str(), u.branch.as_str(), u.download_size), ("io.github.fragglet.sdl_sopwith", "stable", Some(145_900)));
+        let u = parse_update(
+            "app/io.github.fragglet.sdl_sopwith/x86_64/stable\tflathub\t145.9\u{a0}kB",
+            Scope::User,
+        )
+        .unwrap();
+        assert_eq!(
+            (u.id.as_str(), u.branch.as_str(), u.download_size),
+            ("io.github.fragglet.sdl_sopwith", "stable", Some(145_900))
+        );
     }
 
     #[test]
@@ -486,53 +668,140 @@ mod tests {
 
     #[test]
     fn error_lines() {
-        assert_eq!(error_message("error: Failed to install org.x.App: boom"), Some("Failed to install org.x.App: boom"));
-        assert_eq!(error_message("Error: Not enough disk space"), Some("Not enough disk space"));
+        assert_eq!(
+            error_message("error: Failed to install org.x.App: boom"),
+            Some("Failed to install org.x.App: boom")
+        );
+        assert_eq!(
+            error_message("Error: Not enough disk space"),
+            Some("Not enough disk space")
+        );
         assert_eq!(error_message("Installing…"), None);
     }
 
     #[test]
     fn builds_argv() {
-        let install = Op::Install { remote: "flathub".into(), id: "org.gimp.GIMP".into(), branch: "stable".into(), scope: Scope::User };
-        assert_eq!(argv(&install), ["install", "-y", "--user", "flathub", "org.gimp.GIMP//stable"]);
-        let from = Op::InstallRef { file: "/tmp/gimp.flatpakref".into(), id: "org.gimp.GIMP".into(), scope: Scope::User };
-        assert_eq!(argv(&from), ["install", "-y", "--user", "--from", "/tmp/gimp.flatpakref"]);
-        let addon = Op::InstallRuntime { remote: "flathub".into(), id: "org.gimp.GIMP.Plugin.X".into(), arch: "x86_64".into(), branch: "3".into(), scope: Scope::System };
-        assert_eq!(argv(&addon), ["install", "-y", "--system", "flathub", "runtime/org.gimp.GIMP.Plugin.X/x86_64/3"]);
-        assert_eq!(argv(&Op::Update { ids: vec![], scope: Scope::System }), ["update", "-y", "--system"]);
+        let install = Op::Install {
+            remote: "flathub".into(),
+            id: "org.gimp.GIMP".into(),
+            branch: "stable".into(),
+            scope: Scope::User,
+        };
         assert_eq!(
-            argv(&Op::Update { ids: vec!["a".into(), "b".into()], scope: Scope::User }),
+            argv(&install),
+            [
+                "install",
+                "-y",
+                "--user",
+                "flathub",
+                "org.gimp.GIMP//stable"
+            ]
+        );
+        let from = Op::InstallRef {
+            file: "/tmp/gimp.flatpakref".into(),
+            id: "org.gimp.GIMP".into(),
+            scope: Scope::User,
+        };
+        assert_eq!(
+            argv(&from),
+            ["install", "-y", "--user", "--from", "/tmp/gimp.flatpakref"]
+        );
+        let addon = Op::InstallRuntime {
+            remote: "flathub".into(),
+            id: "org.gimp.GIMP.Plugin.X".into(),
+            arch: "x86_64".into(),
+            branch: "3".into(),
+            scope: Scope::System,
+        };
+        assert_eq!(
+            argv(&addon),
+            [
+                "install",
+                "-y",
+                "--system",
+                "flathub",
+                "runtime/org.gimp.GIMP.Plugin.X/x86_64/3"
+            ]
+        );
+        assert_eq!(
+            argv(&Op::Update {
+                ids: vec![],
+                scope: Scope::System
+            }),
+            ["update", "-y", "--system"]
+        );
+        assert_eq!(
+            argv(&Op::Update {
+                ids: vec!["a".into(), "b".into()],
+                scope: Scope::User
+            }),
             ["update", "-y", "--user", "a", "b"]
         );
-        let uninstall = Op::Uninstall { id: "org.x.App".into(), branch: "beta".into(), scope: Scope::System };
-        assert_eq!(argv(&uninstall), ["uninstall", "-y", "--system", "org.x.App//beta"]);
+        let uninstall = Op::Uninstall {
+            id: "org.x.App".into(),
+            branch: "beta".into(),
+            scope: Scope::System,
+        };
+        assert_eq!(
+            argv(&uninstall),
+            ["uninstall", "-y", "--system", "org.x.App//beta"]
+        );
     }
 
     #[test]
     fn sandbox_runs_flatpak_on_the_host() {
         let args = ["install".to_string(), "-y".to_string()];
         let words = |c: &Command| {
-            std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+            std::iter::once(c.get_program())
+                .chain(c.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
         };
         let tied = command_for(true, &args, true);
         assert_eq!(
             words(&tied),
-            ["flatpak-spawn", "--host", "--watch-bus", "--env=LC_ALL=C.UTF-8", "--env=LANGUAGE=", "flatpak", "install", "-y"]
+            [
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "--env=LC_ALL=C.UTF-8",
+                "--env=LANGUAGE=",
+                "flatpak",
+                "install",
+                "-y"
+            ]
         );
         // A launched app must outlive us.
         let launched = command_for(true, &args, false);
         assert!(!words(&launched).contains(&"--watch-bus".to_string()));
-        assert_eq!(words(&command_for(false, &args, true)), ["flatpak", "install", "-y"]);
+        assert_eq!(
+            words(&command_for(false, &args, true)),
+            ["flatpak", "install", "-y"]
+        );
     }
 
     #[test]
     fn parses_update_rows() {
-        let u = parse_update("app/org.gimp.GIMP/x86_64/stable\tflathub\t12.3\u{a0}MB", Scope::User).unwrap();
-        assert_eq!((u.kind, u.id.as_str(), u.arch.as_str(), u.branch.as_str()), (RefKind::App, "org.gimp.GIMP", "x86_64", "stable"));
+        let u = parse_update(
+            "app/org.gimp.GIMP/x86_64/stable\tflathub\t12.3\u{a0}MB",
+            Scope::User,
+        )
+        .unwrap();
+        assert_eq!(
+            (u.kind, u.id.as_str(), u.arch.as_str(), u.branch.as_str()),
+            (RefKind::App, "org.gimp.GIMP", "x86_64", "stable")
+        );
         assert_eq!(u.remote, "flathub");
         assert_eq!(u.download_size, Some(12_300_000));
-        let r = parse_update("runtime/org.gnome.Platform/x86_64/47\tflathub\t512 bytes", Scope::System).unwrap();
-        assert_eq!((r.kind, r.scope, r.download_size), (RefKind::Runtime, Scope::System, Some(512)));
+        let r = parse_update(
+            "runtime/org.gnome.Platform/x86_64/47\tflathub\t512 bytes",
+            Scope::System,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.kind, r.scope, r.download_size),
+            (RefKind::Runtime, Scope::System, Some(512))
+        );
         assert!(parse_update("garbage", Scope::User).is_none());
     }
 }

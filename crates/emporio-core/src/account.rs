@@ -93,12 +93,18 @@ impl Callback {
         let (head, query) = match input.split_once('?') {
             Some((head, query)) => (head, query),
             None if input.contains('=') => ("", input),
-            None => return Err(Error::Auth("Paste the whole address of the page the browser ended on.".into())),
+            None => {
+                return Err(Error::Auth(
+                    "Paste the whole address of the page the browser ended on.".into(),
+                ));
+            }
         };
         if let Some((_, rest)) = head.split_once("://") {
             let host = rest.split(['/', ':']).next().unwrap_or_default();
             if host != REDIRECT_HOST && !host.ends_with(&format!(".{REDIRECT_HOST}")) {
-                return Err(Error::Auth(format!("That address is not on {REDIRECT_HOST}.")));
+                return Err(Error::Auth(format!(
+                    "That address is not on {REDIRECT_HOST}."
+                )));
             }
         }
         let (mut code, mut state, mut error) = (None, None, None);
@@ -113,7 +119,9 @@ impl Callback {
             *slot = Some(percent_decode(value));
         }
         if let Some(error) = error.filter(|e| !e.is_empty()) {
-            return Err(Error::Auth(format!("The provider refused the sign-in ({error}).")));
+            return Err(Error::Auth(format!(
+                "The provider refused the sign-in ({error})."
+            )));
         }
         match (code.filter(|c| !c.is_empty()), state.filter(|s| !s.is_empty())) {
             (Some(code), Some(state)) => Ok(Callback { code, state }),
@@ -128,7 +136,10 @@ fn percent_decode(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'%' if i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => {
+            b'%' if i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit() =>
+            {
                 let hex = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
                 out.push(hex(bytes[i + 1]) << 4 | hex(bytes[i + 2]));
                 i += 3;
@@ -149,7 +160,11 @@ fn percent_decode(text: &str) -> String {
 /// The value of query parameter `key` in `url`.
 fn query_param(url: &str, key: &str) -> Option<String> {
     let query = url.split('#').next()?.split_once('?')?.1;
-    query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| percent_decode(v))
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| percent_decode(v))
 }
 
 // HTTP
@@ -165,14 +180,19 @@ struct Call<'a> {
 
 impl Call<'_> {
     fn request(&self, base: &str) -> Result<ureq::http::Request<String>> {
-        let mut request = ureq::http::Request::builder().method(self.method).uri(format!("{base}{}", self.path)).header("Accept", "application/json");
+        let mut request = ureq::http::Request::builder()
+            .method(self.method)
+            .uri(format!("{base}{}", self.path))
+            .header("Accept", "application/json");
         if let Some(cookie) = self.cookie {
             request = request.header("Cookie", format!("{SESSION_COOKIE}={cookie}"));
         }
         if self.json.is_some() {
             request = request.header("Content-Type", "application/json");
         }
-        request.body(self.json.as_ref().map(Value::to_string).unwrap_or_default()).map_err(|e| Error::Http(e.to_string()))
+        request
+            .body(self.json.as_ref().map(Value::to_string).unwrap_or_default())
+            .map_err(|e| Error::Http(e.to_string()))
     }
 }
 
@@ -195,10 +215,16 @@ fn session_cookie<'a>(set_cookie: impl IntoIterator<Item = &'a str>) -> Option<C
         }
         let max_age = parts.find_map(|attr| {
             let (key, value) = attr.split_once('=')?;
-            key.eq_ignore_ascii_case("max-age").then(|| value.parse::<i64>().ok()).flatten()
+            key.eq_ignore_ascii_case("max-age")
+                .then(|| value.parse::<i64>().ok())
+                .flatten()
         });
         let gone = value.is_empty() || value == "null" || max_age.is_some_and(|age| age <= 0);
-        Some(if gone { CookieChange::Cleared } else { CookieChange::Set(value.to_string(), max_age.map(|a| a as u64)) })
+        Some(if gone {
+            CookieChange::Cleared
+        } else {
+            CookieChange::Set(value.to_string(), max_age.map(|a| a as u64))
+        })
     })
 }
 
@@ -216,12 +242,16 @@ impl Reply {
     /// The message Flathub gave: `error`, else `detail`, else the status.
     fn message(&self) -> String {
         let json: Option<Value> = serde_json::from_str(&self.body).ok();
-        let text = json.as_ref().and_then(|j| j.get("error").or_else(|| j.get("detail"))).and_then(Value::as_str);
+        let text = json
+            .as_ref()
+            .and_then(|j| j.get("error").or_else(|| j.get("detail")))
+            .and_then(Value::as_str);
         text.map_or_else(|| format!("HTTP {}", self.status), str::to_string)
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self) -> Result<T> {
-        serde_json::from_str(&self.body).map_err(|e| Error::Parse(format!("Flathub account reply: {e}")))
+        serde_json::from_str(&self.body)
+            .map_err(|e| Error::Parse(format!("Flathub account reply: {e}")))
     }
 }
 
@@ -240,16 +270,34 @@ impl Client {
             .http_status_as_error(false)
             .build()
             .into();
-        Client { base: base.trim_end_matches('/').to_string(), agent }
+        Client {
+            base: base.trim_end_matches('/').to_string(),
+            agent,
+        }
     }
 
     fn send(&self, call: &Call) -> Result<Reply> {
-        let mut response = self.agent.run(call.request(&self.base)?).map_err(crate::flathub::http_error)?;
-        let set_cookie: Vec<&str> = response.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).collect();
+        let mut response = self
+            .agent
+            .run(call.request(&self.base)?)
+            .map_err(crate::flathub::http_error)?;
+        let set_cookie: Vec<&str> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
         let cookie = session_cookie(set_cookie);
         let status = response.status().as_u16();
-        let body = response.body_mut().read_to_string().map_err(crate::flathub::http_error)?;
-        Ok(Reply { status, cookie, body })
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(crate::flathub::http_error)?;
+        Ok(Reply {
+            status,
+            cookie,
+            body,
+        })
     }
 }
 
@@ -266,20 +314,38 @@ fn parse_user(body: &str) -> Result<User> {
         login: Option<String>,
         avatar: Option<String>,
     }
-    let info: Info = serde_json::from_str(body).map_err(|e| Error::Parse(format!("userinfo: {e}")))?;
-    let (login, avatar) = info.default_account.map_or((None, None), |a| (a.login, a.avatar));
-    let name = info.displayname.filter(|n| !n.is_empty()).or_else(|| login.clone()).unwrap_or_else(|| "Flathub user".to_string());
-    Ok(User { name, login, avatar: avatar.filter(|a| a.starts_with("https://")) })
+    let info: Info =
+        serde_json::from_str(body).map_err(|e| Error::Parse(format!("userinfo: {e}")))?;
+    let (login, avatar) = info
+        .default_account
+        .map_or((None, None), |a| (a.login, a.avatar));
+    let name = info
+        .displayname
+        .filter(|n| !n.is_empty())
+        .or_else(|| login.clone())
+        .unwrap_or_else(|| "Flathub user".to_string());
+    Ok(User {
+        name,
+        login,
+        avatar: avatar.filter(|a| a.starts_with("https://")),
+    })
 }
 
 /// The authorize URL a `GET /auth/login/{method}` reply holds, and the `state` in it.
 fn parse_redirect(body: &str) -> Result<(String, String)> {
-    let json: Value = serde_json::from_str(body).map_err(|e| Error::Parse(format!("login redirect: {e}")))?;
-    let url = json.get("redirect").and_then(Value::as_str).ok_or_else(|| Error::Auth("Flathub sent no provider address.".into()))?;
+    let json: Value =
+        serde_json::from_str(body).map_err(|e| Error::Parse(format!("login redirect: {e}")))?;
+    let url = json
+        .get("redirect")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Auth("Flathub sent no provider address.".into()))?;
     if !url.starts_with("https://") {
-        return Err(Error::Auth("Flathub sent an unexpected provider address.".into()));
+        return Err(Error::Auth(
+            "Flathub sent an unexpected provider address.".into(),
+        ));
     }
-    let state = query_param(url, "state").ok_or_else(|| Error::Auth("Flathub's provider address has no state.".into()))?;
+    let state = query_param(url, "state")
+        .ok_or_else(|| Error::Auth("Flathub's provider address has no state.".into()))?;
     Ok((url.to_string(), state))
 }
 
@@ -295,7 +361,9 @@ struct Saved {
 }
 
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `$XDG_DATA_HOME/emporio`.
@@ -316,10 +384,16 @@ struct Vault {
 
 impl Vault {
     fn system() -> Vault {
-        Vault { file: data_dir().join("flathub-session.json"), keyring: true }
+        Vault {
+            file: data_dir().join("flathub-session.json"),
+            keyring: true,
+        }
     }
 
-    const ATTRIBUTES: [(&'static str, &'static str); 2] = [("application", "io.github.m0rf30.Emporio"), ("service", "flathub-session")];
+    const ATTRIBUTES: [(&'static str, &'static str); 2] = [
+        ("application", "io.github.m0rf30.Emporio"),
+        ("service", "flathub-session"),
+    ];
 
     fn keyring_load() -> Result<Option<Vec<u8>>, String> {
         let found = futures_lite::future::block_on(async {
@@ -341,7 +415,9 @@ impl Vault {
         let saved = futures_lite::future::block_on(async {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
-            keyring.create_item(KEYRING_LABEL, &Self::ATTRIBUTES, data.to_vec(), true).await
+            keyring
+                .create_item(KEYRING_LABEL, &Self::ATTRIBUTES, data.to_vec(), true)
+                .await
         });
         saved.map_err(|e: oo7::Error| e.to_string())
     }
@@ -367,7 +443,9 @@ impl Vault {
             }
         }
         let data = fs::read(&self.file).ok()?;
-        serde_json::from_slice(&data).inspect_err(|e| log::warn!("{}: {e}", self.file.display())).ok()
+        serde_json::from_slice(&data)
+            .inspect_err(|e| log::warn!("{}: {e}", self.file.display()))
+            .ok()
     }
 
     fn save(&self, saved: &Saved) -> Result<()> {
@@ -379,7 +457,10 @@ impl Vault {
                     let _ = fs::remove_file(&self.file);
                     return Ok(());
                 }
-                Err(e) => log::warn!("no keyring for the Flathub session, using {}: {e}", self.file.display()),
+                Err(e) => log::warn!(
+                    "no keyring for the Flathub session, using {}: {e}",
+                    self.file.display()
+                ),
             }
         }
         write_private(&self.file, &data)
@@ -399,11 +480,22 @@ impl Vault {
 fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
     }
-    let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let tmp = path.with_extension(format!(
+        "tmp{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let written = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
         file.write_all(data)?;
         file.sync_all()?;
         fs::rename(&tmp, path)
@@ -443,7 +535,11 @@ impl Default for Account {
 
 impl Account {
     pub fn new() -> Account {
-        Account { client: Client::new(crate::flathub::BASE), vault: Vault::system(), saved: Mutex::new(None) }
+        Account {
+            client: Client::new(crate::flathub::BASE),
+            vault: Vault::system(),
+            saved: Mutex::new(None),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Saved>> {
@@ -456,7 +552,9 @@ impl Account {
 
     /// Reads the stored session. Asks the keyring, which may unlock it first.
     pub fn restore(&self) -> Restored {
-        let Some(saved) = self.vault.load() else { return Restored::SignedOut };
+        let Some(saved) = self.vault.load() else {
+            return Restored::SignedOut;
+        };
         if saved.expires.is_some_and(|at| at <= now()) {
             self.vault.clear();
             return Restored::Expired;
@@ -464,7 +562,11 @@ impl Account {
         let Some(user) = saved.user.clone() else {
             // Written by an interrupted sign-in; verify() fills the user in.
             *self.lock() = Some(saved);
-            return Restored::SignedIn(User { name: "Flathub user".into(), login: None, avatar: None });
+            return Restored::SignedIn(User {
+                name: "Flathub user".into(),
+                login: None,
+                avatar: None,
+            });
         };
         *self.lock() = Some(saved);
         Restored::SignedIn(user)
@@ -510,8 +612,17 @@ impl Account {
     /// A call with the session cookie. The reply's cookie replaces the stored one (Flathub
     /// renews it with every response); a 401 forgets the session.
     fn authed(&self, method: &'static str, path: String, json: Option<Value>) -> Result<Reply> {
-        let cookie = self.lock().as_ref().map(|s| s.session.clone()).ok_or(Error::Unauthorized)?;
-        let reply = self.client.send(&Call { method, path, cookie: Some(&cookie), json })?;
+        let cookie = self
+            .lock()
+            .as_ref()
+            .map(|s| s.session.clone())
+            .ok_or(Error::Unauthorized)?;
+        let reply = self.client.send(&Call {
+            method,
+            path,
+            cookie: Some(&cookie),
+            json,
+        })?;
         match &reply.cookie {
             Some(CookieChange::Set(value, max_age)) => {
                 let expires = max_age.map(|age| now() + age as i64);
@@ -537,14 +648,23 @@ impl Account {
 
     fn authed_ok(&self, method: &'static str, path: String) -> Result<Reply> {
         let reply = self.authed(method, path, None)?;
-        if reply.ok() { Ok(reply) } else { Err(Error::Http(format!("Flathub: {}", reply.message()))) }
+        if reply.ok() {
+            Ok(reply)
+        } else {
+            Err(Error::Http(format!("Flathub: {}", reply.message())))
+        }
     }
 
     // Sign-in
 
     /// The ways to sign in.
     pub fn providers(&self) -> Result<Vec<Provider>> {
-        let reply = self.client.send(&Call { method: "GET", path: "/auth/login".into(), cookie: None, json: None })?;
+        let reply = self.client.send(&Call {
+            method: "GET",
+            path: "/auth/login".into(),
+            cookie: None,
+            json: None,
+        })?;
         if !reply.ok() {
             return Err(Error::Http(format!("Flathub: {}", reply.message())));
         }
@@ -555,17 +675,35 @@ impl Account {
     /// open in the browser.
     pub fn begin(&self, provider: &Provider) -> Result<Pending> {
         if !valid_id(&provider.method) {
-            return Err(Error::Auth(format!("Unknown sign-in method “{}”.", provider.method)));
+            return Err(Error::Auth(format!(
+                "Unknown sign-in method “{}”.",
+                provider.method
+            )));
         }
-        let reply = self.client.send(&Call { method: "GET", path: format!("/auth/login/{}", provider.method), cookie: None, json: None })?;
+        let reply = self.client.send(&Call {
+            method: "GET",
+            path: format!("/auth/login/{}", provider.method),
+            cookie: None,
+            json: None,
+        })?;
         if !reply.ok() {
-            return Err(Error::Auth(format!("Flathub could not start the sign-in: {}", reply.message())));
+            return Err(Error::Auth(format!(
+                "Flathub could not start the sign-in: {}",
+                reply.message()
+            )));
         }
         let Some(CookieChange::Set(cookie, _)) = reply.cookie else {
-            return Err(Error::Auth("Flathub did not start a session for the sign-in.".into()));
+            return Err(Error::Auth(
+                "Flathub did not start a session for the sign-in.".into(),
+            ));
         };
         let (url, state) = parse_redirect(&reply.body)?;
-        Ok(Pending { provider: provider.clone(), url, state, cookie })
+        Ok(Pending {
+            provider: provider.clone(),
+            url,
+            state,
+            cookie,
+        })
     }
 
     /// Finishes the sign-in with what the browser came back with (see [`Callback::parse`]),
@@ -573,7 +711,10 @@ impl Account {
     pub fn complete(&self, pending: &Pending, pasted: &str) -> Result<User> {
         let callback = Callback::parse(pasted)?;
         if callback.state != pending.state {
-            return Err(Error::Auth("That address belongs to another sign-in. Start again and use the page that opens.".into()));
+            return Err(Error::Auth(
+                "That address belongs to another sign-in. Start again and use the page that opens."
+                    .into(),
+            ));
         }
         let call = Call {
             method: "POST",
@@ -583,16 +724,25 @@ impl Account {
         };
         let reply = self.client.send(&call)?;
         if !reply.ok() {
-            return Err(Error::Auth(format!("Flathub refused the sign-in: {}", reply.message())));
+            return Err(Error::Auth(format!(
+                "Flathub refused the sign-in: {}",
+                reply.message()
+            )));
         }
         let Some(CookieChange::Set(session, max_age)) = reply.cookie else {
             return Err(Error::Auth("Flathub did not return a session.".into()));
         };
         let expires = max_age.map(|age| now() + age as i64);
-        *self.lock() = Some(Saved { session, expires, user: None });
+        *self.lock() = Some(Saved {
+            session,
+            expires,
+            user: None,
+        });
         match self.verify() {
             Ok(Some(user)) => Ok(user),
-            Ok(None) | Err(Error::Unauthorized) => Err(Error::Auth("Flathub did not accept the new session. Try again.".into())),
+            Ok(None) | Err(Error::Unauthorized) => Err(Error::Auth(
+                "Flathub did not accept the new session. Try again.".into(),
+            )),
             Err(e) => {
                 self.forget();
                 Err(e)
@@ -622,8 +772,13 @@ impl Account {
         if !valid_id(app_id) {
             return Err(Error::Parse(format!("invalid application id “{app_id}”")));
         }
-        let (method, verb) = if bookmarked { ("POST", "add") } else { ("DELETE", "remove") };
-        self.authed_ok(method, format!("/favorites/{app_id}/{verb}")).map(drop)
+        let (method, verb) = if bookmarked {
+            ("POST", "add")
+        } else {
+            ("DELETE", "remove")
+        };
+        self.authed_ok(method, format!("/favorites/{app_id}/{verb}"))
+            .map(drop)
     }
 }
 
@@ -636,11 +791,24 @@ mod tests {
 
     #[test]
     fn callback_from_the_browser_address() {
-        let cb = Callback::parse("  https://flathub.org/login/github?code=ab%2Fc&state=QF+q  ").unwrap();
-        assert_eq!(cb, Callback { code: "ab/c".into(), state: "QF q".into() });
+        let cb =
+            Callback::parse("  https://flathub.org/login/github?code=ab%2Fc&state=QF+q  ").unwrap();
+        assert_eq!(
+            cb,
+            Callback {
+                code: "ab/c".into(),
+                state: "QF q".into()
+            }
+        );
         // A locale prefix, a fragment and another parameter order.
         let cb = Callback::parse("https://flathub.org/en/login/gitlab?state=s1&code=c1#x").unwrap();
-        assert_eq!(cb, Callback { code: "c1".into(), state: "s1".into() });
+        assert_eq!(
+            cb,
+            Callback {
+                code: "c1".into(),
+                state: "s1".into()
+            }
+        );
         // The bare query.
         assert_eq!(Callback::parse("code=c&state=s").unwrap().code, "c");
         assert_eq!(Callback::parse("?code=c&state=s").unwrap().state, "s");
@@ -649,10 +817,19 @@ mod tests {
     #[test]
     fn callback_rejects_what_is_not_a_login() {
         let message = |input: &str| Callback::parse(input).unwrap_err().to_string();
-        assert!(message("https://evil.example/login/github?code=c&state=s").contains("not on flathub.org"));
-        assert!(message("https://flathub.org.evil.example/login/github?code=c&state=s").contains("not on flathub.org"));
+        assert!(
+            message("https://evil.example/login/github?code=c&state=s")
+                .contains("not on flathub.org")
+        );
+        assert!(
+            message("https://flathub.org.evil.example/login/github?code=c&state=s")
+                .contains("not on flathub.org")
+        );
         assert!(message("https://flathub.org/login/github?code=c").contains("no sign-in code"));
-        assert!(message("https://flathub.org/login/github?error=access_denied&state=s").contains("access_denied"));
+        assert!(
+            message("https://flathub.org/login/github?error=access_denied&state=s")
+                .contains("access_denied")
+        );
         assert!(message("github").contains("whole address"));
         assert!(Callback::parse("https://www.flathub.org/login/github?code=c&state=s").is_ok());
     }
@@ -661,36 +838,72 @@ mod tests {
     fn set_cookie_is_read() {
         let set = |lines: &[&str]| session_cookie(lines.iter().copied());
         assert_eq!(
-            set(&["other=1; path=/", "session=abc.def; path=/; Max-Age=86400; httponly; samesite=lax; secure"]),
+            set(&[
+                "other=1; path=/",
+                "session=abc.def; path=/; Max-Age=86400; httponly; samesite=lax; secure"
+            ]),
             Some(CookieChange::Set("abc.def".into(), Some(86400)))
         );
-        assert_eq!(set(&["session=abc"]), Some(CookieChange::Set("abc".into(), None)));
+        assert_eq!(
+            set(&["session=abc"]),
+            Some(CookieChange::Set("abc".into(), None))
+        );
         // How Starlette drops a session, and a zero lifetime.
-        assert_eq!(set(&["session=null; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"]), Some(CookieChange::Cleared));
-        assert_eq!(set(&["session=; Max-Age=86400"]), Some(CookieChange::Cleared));
+        assert_eq!(
+            set(&["session=null; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"]),
+            Some(CookieChange::Cleared)
+        );
+        assert_eq!(
+            set(&["session=; Max-Age=86400"]),
+            Some(CookieChange::Cleared)
+        );
         assert_eq!(set(&["other=1"]), None);
     }
 
     #[test]
     fn requests_carry_the_session_and_json() {
-        let call = Call { method: "POST", path: "/auth/login/github".into(), cookie: Some("tok.en"), json: Some(serde_json::json!({"code": "c", "state": "s"})) };
+        let call = Call {
+            method: "POST",
+            path: "/auth/login/github".into(),
+            cookie: Some("tok.en"),
+            json: Some(serde_json::json!({"code": "c", "state": "s"})),
+        };
         let request = call.request("https://flathub.org/api/v2").unwrap();
         assert_eq!(request.method(), "POST");
-        assert_eq!(request.uri(), "https://flathub.org/api/v2/auth/login/github");
+        assert_eq!(
+            request.uri(),
+            "https://flathub.org/api/v2/auth/login/github"
+        );
         assert_eq!(request.headers()["cookie"], "session=tok.en");
         assert_eq!(request.headers()["content-type"], "application/json");
         let body: Value = serde_json::from_str(request.body()).unwrap();
         assert_eq!(body, serde_json::json!({"code": "c", "state": "s"}));
 
-        let get = Call { method: "GET", path: "/auth/login".into(), cookie: None, json: None }.request("https://flathub.org/api/v2").unwrap();
-        assert!(get.headers().get("cookie").is_none() && get.headers().get("content-type").is_none());
+        let get = Call {
+            method: "GET",
+            path: "/auth/login".into(),
+            cookie: None,
+            json: None,
+        }
+        .request("https://flathub.org/api/v2")
+        .unwrap();
+        assert!(
+            get.headers().get("cookie").is_none() && get.headers().get("content-type").is_none()
+        );
         assert!(get.body().is_empty());
     }
 
     #[test]
     fn userinfo_prefers_the_display_name() {
         let user = parse_user(r#"{"displayname":"Mx Person","default_account":{"login":"mx","avatar":"https://avatars.githubusercontent.com/u/1"},"invite_code":"x"}"#).unwrap();
-        assert_eq!(user, User { name: "Mx Person".into(), login: Some("mx".into()), avatar: Some("https://avatars.githubusercontent.com/u/1".into()) });
+        assert_eq!(
+            user,
+            User {
+                name: "Mx Person".into(),
+                login: Some("mx".into()),
+                avatar: Some("https://avatars.githubusercontent.com/u/1".into())
+            }
+        );
         let user = parse_user(r#"{"displayname":null,"default_account":{"login":"mx","avatar":"http://insecure/a.png"}}"#).unwrap();
         assert_eq!((user.name.as_str(), user.avatar), ("mx", None));
         assert_eq!(parse_user("{}").unwrap().name, "Flathub user");
@@ -714,7 +927,11 @@ mod tests {
         assert_eq!(favorites.len(), 2);
         assert_eq!(favorites[0].app_id, "org.gimp.GIMP");
         assert_eq!(favorites[1].created_at, None);
-        let denied = Reply { status: 401, cookie: None, body: r#"{"detail":"not_logged_in"}"#.into() };
+        let denied = Reply {
+            status: 401,
+            cookie: None,
+            body: r#"{"detail":"not_logged_in"}"#.into(),
+        };
         assert_eq!(denied.message(), "not_logged_in");
     }
 
@@ -722,14 +939,36 @@ mod tests {
     fn private_file_is_replaced_atomically_and_unreadable_by_others() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("emporio-account-{}", std::process::id()));
-        let vault = Vault { file: dir.join("nested/flathub-session.json"), keyring: false };
+        let vault = Vault {
+            file: dir.join("nested/flathub-session.json"),
+            keyring: false,
+        };
         assert!(vault.load().is_none());
-        let saved = Saved { session: "s1".into(), expires: Some(5), user: Some(User { name: "N".into(), login: None, avatar: None }) };
+        let saved = Saved {
+            session: "s1".into(),
+            expires: Some(5),
+            user: Some(User {
+                name: "N".into(),
+                login: None,
+                avatar: None,
+            }),
+        };
         vault.save(&saved).unwrap();
-        vault.save(&Saved { session: "s2".into(), ..saved.clone() }).unwrap();
-        assert_eq!(fs::metadata(&vault.file).unwrap().permissions().mode() & 0o777, 0o600);
+        vault
+            .save(&Saved {
+                session: "s2".into(),
+                ..saved.clone()
+            })
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&vault.file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let loaded = vault.load().unwrap();
-        assert_eq!((loaded.session.as_str(), loaded.expires, loaded.user), ("s2", Some(5), saved.user));
+        assert_eq!(
+            (loaded.session.as_str(), loaded.expires, loaded.user),
+            ("s2", Some(5), saved.user)
+        );
         vault.clear();
         assert!(vault.load().is_none());
         fs::remove_dir_all(&dir).unwrap();
@@ -777,12 +1016,24 @@ mod tests {
     }
 
     fn http(status: &str, set_cookie: Option<&str>, body: &str) -> String {
-        let cookie = set_cookie.map(|c| format!("Set-Cookie: {c}\r\n")).unwrap_or_default();
-        format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        let cookie = set_cookie
+            .map(|c| format!("Set-Cookie: {c}\r\n"))
+            .unwrap_or_default();
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     fn account(base: &str, dir: &Path) -> Account {
-        Account { client: Client::new(base), vault: Vault { file: dir.join("session.json"), keyring: false }, saved: Mutex::new(None) }
+        Account {
+            client: Client::new(base),
+            vault: Vault {
+                file: dir.join("session.json"),
+                keyring: false,
+            },
+            saved: Mutex::new(None),
+        }
     }
 
     /// The whole flow against a local stand-in for the Flathub API: the flow cookie goes
@@ -794,22 +1045,48 @@ mod tests {
         let redirect = r#"{"state":"ok","redirect":"https://github.com/login/oauth/authorize?state=ST1&client_id=1"}"#;
         let user = r#"{"displayname":"Mx","default_account":{"login":"mx"},"invite_code":"i"}"#;
         let (base, server) = serve(vec![
-            http("200 OK", Some("session=flow1; Max-Age=86400; path=/"), redirect),
-            http("200 OK", Some("session=sess1; Max-Age=86400; path=/"), r#"{"status":"ok","result":"logged_in"}"#),
+            http(
+                "200 OK",
+                Some("session=flow1; Max-Age=86400; path=/"),
+                redirect,
+            ),
+            http(
+                "200 OK",
+                Some("session=sess1; Max-Age=86400; path=/"),
+                r#"{"status":"ok","result":"logged_in"}"#,
+            ),
             http("200 OK", Some("session=sess2; Max-Age=86400; path=/"), user),
-            http("200 OK", Some("session=sess3; Max-Age=86400; path=/"), r#"[{"app_id":"org.gimp.GIMP","created_at":"2025-01-31T10:00:00"}]"#),
+            http(
+                "200 OK",
+                Some("session=sess3; Max-Age=86400; path=/"),
+                r#"[{"app_id":"org.gimp.GIMP","created_at":"2025-01-31T10:00:00"}]"#,
+            ),
             http("200 OK", Some("session=sess4; Max-Age=86400; path=/"), ""),
             http("200 OK", Some("session=sess5; Max-Age=86400; path=/"), ""),
             http("200 OK", Some("session=null; Max-Age=0; path=/"), "{}"),
         ]);
         let account = account(&base, &dir);
-        let provider = Provider { method: "github".into(), name: "GitHub".into() };
+        let provider = Provider {
+            method: "github".into(),
+            name: "GitHub".into(),
+        };
 
         let pending = account.begin(&provider).unwrap();
         assert_eq!(pending.state, "ST1");
         assert!(!account.signed_in());
-        assert!(matches!(account.complete(&pending, "https://flathub.org/login/github?code=c&state=OTHER"), Err(Error::Auth(_))));
-        let user = account.complete(&pending, "https://flathub.org/login/github?code=c0de&state=ST1").unwrap();
+        assert!(matches!(
+            account.complete(
+                &pending,
+                "https://flathub.org/login/github?code=c&state=OTHER"
+            ),
+            Err(Error::Auth(_))
+        ));
+        let user = account
+            .complete(
+                &pending,
+                "https://flathub.org/login/github?code=c0de&state=ST1",
+            )
+            .unwrap();
         assert_eq!(user.name, "Mx");
         assert!(account.signed_in());
         assert_eq!(account.favorites().unwrap()[0].app_id, "org.gimp.GIMP");
@@ -822,24 +1099,56 @@ mod tests {
         let seen = server.join().unwrap();
         let line = |i: usize| (seen[i].0.as_str(), seen[i].1.as_deref());
         assert_eq!(line(0), ("GET /auth/login/github HTTP/1.1", None));
-        assert_eq!(line(1), ("POST /auth/login/github HTTP/1.1", Some("session=flow1")));
+        assert_eq!(
+            line(1),
+            ("POST /auth/login/github HTTP/1.1", Some("session=flow1"))
+        );
         assert_eq!(seen[1].2, r#"{"code":"c0de","state":"ST1"}"#);
         // Each request after the sign-in sends the cookie the previous reply renewed.
-        assert_eq!(line(2), ("GET /auth/userinfo HTTP/1.1", Some("session=sess1")));
+        assert_eq!(
+            line(2),
+            ("GET /auth/userinfo HTTP/1.1", Some("session=sess1"))
+        );
         assert_eq!(line(3), ("GET /favorites HTTP/1.1", Some("session=sess2")));
-        assert_eq!(line(4), ("POST /favorites/org.gimp.GIMP/add HTTP/1.1", Some("session=sess3")));
-        assert_eq!(line(5), ("DELETE /favorites/org.gimp.GIMP/remove HTTP/1.1", Some("session=sess4")));
-        assert_eq!(line(6), ("POST /auth/logout HTTP/1.1", Some("session=sess5")));
+        assert_eq!(
+            line(4),
+            (
+                "POST /favorites/org.gimp.GIMP/add HTTP/1.1",
+                Some("session=sess3")
+            )
+        );
+        assert_eq!(
+            line(5),
+            (
+                "DELETE /favorites/org.gimp.GIMP/remove HTTP/1.1",
+                Some("session=sess4")
+            )
+        );
+        assert_eq!(
+            line(6),
+            ("POST /auth/logout HTTP/1.1", Some("session=sess5"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_rejected_session_is_forgotten() {
         let dir = std::env::temp_dir().join(format!("emporio-account-401-{}", std::process::id()));
-        let (base, server) = serve(vec![http("401 Unauthorized", None, r#"{"detail":"not_logged_in"}"#), http("204 No Content", None, "")]);
+        let (base, server) = serve(vec![
+            http("401 Unauthorized", None, r#"{"detail":"not_logged_in"}"#),
+            http("204 No Content", None, ""),
+        ]);
         let account = account(&base, &dir);
-        let saved = Saved { session: "old".into(), expires: None, user: None };
-        write_private(&dir.join("session.json"), &serde_json::to_vec(&saved).unwrap()).unwrap();
+        let saved = Saved {
+            session: "old".into(),
+            expires: None,
+            user: None,
+        };
+        write_private(
+            &dir.join("session.json"),
+            &serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
         assert!(matches!(account.restore(), Restored::SignedIn(_)));
         assert!(matches!(account.favorites(), Err(Error::Unauthorized)));
         assert!(!account.signed_in() && !dir.join("session.json").exists());
@@ -859,13 +1168,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emporio-account-exp-{}", std::process::id()));
         let account = account("http://127.0.0.1:9", &dir);
         let file = dir.join("session.json");
-        let mut saved = Saved { session: "old".into(), expires: Some(now() - 10), user: None };
+        let mut saved = Saved {
+            session: "old".into(),
+            expires: Some(now() - 10),
+            user: None,
+        };
         write_private(&file, &serde_json::to_vec(&saved).unwrap()).unwrap();
         assert_eq!(account.restore(), Restored::Expired);
         assert!(!file.exists() && !account.signed_in());
         assert_eq!(account.restore(), Restored::SignedOut);
         saved.expires = Some(now() + 600);
-        saved.user = Some(User { name: "Mx".into(), login: None, avatar: None });
+        saved.user = Some(User {
+            name: "Mx".into(),
+            login: None,
+            avatar: None,
+        });
         write_private(&file, &serde_json::to_vec(&saved).unwrap()).unwrap();
         assert_eq!(account.restore(), Restored::SignedIn(saved.user.unwrap()));
         let _ = fs::remove_dir_all(&dir);

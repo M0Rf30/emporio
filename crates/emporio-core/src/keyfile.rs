@@ -30,7 +30,10 @@ impl KeyFile {
     /// The last value of `key` in the first group named `group`.
     pub fn get(&self, group: &str, key: &str) -> Option<&str> {
         let (_, keys) = self.groups.iter().find(|(name, _)| name == group)?;
-        keys.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        keys.iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -55,7 +58,10 @@ xa.disable=true
         let names: Vec<_> = kf.groups.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["core", "remote \"flathub\""]);
         assert_eq!(kf.groups[0].1.len(), 1);
-        assert_eq!(kf.get("remote \"flathub\"", "url"), Some("https://dl.flathub.org/repo/"));
+        assert_eq!(
+            kf.get("remote \"flathub\"", "url"),
+            Some("https://dl.flathub.org/repo/")
+        );
         assert_eq!(kf.get("remote \"flathub\"", "xa.disable"), Some("true"));
         assert_eq!(kf.get("core", "url"), None);
         assert_eq!(kf.get("nope", "url"), None);

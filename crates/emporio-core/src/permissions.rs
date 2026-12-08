@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::addons::ExtensionPoint;
 use crate::keyfile::KeyFile;
-use crate::{Error, InstalledRef, Installation, Result, Scope};
+use crate::{Error, Installation, InstalledRef, Result, Scope};
 
 /// How much of a path an app gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +129,9 @@ fn set_flag(map: &mut BTreeMap<String, bool>, entry: &str) {
     if entry.is_empty() {
         return;
     }
-    let (name, on) = entry.strip_prefix('!').map_or((entry, true), |name| (name, false));
+    let (name, on) = entry
+        .strip_prefix('!')
+        .map_or((entry, true), |name| (name, false));
     map.insert(name.to_string(), on);
 }
 
@@ -141,7 +143,11 @@ fn normalize_path(path: &str) -> String {
         _ => path.to_string(),
     };
     let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() && path.starts_with('/') { "/".to_string() } else { trimmed.to_string() }
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn parse_mode(mode: &str) -> Option<FsMode> {
@@ -163,7 +169,10 @@ impl Context {
                 self.filesystems.clear();
                 return;
             }
-            let path = negated.rsplit_once(':').filter(|(_, m)| parse_mode(m).is_some()).map_or(negated, |(p, _)| p);
+            let path = negated
+                .rsplit_once(':')
+                .filter(|(_, m)| parse_mode(m).is_some())
+                .map_or(negated, |(p, _)| p);
             self.filesystems.insert(normalize_path(path), None);
             return;
         }
@@ -174,7 +183,10 @@ impl Context {
         if path.is_empty() {
             return;
         }
-        self.filesystems.insert(normalize_path(path), Some(mode.unwrap_or(FsMode::ReadWrite)));
+        self.filesystems.insert(
+            normalize_path(path),
+            Some(mode.unwrap_or(FsMode::ReadWrite)),
+        );
     }
 
     fn set_bus(map: &mut BTreeMap<String, BusPolicy>, name: &str, policy: &str) {
@@ -197,13 +209,27 @@ impl Context {
         for (group, keys) in &file.groups {
             for (key, value) in keys {
                 match (group.as_str(), key.as_str()) {
-                    ("Context", "shared") => flags(value).for_each(|(n, on)| _ = ctx.shared.insert(n.into(), on)),
-                    ("Context", "sockets") => flags(value).for_each(|(n, on)| _ = ctx.sockets.insert(n.into(), on)),
-                    ("Context", "devices") => flags(value).for_each(|(n, on)| _ = ctx.devices.insert(n.into(), on)),
-                    ("Context", "features") => flags(value).for_each(|(n, on)| _ = ctx.features.insert(n.into(), on)),
-                    ("Context", "persistent") => flags(value).for_each(|(n, on)| _ = ctx.persistent.insert(n.into(), on)),
-                    ("Context", "filesystems") => value.split(';').for_each(|e| ctx.set_filesystem(e)),
-                    ("Session Bus Policy", name) => Self::set_bus(&mut ctx.session_bus, name, value),
+                    ("Context", "shared") => {
+                        flags(value).for_each(|(n, on)| _ = ctx.shared.insert(n.into(), on))
+                    }
+                    ("Context", "sockets") => {
+                        flags(value).for_each(|(n, on)| _ = ctx.sockets.insert(n.into(), on))
+                    }
+                    ("Context", "devices") => {
+                        flags(value).for_each(|(n, on)| _ = ctx.devices.insert(n.into(), on))
+                    }
+                    ("Context", "features") => {
+                        flags(value).for_each(|(n, on)| _ = ctx.features.insert(n.into(), on))
+                    }
+                    ("Context", "persistent") => {
+                        flags(value).for_each(|(n, on)| _ = ctx.persistent.insert(n.into(), on))
+                    }
+                    ("Context", "filesystems") => {
+                        value.split(';').for_each(|e| ctx.set_filesystem(e))
+                    }
+                    ("Session Bus Policy", name) => {
+                        Self::set_bus(&mut ctx.session_bus, name, value)
+                    }
                     ("System Bus Policy", name) => Self::set_bus(&mut ctx.system_bus, name, value),
                     _ => {}
                 }
@@ -227,18 +253,29 @@ impl Context {
         if other.reset_filesystems {
             self.filesystems.clear();
         }
-        self.filesystems.extend(other.filesystems.iter().map(|(k, v)| (k.clone(), *v)));
-        self.session_bus.extend(other.session_bus.iter().map(|(k, v)| (k.clone(), *v)));
-        self.system_bus.extend(other.system_bus.iter().map(|(k, v)| (k.clone(), *v)));
+        self.filesystems
+            .extend(other.filesystems.iter().map(|(k, v)| (k.clone(), *v)));
+        self.session_bus
+            .extend(other.session_bus.iter().map(|(k, v)| (k.clone(), *v)));
+        self.system_bus
+            .extend(other.system_bus.iter().map(|(k, v)| (k.clone(), *v)));
     }
 
     /// What is allowed after merging, sorted.
     pub fn permissions(&self) -> Permissions {
-        let on = |map: &BTreeMap<String, bool>| map.iter().filter(|(_, on)| **on).map(|(k, _)| k.clone()).collect();
+        let on = |map: &BTreeMap<String, bool>| {
+            map.iter()
+                .filter(|(_, on)| **on)
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
         let bus = |map: &BTreeMap<String, BusPolicy>| {
             map.iter()
                 .filter(|(_, policy)| **policy != BusPolicy::None)
-                .map(|(name, policy)| BusName { name: name.clone(), policy: *policy })
+                .map(|(name, policy)| BusName {
+                    name: name.clone(),
+                    policy: *policy,
+                })
                 .collect()
         };
         Permissions {
@@ -249,7 +286,12 @@ impl Context {
             filesystems: self
                 .filesystems
                 .iter()
-                .filter_map(|(path, mode)| Some(Filesystem { path: path.clone(), mode: (*mode)? }))
+                .filter_map(|(path, mode)| {
+                    Some(Filesystem {
+                        path: path.clone(),
+                        mode: (*mode)?,
+                    })
+                })
                 .collect(),
             session_bus: bus(&self.session_bus),
             system_bus: bus(&self.system_bus),
@@ -286,10 +328,19 @@ impl From<FlathubPermissions> for Permissions {
             (&mut ctx.persistent, json.persistent),
         ];
         for (map, items) in lists {
-            items.unwrap_or_default().iter().for_each(|item| set_flag(map, item));
+            items
+                .unwrap_or_default()
+                .iter()
+                .for_each(|item| set_flag(map, item));
         }
-        json.filesystems.unwrap_or_default().iter().for_each(|e| ctx.set_filesystem(e));
-        for (map, policies) in [(&mut ctx.session_bus, json.session_bus), (&mut ctx.system_bus, json.system_bus)] {
+        json.filesystems
+            .unwrap_or_default()
+            .iter()
+            .for_each(|e| ctx.set_filesystem(e));
+        for (map, policies) in [
+            (&mut ctx.session_bus, json.session_bus),
+            (&mut ctx.system_bus, json.system_bus),
+        ] {
             for (policy, names) in policies.unwrap_or_default() {
                 for name in names.unwrap_or_default() {
                     Context::set_bus(map, &name, &policy);
@@ -310,7 +361,10 @@ pub struct InstalledMetadata {
 
 /// Reads `active/metadata` of `installed` and layers the system overrides, then the user's
 /// (`overrides/global`, then `overrides/<id>` of each).
-pub fn load_installed(installations: &[Installation], installed: &InstalledRef) -> Result<InstalledMetadata> {
+pub fn load_installed(
+    installations: &[Installation],
+    installed: &InstalledRef,
+) -> Result<InstalledMetadata> {
     let own = installations
         .iter()
         .find(|i| i.scope == installed.scope)
@@ -319,15 +373,26 @@ pub fn load_installed(installations: &[Installation], installed: &InstalledRef) 
         crate::RefKind::App => "app",
         crate::RefKind::Runtime => "runtime",
     };
-    let metadata = own.path.join(kind).join(&installed.id).join(&installed.arch).join(&installed.branch).join("active/metadata");
+    let metadata = own
+        .path
+        .join(kind)
+        .join(&installed.id)
+        .join(&installed.arch)
+        .join(&installed.branch)
+        .join("active/metadata");
     let keyfile = KeyFile::parse(&fs::read_to_string(metadata)?);
     let mut context = Context::from_keyfile(&keyfile);
 
     let mut overridden = false;
     for scope in [Scope::System, Scope::User] {
-        let Some(installation) = installations.iter().find(|i| i.scope == scope) else { continue };
+        let Some(installation) = installations.iter().find(|i| i.scope == scope) else {
+            continue;
+        };
         for name in ["global", installed.id.as_str()] {
-            let Ok(text) = fs::read_to_string(installation.path.join("overrides").join(name)) else { continue };
+            let Ok(text) = fs::read_to_string(installation.path.join("overrides").join(name))
+            else {
+                continue;
+            };
             let layer = Context::from_keyfile(&KeyFile::parse(&text));
             overridden |= layer != Context::default();
             context.merge(&layer);
@@ -335,7 +400,10 @@ pub fn load_installed(installations: &[Installation], installed: &InstalledRef) 
     }
     let mut permissions = context.permissions();
     permissions.overridden = overridden;
-    Ok(InstalledMetadata { permissions, extensions: ExtensionPoint::from_keyfile(&keyfile) })
+    Ok(InstalledMetadata {
+        permissions,
+        extensions: ExtensionPoint::from_keyfile(&keyfile),
+    })
 }
 
 #[cfg(test)]
@@ -374,19 +442,40 @@ directory=lib/debug
         assert_eq!(p.shared, ["network"]);
         assert_eq!(p.features, ["devel"]);
         assert!(p.sockets.is_empty() && p.devices.is_empty());
-        let fs: Vec<_> = p.filesystems.iter().map(|f| (f.path.as_str(), f.mode)).collect();
+        let fs: Vec<_> = p
+            .filesystems
+            .iter()
+            .map(|f| (f.path.as_str(), f.mode))
+            .collect();
         assert_eq!(
             fs,
-            [("/var/lib/flatpak", FsMode::ReadWrite), ("host", FsMode::ReadWrite), ("xdg-data/flatpak", FsMode::ReadWrite)]
+            [
+                ("/var/lib/flatpak", FsMode::ReadWrite),
+                ("host", FsMode::ReadWrite),
+                ("xdg-data/flatpak", FsMode::ReadWrite)
+            ]
         );
-        assert_eq!(p.session_bus, [BusName { name: "org.freedesktop.Flatpak".into(), policy: BusPolicy::Talk }]);
+        assert_eq!(
+            p.session_bus,
+            [BusName {
+                name: "org.freedesktop.Flatpak".into(),
+                policy: BusPolicy::Talk
+            }]
+        );
         assert!(p.system_bus.is_empty());
     }
 
     #[test]
     fn filesystem_modes_and_normalization() {
-        let p = ctx("[Context]\nfilesystems=~/Docs:ro;xdg-download:create;/srv/;~;!xdg-music;/mnt:rw;\n").permissions();
-        let fs: Vec<_> = p.filesystems.iter().map(|f| (f.path.as_str(), f.mode)).collect();
+        let p = ctx(
+            "[Context]\nfilesystems=~/Docs:ro;xdg-download:create;/srv/;~;!xdg-music;/mnt:rw;\n",
+        )
+        .permissions();
+        let fs: Vec<_> = p
+            .filesystems
+            .iter()
+            .map(|f| (f.path.as_str(), f.mode))
+            .collect();
         assert_eq!(
             fs,
             [
@@ -410,21 +499,45 @@ directory=lib/debug
         assert_eq!(p.shared, ["ipc"]);
         assert_eq!(p.sockets, ["wayland"]);
         let paths: Vec<_> = p.filesystems.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["/var/lib/flatpak", "xdg-config/gtk-3.0", "xdg-data/flatpak"]);
+        assert_eq!(
+            paths,
+            ["/var/lib/flatpak", "xdg-config/gtk-3.0", "xdg-data/flatpak"]
+        );
         // `none` removes the policy, a new name is added.
-        assert_eq!(p.session_bus, [BusName { name: "org.gnome.Shell".into(), policy: BusPolicy::See }]);
+        assert_eq!(
+            p.session_bus,
+            [BusName {
+                name: "org.gnome.Shell".into(),
+                policy: BusPolicy::See
+            }]
+        );
     }
 
     #[test]
     fn later_layer_wins_and_reset_clears_filesystems() {
-        let mut base = ctx("[Context]\nfilesystems=home;xdg-music:ro;\n[Session Bus Policy]\norg.x.Y=own\n");
-        base.merge(&ctx("[Context]\nfilesystems=xdg-music:rw;\n[Session Bus Policy]\norg.x.Y=talk\n"));
+        let mut base =
+            ctx("[Context]\nfilesystems=home;xdg-music:ro;\n[Session Bus Policy]\norg.x.Y=own\n");
+        base.merge(&ctx(
+            "[Context]\nfilesystems=xdg-music:rw;\n[Session Bus Policy]\norg.x.Y=talk\n",
+        ));
         let p = base.permissions();
-        assert_eq!(p.filesystems.iter().find(|f| f.path == "xdg-music").unwrap().mode, FsMode::ReadWrite);
+        assert_eq!(
+            p.filesystems
+                .iter()
+                .find(|f| f.path == "xdg-music")
+                .unwrap()
+                .mode,
+            FsMode::ReadWrite
+        );
         assert_eq!(p.session_bus[0].policy, BusPolicy::Talk);
 
         base.merge(&ctx("[Context]\nfilesystems=!host:reset;xdg-download;\n"));
-        let paths: Vec<_> = base.permissions().filesystems.into_iter().map(|f| f.path).collect();
+        let paths: Vec<_> = base
+            .permissions()
+            .filesystems
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
         assert_eq!(paths, ["xdg-download"]);
     }
 
@@ -452,14 +565,38 @@ directory=lib/debug
         assert_eq!(p.shared, ["ipc", "network"]);
         assert!(p.sockets.is_empty());
         assert_eq!(p.devices, ["all"]);
-        assert_eq!(p.filesystems[0], Filesystem { path: "/tmp".into(), mode: FsMode::ReadWrite });
-        assert_eq!(p.filesystems[1], Filesystem { path: "host".into(), mode: FsMode::ReadOnly });
-        assert_eq!(p.filesystems[2], Filesystem { path: "xdg-config/GIMP".into(), mode: FsMode::Create });
+        assert_eq!(
+            p.filesystems[0],
+            Filesystem {
+                path: "/tmp".into(),
+                mode: FsMode::ReadWrite
+            }
+        );
+        assert_eq!(
+            p.filesystems[1],
+            Filesystem {
+                path: "host".into(),
+                mode: FsMode::ReadOnly
+            }
+        );
+        assert_eq!(
+            p.filesystems[2],
+            Filesystem {
+                path: "xdg-config/GIMP".into(),
+                mode: FsMode::Create
+            }
+        );
         assert_eq!(
             p.session_bus,
             [
-                BusName { name: "org.gtk.vfs.*".into(), policy: BusPolicy::Talk },
-                BusName { name: "org.x.*".into(), policy: BusPolicy::Own }
+                BusName {
+                    name: "org.gtk.vfs.*".into(),
+                    policy: BusPolicy::Talk
+                },
+                BusName {
+                    name: "org.x.*".into(),
+                    policy: BusPolicy::Own
+                }
             ]
         );
     }
@@ -481,13 +618,27 @@ directory=lib/debug
         symlink("abc", branch.join("active")).unwrap();
         fs::write(branch.join("abc/metadata"), BUILDER).unwrap();
         fs::create_dir_all(system.join("overrides")).unwrap();
-        fs::write(system.join("overrides/org.flatpak.Builder"), "[Context]\nsockets=wayland;\n").unwrap();
+        fs::write(
+            system.join("overrides/org.flatpak.Builder"),
+            "[Context]\nsockets=wayland;\n",
+        )
+        .unwrap();
         fs::create_dir_all(user.join("overrides")).unwrap();
-        fs::write(user.join("overrides/global"), "[Context]\nfilesystems=xdg-config/gtk-3.0:ro;\nshared=!network;\n").unwrap();
+        fs::write(
+            user.join("overrides/global"),
+            "[Context]\nfilesystems=xdg-config/gtk-3.0:ro;\nshared=!network;\n",
+        )
+        .unwrap();
 
         let installations = [
-            Installation { scope: Scope::User, path: user },
-            Installation { scope: Scope::System, path: system },
+            Installation {
+                scope: Scope::User,
+                path: user,
+            },
+            Installation {
+                scope: Scope::System,
+                path: system,
+            },
         ];
         let app = InstalledRef {
             scope: Scope::System,
@@ -505,7 +656,11 @@ directory=lib/debug
         assert!(p.overridden);
         assert_eq!(p.sockets, ["wayland"]);
         assert!(p.shared.is_empty(), "the user override removed the network");
-        assert!(p.filesystems.iter().any(|f| f.path == "xdg-config/gtk-3.0" && f.mode == FsMode::ReadOnly));
+        assert!(
+            p.filesystems
+                .iter()
+                .any(|f| f.path == "xdg-config/gtk-3.0" && f.mode == FsMode::ReadOnly)
+        );
         assert!(p.filesystems.iter().any(|f| f.path == "host"));
         assert_eq!(meta.extensions.len(), 1);
         assert_eq!(meta.extensions[0].name, "org.flatpak.Builder.Debug");
@@ -513,7 +668,12 @@ directory=lib/debug
         // Without any override file nothing is flagged.
         fs::remove_file(installations[1].path.join("overrides/org.flatpak.Builder")).unwrap();
         fs::remove_file(installations[0].path.join("overrides/global")).unwrap();
-        assert!(!load_installed(&installations, &app).unwrap().permissions.overridden);
+        assert!(
+            !load_installed(&installations, &app)
+                .unwrap()
+                .permissions
+                .overridden
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

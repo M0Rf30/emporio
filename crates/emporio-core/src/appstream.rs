@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use quick_xml::XmlVersion;
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::addons::Addon;
@@ -90,22 +90,40 @@ impl Haystack {
 
 /// The freedesktop main categories shown in the sidebar.
 const MAIN_CATEGORIES: [&str; 13] = [
-    "AudioVideo", "Audio", "Video", "Development", "Education", "Game", "Graphics", "Network",
-    "Office", "Science", "Settings", "System", "Utility",
+    "AudioVideo",
+    "Audio",
+    "Video",
+    "Development",
+    "Education",
+    "Game",
+    "Graphics",
+    "Network",
+    "Office",
+    "Science",
+    "Settings",
+    "System",
+    "Utility",
 ];
 
 impl Catalog {
     /// Loads `<installation>/appstream/<remote>/<arch>/active/appstream.xml.gz` (or `.xml`)
     /// for each `(installation, remote)` pair.
     pub fn load(sources: &[(Installation, Remote)], arch: &str) -> Catalog {
-        let mut ordered: Vec<&(Installation, Remote)> =
-            sources.iter().filter(|(_, remote)| remote.enabled).collect();
+        let mut ordered: Vec<&(Installation, Remote)> = sources
+            .iter()
+            .filter(|(_, remote)| remote.enabled)
+            .collect();
         // Stable: User scope first, otherwise the caller's remote order.
         ordered.sort_by_key(|(installation, _)| installation.scope != crate::Scope::User);
 
         let mut catalog = Catalog::default();
         for (installation, remote) in ordered {
-            let dir = installation.path.join("appstream").join(&remote.name).join(arch).join("active");
+            let dir = installation
+                .path
+                .join("appstream")
+                .join(&remote.name)
+                .join(arch)
+                .join("active");
             let file = ["appstream.xml.gz", "appstream.xml"]
                 .iter()
                 .map(|name| dir.join(name))
@@ -127,7 +145,10 @@ impl Catalog {
         for addon in addons {
             for app in addon.extends.clone() {
                 let known = self.addons.entry(app).or_default();
-                if !known.iter().any(|a| a.id == addon.id && a.bundle == addon.bundle) {
+                if !known
+                    .iter()
+                    .any(|a| a.id == addon.id && a.bundle == addon.bundle)
+                {
                     known.push(addon.clone());
                 }
             }
@@ -150,7 +171,11 @@ impl Catalog {
         let file = BufReader::with_capacity(1 << 16, File::open(path)?);
         let icon_dir = path.parent().unwrap_or(Path::new(".")).join("icons");
         if path.extension().is_some_and(|e| e == "gz") {
-            parse(BufReader::with_capacity(1 << 16, GzDecoder::new(file)), &icon_dir, remote)
+            parse(
+                BufReader::with_capacity(1 << 16, GzDecoder::new(file)),
+                &icon_dir,
+                remote,
+            )
         } else {
             parse(file, &icon_dir, remote)
         }
@@ -199,9 +224,14 @@ impl Catalog {
             hits.push((total, i));
         }
         hits.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0).then_with(|| self.haystacks[a.1].name.cmp(&self.haystacks[b.1].name)).then(a.1.cmp(&b.1))
+            b.0.cmp(&a.0)
+                .then_with(|| self.haystacks[a.1].name.cmp(&self.haystacks[b.1].name))
+                .then(a.1.cmp(&b.1))
         });
-        hits.into_iter().take(limit).map(|(_, i)| &self.apps[i]).collect()
+        hits.into_iter()
+            .take(limit)
+            .map(|(_, i)| &self.apps[i])
+            .collect()
     }
 
     /// Distinct main categories (freedesktop main categories only) with app counts,
@@ -215,7 +245,11 @@ impl Catalog {
         let mut counts: Vec<(String, usize)> = MAIN_CATEGORIES
             .iter()
             .map(|&category| {
-                let n = self.apps.iter().filter(|a| a.categories.iter().any(|c| c == category) && keep(a)).count();
+                let n = self
+                    .apps
+                    .iter()
+                    .filter(|a| a.categories.iter().any(|c| c == category) && keep(a))
+                    .count();
                 (category.to_string(), n)
             })
             .filter(|(_, n)| *n > 0)
@@ -374,11 +408,17 @@ impl Attrs {
     }
 
     fn width(&self) -> u32 {
-        self.width.as_deref().and_then(|w| w.parse().ok()).unwrap_or(0)
+        self.width
+            .as_deref()
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(0)
     }
 
     fn height(&self) -> u32 {
-        self.height.as_deref().and_then(|h| h.parse().ok()).unwrap_or(0)
+        self.height
+            .as_deref()
+            .and_then(|h| h.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Scale 1 (or unspecified).
@@ -411,7 +451,14 @@ impl ShotBuilder {
             .filter(|i| !i.0 && i.1 >= 224)
             .min_by_key(|i| i.1)
             .map(|i| i.2.clone());
-        Some((self.default, Screenshot { caption: self.caption, full, thumbnail }))
+        Some((
+            self.default,
+            Screenshot {
+                caption: self.caption,
+                full,
+                thumbnail,
+            },
+        ))
     }
 }
 
@@ -488,7 +535,9 @@ impl Builder {
                 let id = text.trim();
                 self.app.id = id.strip_suffix(".desktop").unwrap_or(id).to_string();
             }
-            Tag::Name if parent == Some(Tag::Developer) => self.app.developer = Some(collapse(text)),
+            Tag::Name if parent == Some(Tag::Developer) => {
+                self.app.developer = Some(collapse(text))
+            }
             Tag::Name if parent == Some(Tag::Component) => self.app.name = collapse(text),
             Tag::Summary => self.app.summary = collapse(text),
             Tag::License => self.app.license = Some(text.trim().to_string()),
@@ -531,7 +580,10 @@ impl Builder {
             Tag::Url => {
                 let url = text.trim();
                 if !url.is_empty() {
-                    self.app.urls.push((url_kind(attrs.kind.as_deref().unwrap_or_default()), url.to_string()));
+                    self.app.urls.push((
+                        url_kind(attrs.kind.as_deref().unwrap_or_default()),
+                        url.to_string(),
+                    ));
                 }
             }
             Tag::Icon => self.end_icon(attrs, text.trim()),
@@ -540,7 +592,9 @@ impl Builder {
                 let url = text.trim();
                 if !url.is_empty() {
                     let source = attrs.kind.as_deref() != Some("thumbnail");
-                    self.shot.images.push((source, attrs.width(), url.to_string()));
+                    self.shot
+                        .images
+                        .push((source, attrs.width(), url.to_string()));
                 }
             }
             Tag::Screenshot => {
@@ -576,7 +630,8 @@ impl Builder {
             }
             Tag::Extends if parent == Some(Tag::Component) => {
                 let id = text.trim();
-                self.extends.push(id.strip_suffix(".desktop").unwrap_or(id).to_string());
+                self.extends
+                    .push(id.strip_suffix(".desktop").unwrap_or(id).to_string());
             }
             Tag::Id | Tag::Name | Tag::Extends | Tag::Component | Tag::Developer | Tag::Other => {}
         }
@@ -587,8 +642,13 @@ impl Builder {
             return;
         }
         match attrs.kind.as_deref() {
-            Some("cached") => self.cached_icons.push((attrs.width(), attrs.height(), text.to_string())),
-            Some("remote") if self.remote_icon.is_none() => self.remote_icon = Some(text.to_string()),
+            Some("cached") => {
+                self.cached_icons
+                    .push((attrs.width(), attrs.height(), text.to_string()))
+            }
+            Some("remote") if self.remote_icon.is_none() => {
+                self.remote_icon = Some(text.to_string())
+            }
             _ => {}
         }
     }
@@ -599,7 +659,11 @@ impl Builder {
         }
         self.app.remote = remote.to_string();
         if self.is_addon {
-            let sdk_branch = self.sdk.as_deref().and_then(|sdk| sdk.split('/').nth(2)).map(str::to_string);
+            let sdk_branch = self
+                .sdk
+                .as_deref()
+                .and_then(|sdk| sdk.split('/').nth(2))
+                .map(str::to_string);
             return Some(Component::Addon(Addon {
                 id: self.app.id,
                 name: self.app.name,
@@ -621,7 +685,9 @@ impl Builder {
         // `type="default"` first, otherwise file order.
         self.shots.sort_by_key(|(default, _)| !default);
         self.app.screenshots = self.shots.into_iter().map(|(_, s)| s).collect();
-        self.app.releases.sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
+        self.app
+            .releases
+            .sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
         Some(Component::App(Box::new(self.app)))
     }
 }
@@ -643,7 +709,10 @@ pub(crate) fn description_blocks(html: &str) -> Vec<Block> {
 
 /// Component types the store lists.
 fn is_application(kind: Option<&str>) -> bool {
-    matches!(kind, Some("desktop-application" | "desktop" | "console-application"))
+    matches!(
+        kind,
+        Some("desktop-application" | "desktop" | "console-application")
+    )
 }
 
 /// Streams `reader` (appstream XML), building one [`App`] per application component and one
@@ -661,7 +730,9 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
 
     loop {
         buf.clear();
-        let event = reader.read_event_into(&mut buf).map_err(|e| Error::Parse(e.to_string()))?;
+        let event = reader
+            .read_event_into(&mut buf)
+            .map_err(|e| Error::Parse(e.to_string()))?;
         let (start, empty) = match &event {
             Event::Start(e) => (Some(e), false),
             Event::Empty(e) => (Some(e), true),
@@ -675,9 +746,16 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
                 continue;
             }
             let tag = Tag::of(e.name().local_name().as_ref());
-            let attrs = if tag.has_attrs() { Attrs::read(e) } else { Attrs::default() };
+            let attrs = if tag.has_attrs() {
+                Attrs::read(e)
+            } else {
+                Attrs::default()
+            };
             let ignored = match &builder {
-                None if tag == Tag::Component => !(is_application(attrs.kind.as_deref()) || attrs.kind.as_deref() == Some("addon")),
+                None if tag == Tag::Component => {
+                    !(is_application(attrs.kind.as_deref())
+                        || attrs.kind.as_deref() == Some("addon"))
+                }
                 None => continue,
                 Some(_) => e.attributes_raw().contains("xml:lang"),
             };
@@ -688,7 +766,10 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
                 continue;
             }
             if tag == Tag::Component && builder.is_none() {
-                builder = Some(Builder { is_addon: attrs.kind.as_deref() == Some("addon"), ..Builder::default() });
+                builder = Some(Builder {
+                    is_addon: attrs.kind.as_deref() == Some("addon"),
+                    ..Builder::default()
+                });
             }
             let b = builder.as_mut().expect("inside a component");
             match tag {
@@ -717,7 +798,9 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
                     skip -= 1;
                     continue;
                 }
-                let Some((tag, attrs)) = frames.pop() else { continue };
+                let Some((tag, attrs)) = frames.pop() else {
+                    continue;
+                };
                 let parent = frames.last().map(|f| f.0);
                 let Some(b) = builder.as_mut() else { continue };
                 b.end(tag, parent, &attrs, &text);
@@ -858,8 +941,14 @@ mod tests {
         assert_eq!(blur.name, "Blur");
         assert_eq!(blur.summary, "Blur filters");
         assert_eq!(blur.extends, ["org.example.Paint", "org.example.Term"]);
-        assert_eq!(blur.bundle.as_deref(), Some("runtime/org.example.Paint.Plugin.Blur/x86_64/2-40"));
-        assert_eq!((blur.arch(), blur.branch(), blur.sdk_branch.as_deref()), (Some("x86_64"), "2-40", Some("46")));
+        assert_eq!(
+            blur.bundle.as_deref(),
+            Some("runtime/org.example.Paint.Plugin.Blur/x86_64/2-40")
+        );
+        assert_eq!(
+            (blur.arch(), blur.branch(), blur.sdk_branch.as_deref()),
+            (Some("x86_64"), "2-40", Some("46"))
+        );
         assert_eq!(blur.remote, "flathub");
         assert_eq!(parsed.addons[1].extends, ["org.example.Paint"]);
         assert_eq!(parsed.addons[2].bundle, None);
@@ -868,18 +957,45 @@ mod tests {
     #[test]
     fn catalog_indexes_addons_by_extended_app() {
         let mut catalog = Catalog::default();
-        catalog.add_addons(parse(FIXTURE.as_bytes(), Path::new(""), "flathub").unwrap().addons);
+        catalog.add_addons(
+            parse(FIXTURE.as_bytes(), Path::new(""), "flathub")
+                .unwrap()
+                .addons,
+        );
         // The same component repeated in another remote's file does not double up.
-        catalog.add_addons(parse(FIXTURE.as_bytes(), Path::new(""), "other").unwrap().addons);
-        let paint: Vec<_> = catalog.addons_for("org.example.Paint").iter().map(|a| (a.id.as_str(), a.branch())).collect();
+        catalog.add_addons(
+            parse(FIXTURE.as_bytes(), Path::new(""), "other")
+                .unwrap()
+                .addons,
+        );
+        let paint: Vec<_> = catalog
+            .addons_for("org.example.Paint")
+            .iter()
+            .map(|a| (a.id.as_str(), a.branch()))
+            .collect();
         assert_eq!(
             paint,
-            [("org.example.Paint.Plugin.Blur", "2-40"), ("org.example.Paint.Plugin.Blur", "3"), ("org.example.Lonely", "stable")]
+            [
+                ("org.example.Paint.Plugin.Blur", "2-40"),
+                ("org.example.Paint.Plugin.Blur", "3"),
+                ("org.example.Lonely", "stable")
+            ]
         );
         assert_eq!(catalog.addons_for("org.example.Term").len(), 1);
         assert!(catalog.addons_for("org.example.Nothing").is_empty());
-        let chosen = crate::addons::select(catalog.addons_for("org.example.Paint"), &[], "stable", Some("50"));
-        assert_eq!(chosen.iter().map(|a| (a.name.as_str(), a.branch())).collect::<Vec<_>>(), [("Blur", "3"), ("No bundle", "stable")]);
+        let chosen = crate::addons::select(
+            catalog.addons_for("org.example.Paint"),
+            &[],
+            "stable",
+            Some("50"),
+        );
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|a| (a.name.as_str(), a.branch()))
+                .collect::<Vec<_>>(),
+            [("Blur", "3"), ("No bundle", "stable")]
+        );
     }
 
     #[test]
@@ -888,7 +1004,10 @@ mod tests {
         fs::create_dir_all(dir.join("128x128")).unwrap();
         fs::write(dir.join("128x128/paint.png"), b"png").unwrap();
         let apps = parse_fixture(&dir);
-        assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["org.example.Paint", "org.example.Term", "org.example.Paint"]);
+        assert_eq!(
+            apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["org.example.Paint", "org.example.Term", "org.example.Paint"]
+        );
 
         let a = &apps[0];
         assert_eq!(a.name, "Paint");
@@ -907,7 +1026,10 @@ mod tests {
                 (UrlKind::Other, "https://example.org/faq".to_string()),
             ]
         );
-        assert_eq!(a.bundle.as_deref(), Some("app/org.example.Paint/x86_64/stable"));
+        assert_eq!(
+            a.bundle.as_deref(),
+            Some("app/org.example.Paint/x86_64/stable")
+        );
         assert_eq!(a.runtime.as_deref(), Some("org.gnome.Platform/x86_64/47"));
         assert_eq!(a.branch(), "stable");
         assert!(a.verified);
@@ -916,17 +1038,26 @@ mod tests {
         assert_eq!(a.screenshots.len(), 2);
         assert_eq!(a.screenshots[0].caption.as_deref(), Some("Main window"));
         assert_eq!(a.screenshots[0].full, "https://example.org/big.png");
-        assert_eq!(a.screenshots[0].thumbnail.as_deref(), Some("https://example.org/224.png"));
+        assert_eq!(
+            a.screenshots[0].thumbnail.as_deref(),
+            Some("https://example.org/224.png")
+        );
         assert_eq!(a.screenshots[1].thumbnail, None);
 
         let versions: Vec<_> = a.releases.iter().map(|r| r.version.as_str()).collect();
         assert_eq!(versions, ["2.0", "1.5", "1.0"]);
-        assert_eq!(a.releases[0].description, [Block::Paragraph("Big & new".into())]);
+        assert_eq!(
+            a.releases[0].description,
+            [Block::Paragraph("Big & new".into())]
+        );
         assert_eq!(a.releases[1].timestamp, Some(86_400));
 
         let term = &apps[1];
         assert_eq!(term.developer.as_deref(), Some("Solo"));
-        assert_eq!(term.icon, Some(Icon::Remote("https://example.org/term.png".into())));
+        assert_eq!(
+            term.icon,
+            Some(Icon::Remote("https://example.org/term.png".into()))
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -937,13 +1068,22 @@ mod tests {
             apps[0].description,
             [
                 Block::Paragraph("Hello big world. Second line.".into()),
-                Block::List { ordered: false, items: vec!["One".into(), "Two 2".into()] },
-                Block::List { ordered: true, items: vec!["First".into()] },
+                Block::List {
+                    ordered: false,
+                    items: vec!["One".into(), "Two 2".into()]
+                },
+                Block::List {
+                    ordered: true,
+                    items: vec!["First".into()]
+                },
                 Block::Paragraph("Tail".into()),
             ]
         );
         // No cached file on disk: falls back to the remote URL.
-        assert_eq!(apps[0].icon, Some(Icon::Remote("https://example.org/paint.png".into())));
+        assert_eq!(
+            apps[0].icon,
+            Some(Icon::Remote("https://example.org/paint.png".into()))
+        );
     }
 
     #[test]
@@ -954,7 +1094,14 @@ mod tests {
         assert_eq!(catalog.get("org.example.Paint").unwrap().name, "Paint");
     }
 
-    fn app(id: &str, name: &str, summary: &str, keywords: &[&str], developer: &str, categories: &[&str]) -> App {
+    fn app(
+        id: &str,
+        name: &str,
+        summary: &str,
+        keywords: &[&str],
+        developer: &str,
+        categories: &[&str],
+    ) -> App {
         App {
             id: id.into(),
             name: name.into(),
@@ -969,12 +1116,33 @@ mod tests {
     fn sample_catalog() -> Catalog {
         let mut c = Catalog::default();
         c.extend(vec![
-            app("a.Dev", "Zeta", "mentions gimp inside", &[], "Nobody", &["Utility"]),
-            app("b.Dev", "Image Gimp Tool", "", &[], "", &["Graphics", "Utility"]),
+            app(
+                "a.Dev",
+                "Zeta",
+                "mentions gimp inside",
+                &[],
+                "Nobody",
+                &["Utility"],
+            ),
+            app(
+                "b.Dev",
+                "Image Gimp Tool",
+                "",
+                &[],
+                "",
+                &["Graphics", "Utility"],
+            ),
             app("c.Dev", "Editor", "", &["gimp"], "", &["Graphics"]),
             app("d.Dev", "Gimpish", "", &[], "", &["Graphics"]),
             app("e.Dev", "Other", "", &[], "The Gimp Team", &["Game"]),
-            app("org.gimp.GIMP", "GNU Image Manipulation Program", "", &["GIMP"], "", &["Graphics"]),
+            app(
+                "org.gimp.GIMP",
+                "GNU Image Manipulation Program",
+                "",
+                &["GIMP"],
+                "",
+                &["Graphics"],
+            ),
             app("f.Dev", "Gimp", "", &[], "", &["Graphics"]),
         ]);
         c
@@ -985,7 +1153,18 @@ mod tests {
         let c = sample_catalog();
         let ids: Vec<_> = c.search("GIMP", 20).iter().map(|a| a.id.as_str()).collect();
         // exact name, id tail, name prefix, word prefix, keyword, summary, developer
-        assert_eq!(ids, ["f.Dev", "org.gimp.GIMP", "d.Dev", "b.Dev", "c.Dev", "a.Dev", "e.Dev"]);
+        assert_eq!(
+            ids,
+            [
+                "f.Dev",
+                "org.gimp.GIMP",
+                "d.Dev",
+                "b.Dev",
+                "c.Dev",
+                "a.Dev",
+                "e.Dev"
+            ]
+        );
         assert_eq!(c.search("gimp", 2).len(), 2);
         assert!(c.search("  ", 5).is_empty());
     }
@@ -993,7 +1172,11 @@ mod tests {
     #[test]
     fn multi_term_requires_every_term() {
         let c = sample_catalog();
-        let ids: Vec<_> = c.search("image gimp", 20).iter().map(|a| a.id.as_str()).collect();
+        let ids: Vec<_> = c
+            .search("image gimp", 20)
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
         assert_eq!(ids, ["org.gimp.GIMP", "b.Dev"]);
         assert!(c.search("gimp zzz", 20).is_empty());
     }
@@ -1003,18 +1186,32 @@ mod tests {
         let c = sample_catalog();
         assert_eq!(
             c.categories(),
-            [("Graphics".to_string(), 5), ("Utility".to_string(), 2), ("Game".to_string(), 1)]
+            [
+                ("Graphics".to_string(), 5),
+                ("Utility".to_string(), 2),
+                ("Game".to_string(), 1)
+            ]
         );
-        let names: Vec<_> = c.in_category("Utility").iter().map(|a| a.name.as_str()).collect();
+        let names: Vec<_> = c
+            .in_category("Utility")
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
         assert_eq!(names, ["Image Gimp Tool", "Zeta"]);
     }
 
     #[test]
     #[ignore = "reads the real ~/.local/share/flatpak catalog"]
     fn real_catalog() {
-        let user = crate::install::installations().into_iter().find(|i| i.scope == crate::Scope::User).unwrap();
-        let sources: Vec<_> =
-            crate::install::remotes(&user).unwrap().into_iter().map(|r| (user.clone(), r)).collect();
+        let user = crate::install::installations()
+            .into_iter()
+            .find(|i| i.scope == crate::Scope::User)
+            .unwrap();
+        let sources: Vec<_> = crate::install::remotes(&user)
+            .unwrap()
+            .into_iter()
+            .map(|r| (user.clone(), r))
+            .collect();
         let start = std::time::Instant::now();
         let catalog = Catalog::load(&sources, crate::install::default_arch());
         println!("{} apps in {:?}", catalog.len(), start.elapsed());

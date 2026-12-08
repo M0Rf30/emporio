@@ -85,7 +85,11 @@ impl Store {
         (app.remote == "flathub").then(|| self.remote_info(&app.id, cx))
     }
 
-    fn local_info(&mut self, installed: InstalledRef, cx: &mut Context<Self>) -> Load<Arc<AppInfo>> {
+    fn local_info(
+        &mut self,
+        installed: InstalledRef,
+        cx: &mut Context<Self>,
+    ) -> Load<Arc<AppInfo>> {
         let key = deploy_key(&installed);
         if let Some(state) = self.details.local.get(&key) {
             return state.clone();
@@ -121,7 +125,11 @@ impl Store {
 
     fn remote_info(&mut self, id: &str, cx: &mut Context<Self>) -> Load<Arc<AppInfo>> {
         let retry = matches!(self.details.remote.get(id), Some(Load::Failed(_)))
-            && self.details.failed_at.get(id).is_some_and(|at| at.elapsed() > RETRY_AFTER);
+            && self
+                .details
+                .failed_at
+                .get(id)
+                .is_some_and(|at| at.elapsed() > RETRY_AFTER);
         if let Some(state) = self.details.remote.get(id).filter(|_| !retry) {
             return state.clone();
         }
@@ -130,7 +138,10 @@ impl Store {
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
             let key = id.clone();
-            let summary = cx.background_executor().spawn(async move { flathub.summary(&id).map(|s| (id, s)) }).await;
+            let summary = cx
+                .background_executor()
+                .spawn(async move { flathub.summary(&id).map(|s| (id, s)) })
+                .await;
             this.update(cx, |s, cx| {
                 let state = match summary {
                     Ok((id, summary)) => Load::Ready(Arc::new(AppInfo {
@@ -159,13 +170,26 @@ impl Store {
         if let Some(state) = self.details.disk.get(&key) {
             return state.clone();
         }
-        let Some(root) = self.installations.iter().find(|i| i.scope == installed.scope) else {
+        let Some(root) = self
+            .installations
+            .iter()
+            .find(|i| i.scope == installed.scope)
+        else {
             return Load::Failed("installation not found".into());
         };
-        let files = root.path.join("app").join(&installed.id).join(&installed.arch).join(&installed.branch).join("active/files");
+        let files = root
+            .path
+            .join("app")
+            .join(&installed.id)
+            .join(&installed.arch)
+            .join(&installed.branch)
+            .join("active/files");
         self.details.disk.insert(key.clone(), Load::Loading);
         cx.spawn(async move |this, cx| {
-            let bytes = cx.background_executor().spawn(async move { size::dir_size(&files) }).await;
+            let bytes = cx
+                .background_executor()
+                .spawn(async move { size::dir_size(&files) })
+                .await;
             this.update(cx, |s, cx| {
                 s.details.disk.insert(key, Load::Ready(bytes));
                 cx.notify();

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::keyfile::KeyFile;
-use crate::{App, Icon, InstalledRef, Installation, RefKind, Remote, Result, Scope};
+use crate::{App, Icon, Installation, InstalledRef, RefKind, Remote, Result, Scope};
 
 const FLATPAK_INFO: &str = ".flatpak-info";
 const SYSTEM_DIR: &str = "var/lib/flatpak";
@@ -25,8 +25,15 @@ fn sandboxed_in(root: &Path) -> bool {
 /// Inside a Flatpak sandbox the host paths are the user's real home and `/var/lib/flatpak`
 /// (or `/run/host/var/lib/flatpak`), granted read-only by the manifest.
 pub fn installations() -> Vec<Installation> {
-    let env = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    candidates(Path::new("/"), env).into_iter().filter(|i| i.path.is_dir()).collect()
+    let env = |key: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    candidates(Path::new("/"), env)
+        .into_iter()
+        .filter(|i| i.path.is_dir())
+        .collect()
 }
 
 /// Installation directories before the existence check, for a filesystem rooted at `root`.
@@ -34,8 +41,12 @@ pub fn installations() -> Vec<Installation> {
 /// so the host's value (`HOST_XDG_DATA_HOME`) or the real home is used instead.
 fn candidates(root: &Path, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<Installation> {
     let sandboxed = sandboxed_in(root);
-    let data_home = if sandboxed { env("HOST_XDG_DATA_HOME") } else { env("XDG_DATA_HOME") }
-        .or_else(|| env("HOME").map(|h| h.join(".local/share")));
+    let data_home = if sandboxed {
+        env("HOST_XDG_DATA_HOME")
+    } else {
+        env("XDG_DATA_HOME")
+    }
+    .or_else(|| env("HOME").map(|h| h.join(".local/share")));
     let system = match env("FLATPAK_SYSTEM_DIR") {
         Some(dir) => dir,
         None => {
@@ -51,9 +62,15 @@ fn candidates(root: &Path, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<Install
     };
     let mut out = Vec::new();
     if let Some(data_home) = data_home {
-        out.push(Installation { scope: Scope::User, path: data_home.join("flatpak") });
+        out.push(Installation {
+            scope: Scope::User,
+            path: data_home.join("flatpak"),
+        });
     }
-    out.push(Installation { scope: Scope::System, path: system });
+    out.push(Installation {
+        scope: Scope::System,
+        path: system,
+    });
     out
 }
 
@@ -61,15 +78,19 @@ fn candidates(root: &Path, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<Install
 pub fn remotes(installation: &Installation) -> Result<Vec<Remote>> {
     let text = fs::read_to_string(installation.path.join("repo/config"))?;
     let keyfile = KeyFile::parse(&text);
-    let is_true = |group: &[(String, String)], key: &str| {
-        group.iter().any(|(k, v)| k == key && v == "true")
-    };
+    let is_true =
+        |group: &[(String, String)], key: &str| group.iter().any(|(k, v)| k == key && v == "true");
     Ok(keyfile
         .groups
         .iter()
         .filter_map(|(group, keys)| {
             let name = group.strip_prefix("remote \"")?.strip_suffix('"')?;
-            let get = |key: &str| keys.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+            let get = |key: &str| {
+                keys.iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
             Some(Remote {
                 scope: installation.scope,
                 name: name.to_string(),
@@ -93,7 +114,9 @@ pub fn installed(installation: &Installation) -> Result<Vec<InstalledRef>> {
                 }
                 let arch_dir = installation.path.join(dir).join(&id).join(&arch);
                 for branch in subdirs(&arch_dir) {
-                    if let Some(r) = read_ref(installation.scope, kind, &id, &arch, &branch, &arch_dir) {
+                    if let Some(r) =
+                        read_ref(installation.scope, kind, &id, &arch, &branch, &arch_dir)
+                    {
                         refs.push(r);
                     }
                 }
@@ -113,11 +136,19 @@ fn read_ref(
 ) -> Option<InstalledRef> {
     let branch_dir = arch_dir.join(branch);
     let active = branch_dir.join("active");
-    let commit = fs::read_link(&active).ok()?.file_name()?.to_string_lossy().into_owned();
+    let commit = fs::read_link(&active)
+        .ok()?
+        .file_name()?
+        .to_string_lossy()
+        .into_owned();
     let runtime = (kind == RefKind::App)
         .then(|| fs::read_to_string(active.join("metadata")).ok())
         .flatten()
-        .and_then(|text| KeyFile::parse(&text).get("Application", "runtime").map(str::to_string));
+        .and_then(|text| {
+            KeyFile::parse(&text)
+                .get("Application", "runtime")
+                .map(str::to_string)
+        });
     Some(InstalledRef {
         scope,
         kind,
@@ -141,8 +172,19 @@ pub fn desktop_app(installation: &Installation, r: &InstalledRef) -> Option<App>
     if r.kind != RefKind::App {
         return None;
     }
-    let export = installation.path.join("app").join(&r.id).join(&r.arch).join(&r.branch).join("active/export/share");
-    let text = fs::read_to_string(export.join("applications").join(format!("{}.desktop", r.id))).ok()?;
+    let export = installation
+        .path
+        .join("app")
+        .join(&r.id)
+        .join(&r.arch)
+        .join(&r.branch)
+        .join("active/export/share");
+    let text = fs::read_to_string(
+        export
+            .join("applications")
+            .join(format!("{}.desktop", r.id)),
+    )
+    .ok()?;
     let keyfile = KeyFile::parse(&text);
     let get = |key: &str| keyfile.get("Desktop Entry", key).filter(|v| !v.is_empty());
     let icon = get("Icon").and_then(|icon| {
@@ -153,7 +195,14 @@ pub fn desktop_app(installation: &Installation, r: &InstalledRef) -> Option<App>
         }
         ICON_DIRS
             .iter()
-            .flat_map(|size| ["png", "svg"].map(|ext| hicolor.join(size).join("apps").join(format!("{icon}.{ext}"))))
+            .flat_map(|size| {
+                ["png", "svg"].map(|ext| {
+                    hicolor
+                        .join(size)
+                        .join("apps")
+                        .join(format!("{icon}.{ext}"))
+                })
+            })
             .find(|p| p.is_file())
     });
     Some(App {
@@ -170,7 +219,9 @@ pub fn desktop_app(installation: &Installation, r: &InstalledRef) -> Option<App>
 
 /// Names of the subdirectories of `dir`; empty when it does not exist.
 fn subdirs(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.path().is_dir())
@@ -231,32 +282,62 @@ mod tests {
     #[test]
     fn sandbox_paths_use_the_host_home_and_the_granted_system_dir() {
         let root = scratch("sandbox");
-        fs::write(root.join(FLATPAK_INFO), "[Application]\nname=io.github.m0rf30.Emporio\n").unwrap();
+        fs::write(
+            root.join(FLATPAK_INFO),
+            "[Application]\nname=io.github.m0rf30.Emporio\n",
+        )
+        .unwrap();
         assert!(sandboxed_in(&root));
         // XDG_DATA_HOME is the app's private dir; the installations are in the real home.
         let env = |key: &str| match key {
-            "XDG_DATA_HOME" => Some(PathBuf::from("/home/u/.var/app/io.github.m0rf30.Emporio/data")),
+            "XDG_DATA_HOME" => Some(PathBuf::from(
+                "/home/u/.var/app/io.github.m0rf30.Emporio/data",
+            )),
             "HOME" => Some(PathBuf::from("/home/u")),
             _ => None,
         };
-        let user = |c: &[Installation]| c.iter().find(|i| i.scope == Scope::User).unwrap().path.clone();
-        let system = |c: &[Installation]| c.iter().find(|i| i.scope == Scope::System).unwrap().path.clone();
-        assert_eq!(user(&candidates(&root, env)), Path::new("/home/u/.local/share/flatpak"));
+        let user = |c: &[Installation]| {
+            c.iter()
+                .find(|i| i.scope == Scope::User)
+                .unwrap()
+                .path
+                .clone()
+        };
+        let system = |c: &[Installation]| {
+            c.iter()
+                .find(|i| i.scope == Scope::System)
+                .unwrap()
+                .path
+                .clone()
+        };
+        assert_eq!(
+            user(&candidates(&root, env)),
+            Path::new("/home/u/.local/share/flatpak")
+        );
         // A host XDG_DATA_HOME wins over the home default.
         let env_xdg = |key: &str| match key {
             "HOST_XDG_DATA_HOME" => Some(PathBuf::from("/data/xdg")),
             _ => env(key),
         };
-        assert_eq!(user(&candidates(&root, env_xdg)), Path::new("/data/xdg/flatpak"));
+        assert_eq!(
+            user(&candidates(&root, env_xdg)),
+            Path::new("/data/xdg/flatpak")
+        );
 
         // Nothing granted yet: the plain path is the answer (and is filtered out later).
-        assert_eq!(system(&candidates(&root, env)), root.join("var/lib/flatpak"));
+        assert_eq!(
+            system(&candidates(&root, env)),
+            root.join("var/lib/flatpak")
+        );
         // Granted through `host`: under /run/host.
         fs::create_dir_all(root.join(HOST_SYSTEM_DIR).join("repo")).unwrap();
         assert_eq!(system(&candidates(&root, env)), root.join(HOST_SYSTEM_DIR));
         // Granted as /var/lib/flatpak itself: that one is preferred.
         fs::create_dir_all(root.join("var/lib/flatpak/repo")).unwrap();
-        assert_eq!(system(&candidates(&root, env)), root.join("var/lib/flatpak"));
+        assert_eq!(
+            system(&candidates(&root, env)),
+            root.join("var/lib/flatpak")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -265,7 +346,9 @@ mod tests {
         let root = scratch("plain");
         fs::create_dir_all(root.join(HOST_SYSTEM_DIR).join("repo")).unwrap();
         assert!(!sandboxed_in(&root));
-        let c = candidates(&root, |key| (key == "HOME").then(|| PathBuf::from("/home/u")));
+        let c = candidates(&root, |key| {
+            (key == "HOME").then(|| PathBuf::from("/home/u"))
+        });
         assert_eq!(c[1].path, root.join("var/lib/flatpak"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -280,7 +363,10 @@ mod tests {
              [remote \"off\"]\nurl=https://x/\nxa.disable=true\n",
         )
         .unwrap();
-        let inst = Installation { scope: Scope::User, path: root.clone() };
+        let inst = Installation {
+            scope: Scope::User,
+            path: root.clone(),
+        };
         let remotes = remotes(&inst).unwrap();
         assert_eq!(remotes.len(), 2);
         assert_eq!(remotes[0].name, "flathub");
@@ -299,13 +385,24 @@ mod tests {
         fs::create_dir_all(&commit).unwrap();
         symlink("abc123", branch.join("active")).unwrap();
         symlink("x86_64/stable", root.join("app/org.x.App/current")).unwrap();
-        fs::write(commit.join("metadata"), "[Application]\nname=org.x.App\nruntime=org.gnome.Platform/x86_64/47\n").unwrap();
+        fs::write(
+            commit.join("metadata"),
+            "[Application]\nname=org.x.App\nruntime=org.gnome.Platform/x86_64/47\n",
+        )
+        .unwrap();
         fs::write(commit.join("deploy"), b"flathub\0\x01\x02rest").unwrap();
         let rt = root.join("runtime/org.gnome.Platform/x86_64/47/def456");
         fs::create_dir_all(&rt).unwrap();
-        symlink("def456", root.join("runtime/org.gnome.Platform/x86_64/47/active")).unwrap();
+        symlink(
+            "def456",
+            root.join("runtime/org.gnome.Platform/x86_64/47/active"),
+        )
+        .unwrap();
 
-        let inst = Installation { scope: Scope::User, path: root.clone() };
+        let inst = Installation {
+            scope: Scope::User,
+            path: root.clone(),
+        };
         let refs = installed(&inst).unwrap();
         assert_eq!(refs.len(), 2);
         let app = &refs[0];
@@ -335,13 +432,28 @@ mod tests {
         )
         .unwrap();
         fs::write(share.join("icons/hicolor/64x64/apps/org.x.App.png"), b"png").unwrap();
-        fs::write(share.join("icons/hicolor/scalable/apps/org.x.App.svg"), b"svg").unwrap();
-        let inst = Installation { scope: Scope::User, path: root.clone() };
+        fs::write(
+            share.join("icons/hicolor/scalable/apps/org.x.App.svg"),
+            b"svg",
+        )
+        .unwrap();
+        let inst = Installation {
+            scope: Scope::User,
+            path: root.clone(),
+        };
         let r = installed(&inst).unwrap().remove(0);
         let app = desktop_app(&inst, &r).unwrap();
-        assert_eq!((app.name.as_str(), app.summary.as_str()), ("X App", "Does x"));
+        assert_eq!(
+            (app.name.as_str(), app.summary.as_str()),
+            ("X App", "Does x")
+        );
         // `scalable` is preferred over `64x64`.
-        assert_eq!(app.icon, Some(Icon::Local(branch.join("active/export/share/icons/hicolor/scalable/apps/org.x.App.svg"))));
+        assert_eq!(
+            app.icon,
+            Some(Icon::Local(branch.join(
+                "active/export/share/icons/hicolor/scalable/apps/org.x.App.svg"
+            )))
+        );
 
         // No desktop file: nothing to show.
         fs::remove_file(share.join("applications/org.x.App.desktop")).unwrap();

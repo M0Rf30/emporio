@@ -74,10 +74,21 @@ struct SummaryMetadataJson {
 impl From<SummaryJson> for Summary {
     fn from(json: SummaryJson) -> Summary {
         let (permissions, extensions) = match json.metadata {
-            Some(m) => (m.permissions.map(Permissions::from).unwrap_or_default(), m.extensions.as_ref().map(ExtensionPoint::from_flathub).unwrap_or_default()),
+            Some(m) => (
+                m.permissions.map(Permissions::from).unwrap_or_default(),
+                m.extensions
+                    .as_ref()
+                    .map(ExtensionPoint::from_flathub)
+                    .unwrap_or_default(),
+            ),
             None => (Permissions::default(), Vec::new()),
         };
-        Summary { download_size: json.download_size, installed_size: json.installed_size, permissions, extensions }
+        Summary {
+            download_size: json.download_size,
+            installed_size: json.installed_size,
+            permissions,
+            extensions,
+        }
     }
 }
 
@@ -196,8 +207,15 @@ fn url_kind(key: &str) -> UrlKind {
 
 /// Display order of the API's `urls` object, whose own order is arbitrary.
 fn url_rank(key: &str) -> usize {
-    const ORDER: [&str; 7] =
-        ["homepage", "help", "bugtracker", "vcs_browser", "donation", "translate", "contact"];
+    const ORDER: [&str; 7] = [
+        "homepage",
+        "help",
+        "bugtracker",
+        "vcs_browser",
+        "donation",
+        "translate",
+        "contact",
+    ];
     ORDER.iter().position(|k| *k == key).unwrap_or(ORDER.len())
 }
 
@@ -213,7 +231,14 @@ impl ShotJson {
         sizes.sort_by_key(|s| s.0);
         let (_, full) = sizes.pop()?;
         let thumbnail = sizes.into_iter().find(|s| s.0 >= 224).map(|s| s.1);
-        Some((self.default.unwrap_or(false), Screenshot { caption: self.caption.filter(|c| !c.is_empty()), full, thumbnail }))
+        Some((
+            self.default.unwrap_or(false),
+            Screenshot {
+                caption: self.caption.filter(|c| !c.is_empty()),
+                full,
+                thumbnail,
+            },
+        ))
     }
 }
 
@@ -230,9 +255,17 @@ impl From<AppJson> for App {
             .into_iter()
             .filter_map(|(kind, url)| Some((kind, url.filter(|u| !u.is_empty())?)))
             .collect();
-        urls.sort_by(|a, b| url_rank(&a.0).cmp(&url_rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
-        let mut shots: Vec<(bool, Screenshot)> =
-            a.screenshots.unwrap_or_default().into_iter().filter_map(ShotJson::into_screenshot).collect();
+        urls.sort_by(|a, b| {
+            url_rank(&a.0)
+                .cmp(&url_rank(&b.0))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let mut shots: Vec<(bool, Screenshot)> = a
+            .screenshots
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(ShotJson::into_screenshot)
+            .collect();
         shots.sort_by_key(|(default, _)| !default);
         let mut releases: Vec<Release> = a
             .releases
@@ -241,7 +274,10 @@ impl From<AppJson> for App {
             .map(|r| Release {
                 version: r.version.unwrap_or_default(),
                 timestamp: r.timestamp.and_then(|t| t.parse().ok()),
-                description: r.description.map(|d| description_blocks(&d)).unwrap_or_default(),
+                description: r
+                    .description
+                    .map(|d| description_blocks(&d))
+                    .unwrap_or_default(),
             })
             .collect();
         releases.sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
@@ -253,7 +289,10 @@ impl From<AppJson> for App {
             id: a.id,
             name: a.name.unwrap_or_default(),
             summary: a.summary.unwrap_or_default(),
-            description: a.description.map(|d| description_blocks(&d)).unwrap_or_default(),
+            description: a
+                .description
+                .map(|d| description_blocks(&d))
+                .unwrap_or_default(),
             developer: a.developer_name.filter(|d| !d.is_empty()),
             license: a.project_license.filter(|l| !l.is_empty()),
             categories: a.categories.unwrap_or_default(),
@@ -261,13 +300,18 @@ impl From<AppJson> for App {
             icon: a.icon.filter(|i| !i.is_empty()).map(Icon::Remote),
             screenshots: shots.into_iter().map(|(_, s)| s).collect(),
             releases,
-            urls: urls.into_iter().map(|(kind, url)| (url_kind(&kind), url)).collect(),
+            urls: urls
+                .into_iter()
+                .map(|(kind, url)| (url_kind(&kind), url))
+                .collect(),
             bundle,
             runtime,
             remote: "flathub".to_string(),
             verified,
             eol: a.is_eol.unwrap_or(false).then(|| {
-                a.eol_reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "No longer maintained".to_string())
+                a.eol_reason
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| "No longer maintained".to_string())
             }),
         }
     }
@@ -275,13 +319,24 @@ impl From<AppJson> for App {
 
 impl Flathub {
     pub fn new() -> Flathub {
-        Flathub { agent: agent(Duration::from_secs(30)) }
+        Flathub {
+            agent: agent(Duration::from_secs(30)),
+        }
     }
 
     pub fn collection(&self, collection: Collection, page: u32, per_page: u32) -> Result<Vec<Hit>> {
-        let url = format!("{BASE}/collection/{}?page={page}&per_page={per_page}", collection.path());
-        let json: HitsJson =
-            self.agent.get(&url).call().map_err(http_error)?.body_mut().read_json().map_err(http_error)?;
+        let url = format!(
+            "{BASE}/collection/{}?page={page}&per_page={per_page}",
+            collection.path()
+        );
+        let json: HitsJson = self
+            .agent
+            .get(&url)
+            .call()
+            .map_err(http_error)?
+            .body_mut()
+            .read_json()
+            .map_err(http_error)?;
         Ok(json.hits.into_iter().filter_map(Option::from).collect())
     }
 
@@ -362,9 +417,18 @@ mod tests {
         assert_eq!(app.remote, "flathub");
         assert!(app.verified);
         assert_eq!(app.eol.as_deref(), Some("No longer maintained"));
-        assert_eq!(app.icon, Some(Icon::Remote("https://dl.flathub.org/i.png".into())));
+        assert_eq!(
+            app.icon,
+            Some(Icon::Remote("https://dl.flathub.org/i.png".into()))
+        );
         assert_eq!(app.description.len(), 2);
-        assert_eq!(app.urls, [(UrlKind::Homepage, "https://h".to_string()), (UrlKind::Donation, "https://d".to_string())]);
+        assert_eq!(
+            app.urls,
+            [
+                (UrlKind::Homepage, "https://h".to_string()),
+                (UrlKind::Donation, "https://d".to_string())
+            ]
+        );
         assert_eq!(app.screenshots[0].full, "orig");
         assert_eq!(app.screenshots[0].thumbnail.as_deref(), Some("224"));
         assert_eq!(app.screenshots[1].full, "small");
@@ -382,7 +446,8 @@ mod tests {
         assert_eq!(app.eol, None);
         assert_eq!(app.screenshots.len(), 1);
         let hits: HitsJson = serde_json::from_value(serde_json::json!({"hits": [
-            {"app_id": "com.brave.Browser", "verification_verified": null}]})).unwrap();
+            {"app_id": "com.brave.Browser", "verification_verified": null}]}))
+        .unwrap();
         assert!(!hits.hits[0].verification_verified.unwrap_or(false));
     }
 
@@ -422,16 +487,29 @@ mod tests {
             }
         });
         let summary: Summary = serde_json::from_value::<SummaryJson>(json).unwrap().into();
-        assert_eq!((summary.download_size, summary.installed_size), (Some(102_614_733), Some(268_781_568)));
+        assert_eq!(
+            (summary.download_size, summary.installed_size),
+            (Some(102_614_733), Some(268_781_568))
+        );
         assert_eq!(summary.permissions.shared, ["ipc", "network"]);
         assert_eq!(summary.permissions.filesystems.len(), 2);
         assert_eq!(summary.permissions.session_bus[0].name, "org.gtk.vfs.*");
-        assert_eq!(summary.extensions.iter().map(|e| (e.name.as_str(), e.versions.len())).collect::<Vec<_>>(), [("org.gimp.GIMP.Debug", 0), ("org.gimp.GIMP.Plugin", 1)]);
+        assert_eq!(
+            summary
+                .extensions
+                .iter()
+                .map(|e| (e.name.as_str(), e.versions.len()))
+                .collect::<Vec<_>>(),
+            [("org.gimp.GIMP.Debug", 0), ("org.gimp.GIMP.Plugin", 1)]
+        );
     }
 
     #[test]
     fn summary_tolerates_missing_metadata() {
-        let summary: Summary = serde_json::from_value::<SummaryJson>(serde_json::json!({"download_size": null})).unwrap().into();
+        let summary: Summary =
+            serde_json::from_value::<SummaryJson>(serde_json::json!({"download_size": null}))
+                .unwrap()
+                .into();
         assert_eq!(summary, Summary::default());
         let nulls: Summary =
             serde_json::from_value::<SummaryJson>(serde_json::json!({"metadata": {"permissions": {"sockets": null, "session-bus": null}}})).unwrap().into();
@@ -443,20 +521,38 @@ mod tests {
     fn live_api() {
         let hub = Flathub::new();
         let popular = hub.collection(Collection::Popular, 1, 5).unwrap();
-        println!("popular: {:?}", popular.iter().map(|h| (&h.id, h.installs_last_month)).collect::<Vec<_>>());
+        println!(
+            "popular: {:?}",
+            popular
+                .iter()
+                .map(|h| (&h.id, h.installs_last_month))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(popular.len(), 5);
         let found = hub.search("gimp").unwrap();
-        println!("search gimp: {:?}", found.iter().take(3).map(|h| &h.id).collect::<Vec<_>>());
+        println!(
+            "search gimp: {:?}",
+            found.iter().take(3).map(|h| &h.id).collect::<Vec<_>>()
+        );
         assert!(found.iter().any(|h| h.id == "org.gimp.GIMP"));
         let app = hub.app("org.gimp.GIMP").unwrap();
         println!(
             "{} | {} | {} blocks | {} shots | {} releases | verified {} | {:?}",
-            app.name, app.summary, app.description.len(), app.screenshots.len(), app.releases.len(), app.verified, app.urls.first()
+            app.name,
+            app.summary,
+            app.description.len(),
+            app.screenshots.len(),
+            app.releases.len(),
+            app.verified,
+            app.urls.first()
         );
         assert_eq!(app.id, "org.gimp.GIMP");
         assert!(app.verified && !app.screenshots.is_empty());
         let summary = hub.summary("org.gimp.GIMP").unwrap();
-        println!("summary: {:?} {:?} {:?}", summary.download_size, summary.installed_size, summary.permissions);
+        println!(
+            "summary: {:?} {:?} {:?}",
+            summary.download_size, summary.installed_size, summary.permissions
+        );
         assert!(summary.download_size.is_some() && !summary.permissions.is_empty());
     }
 }

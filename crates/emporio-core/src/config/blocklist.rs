@@ -84,7 +84,9 @@ fn verdict(c: &RawCondition, env: &Environment) -> Verdict {
     if let Some(m) = &c.match_envvar {
         match (&m.var, &m.regex) {
             (Some(var), Some(regex)) => {
-                let Ok(re) = start_anchored(regex).inspect_err(|e| log::warn!("blocklist: invalid regex {regex:?}: {e}")) else {
+                let Ok(re) = start_anchored(regex)
+                    .inspect_err(|e| log::warn!("blocklist: invalid regex {regex:?}: {e}"))
+                else {
                     return Verdict::Skipped;
                 };
                 holds = env.var(var).is_some_and(|value| re.is_match(&value)) != invert;
@@ -95,7 +97,9 @@ fn verdict(c: &RawCondition, env: &Environment) -> Verdict {
     if !holds && let Some(m) = &c.match_locale {
         match &m.regex {
             Some(regex) => {
-                let Ok(re) = start_anchored(regex).inspect_err(|e| log::warn!("blocklist: invalid regex {regex:?}: {e}")) else {
+                let Ok(re) = start_anchored(regex)
+                    .inspect_err(|e| log::warn!("blocklist: invalid regex {regex:?}: {e}"))
+                else {
                     return Verdict::Skipped;
                 };
                 holds = env.locales.iter().any(|l| re.is_match(l)) != invert;
@@ -103,7 +107,11 @@ fn verdict(c: &RawCondition, env: &Environment) -> Verdict {
             None => log::warn!("blocklist: match-locale needs a regex"),
         }
     }
-    if holds { Verdict::Holds } else { Verdict::Fails }
+    if holds {
+        Verdict::Holds
+    } else {
+        Verdict::Fails
+    }
 }
 
 /// One blocklist's id sets, `^(…)$` over literals and regexes.
@@ -113,14 +121,21 @@ struct Matchers {
 }
 
 fn full_match(literals: Option<&[String]>, regexes: Option<&[String]>) -> Option<Regex> {
-    let mut alternatives: Vec<String> = literals.unwrap_or_default().iter().map(|id| regex::escape(id)).collect();
+    let mut alternatives: Vec<String> = literals
+        .unwrap_or_default()
+        .iter()
+        .map(|id| regex::escape(id))
+        .collect();
     for pattern in regexes.unwrap_or_default() {
         match Regex::new(pattern) {
             Ok(_) => alternatives.push(format!("(?:{pattern})")),
             Err(e) => log::warn!("blocklist: invalid regular expression {pattern:?}: {e}"),
         }
     }
-    (!alternatives.is_empty()).then(|| Regex::new(&format!("^(?:{})$", alternatives.join("|"))).expect("alternatives were validated"))
+    (!alternatives.is_empty()).then(|| {
+        Regex::new(&format!("^(?:{})$", alternatives.join("|")))
+            .expect("alternatives were validated")
+    })
 }
 
 struct Rule {
@@ -138,7 +153,11 @@ pub struct Policy {
 
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Policy").field("rules", &self.rules.len()).field("txt", &self.txt.len()).field("eol_overrides", &self.eol_overrides.len()).finish()
+        f.debug_struct("Policy")
+            .field("rules", &self.rules.len())
+            .field("txt", &self.txt.len())
+            .field("eol_overrides", &self.eol_overrides.len())
+            .finish()
     }
 }
 
@@ -168,14 +187,24 @@ impl Policy {
 
     /// Adds a YAML blocklist file's content.
     pub fn add_yaml(&mut self, text: &str, env: &Environment) -> Result<()> {
-        let root: Option<RawRoot> = serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+        let root: Option<RawRoot> =
+            serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
         for raw in root.unwrap_or_default().blocklists.unwrap_or_default() {
-            if raw.allow.is_none() && raw.allow_regex.is_none() && raw.block.is_none() && raw.block_regex.is_none() {
+            if raw.allow.is_none()
+                && raw.allow_regex.is_none()
+                && raw.block.is_none()
+                && raw.block_regex.is_none()
+            {
                 log::warn!("blocklist: empty blocklist ignored");
                 continue;
             }
             // Every condition must hold; a skipped one does not count.
-            if raw.conditions.iter().flatten().any(|c| verdict(c, env) == Verdict::Fails) {
+            if raw
+                .conditions
+                .iter()
+                .flatten()
+                .any(|c| verdict(c, env) == Verdict::Fails)
+            {
                 continue;
             }
             let matchers = Matchers {
@@ -183,7 +212,10 @@ impl Policy {
                 block: full_match(raw.block.as_deref(), raw.block_regex.as_deref()),
             };
             if matchers.allow.is_some() || matchers.block.is_some() {
-                self.rules.push(Rule { priority: raw.priority.unwrap_or(0), matchers });
+                self.rules.push(Rule {
+                    priority: raw.priority.unwrap_or(0),
+                    matchers,
+                });
             }
         }
         Ok(())
@@ -192,7 +224,10 @@ impl Policy {
     /// Adds a newline-separated blocklist: `#` comment lines and blank lines are skipped,
     /// ids are literal (no regex).
     pub fn add_txt(&mut self, text: &str) {
-        let ids = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let ids = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'));
         let before = self.txt.len();
         self.txt.extend(ids.take(MAX_TXT_IDS).map(str::to_string));
         if self.txt.len() == before + MAX_TXT_IDS {
@@ -212,10 +247,22 @@ impl Policy {
         }
         let (mut allowed, mut blocked) = (i32::MAX, i32::MAX);
         for rule in &self.rules {
-            if rule.priority < allowed && rule.matchers.allow.as_ref().is_some_and(|re| re.is_match(id)) {
+            if rule.priority < allowed
+                && rule
+                    .matchers
+                    .allow
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(id))
+            {
                 allowed = rule.priority;
             }
-            if rule.priority < blocked && rule.matchers.block.as_ref().is_some_and(|re| re.is_match(id)) {
+            if rule.priority < blocked
+                && rule
+                    .matchers
+                    .block
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(id))
+            {
                 blocked = rule.priority;
             }
         }
@@ -233,7 +280,13 @@ mod tests {
     use super::*;
 
     fn env() -> Environment {
-        Environment::fixed(&["ar_SA.UTF-8", "ar_SA", "ar", "C"], &[("XDG_CURRENT_DESKTOP", "KDE"), ("PATH", "/usr/bin:/usr/local/bin:/bin")])
+        Environment::fixed(
+            &["ar_SA.UTF-8", "ar_SA", "ar", "C"],
+            &[
+                ("XDG_CURRENT_DESKTOP", "KDE"),
+                ("PATH", "/usr/bin:/usr/local/bin:/bin"),
+            ],
+        )
     }
 
     fn policy(yaml: &str, env: &Environment) -> Policy {
@@ -291,7 +344,10 @@ mod tests {
 
     #[test]
     fn docs_example_with_english_locale_drops_conditional_blocklists() {
-        let en = Environment::fixed(&["en_US.UTF-8", "en_US", "en", "C"], &[("PATH", "/usr/local/bin")]);
+        let en = Environment::fixed(
+            &["en_US.UTF-8", "en_US", "en", "C"],
+            &[("PATH", "/usr/local/bin")],
+        );
         let p = policy(DOC_EXAMPLE, &en);
         // Arabic allow rule is out and the inverted en.* condition fails.
         assert!(p.is_blocked("com.place.App3") && p.is_blocked("com.place.App1"));
@@ -300,28 +356,50 @@ mod tests {
 
     #[test]
     fn lower_priority_number_wins_and_allow_wins_ties() {
-        let p = policy("blocklists:\n  - priority: 1\n    block: [a.B]\n  - priority: 2\n    allow: [a.B]\n", &env());
+        let p = policy(
+            "blocklists:\n  - priority: 1\n    block: [a.B]\n  - priority: 2\n    allow: [a.B]\n",
+            &env(),
+        );
         assert!(p.is_blocked("a.B"));
-        let p = policy("blocklists:\n  - priority: 2\n    block: [a.B]\n  - priority: 1\n    allow: [a.B]\n", &env());
+        let p = policy(
+            "blocklists:\n  - priority: 2\n    block: [a.B]\n  - priority: 1\n    allow: [a.B]\n",
+            &env(),
+        );
         assert!(!p.is_blocked("a.B"));
         let p = policy("blocklists:\n  - block: [a.B]\n  - allow: [a.B]\n", &env());
         assert!(!p.is_blocked("a.B"), "equal priorities allow");
-        let p = policy("blocklists:\n  - priority: -5\n    block: [a.B]\n  - priority: 3\n    allow: [a.B]\n", &env());
+        let p = policy(
+            "blocklists:\n  - priority: -5\n    block: [a.B]\n  - priority: 3\n    allow: [a.B]\n",
+            &env(),
+        );
         assert!(p.is_blocked("a.B"), "negative priorities are the strongest");
     }
 
     #[test]
     fn literals_are_not_regexes_and_regexes_match_the_whole_id() {
-        let p = policy("blocklists:\n  - block: [com.example.App]\n    block-regex: ['org\\.kde\\..*']\n", &env());
+        let p = policy(
+            "blocklists:\n  - block: [com.example.App]\n    block-regex: ['org\\.kde\\..*']\n",
+            &env(),
+        );
         assert!(p.is_blocked("com.example.App"));
-        assert!(!p.is_blocked("comXexampleXApp"), "dots in plain ids are literal");
+        assert!(
+            !p.is_blocked("comXexampleXApp"),
+            "dots in plain ids are literal"
+        );
         assert!(!p.is_blocked("com.example.App2"));
-        assert!(p.is_blocked("org.kde.kate") && !p.is_blocked("xorg.kde.kate") && !p.is_blocked("org.kde"));
+        assert!(
+            p.is_blocked("org.kde.kate")
+                && !p.is_blocked("xorg.kde.kate")
+                && !p.is_blocked("org.kde")
+        );
     }
 
     #[test]
     fn invalid_regexes_are_skipped_not_fatal() {
-        let p = policy("blocklists:\n  - block-regex: ['(unclosed', 'good\\..*']\n", &env());
+        let p = policy(
+            "blocklists:\n  - block-regex: ['(unclosed', 'good\\..*']\n",
+            &env(),
+        );
         assert!(p.is_blocked("good.App") && !p.is_blocked("(unclosed"));
     }
 
@@ -329,21 +407,42 @@ mod tests {
     fn envvar_conditions_and_invert() {
         let kde = "blocklists:\n  - block: [org.kde.kate]\n    conditions:\n      - match-envvar:\n          var: XDG_CURRENT_DESKTOP\n          regex: KDE\n";
         assert!(policy(kde, &env()).is_blocked("org.kde.kate"));
-        assert!(!policy(kde, &Environment::fixed(&["C"], &[("XDG_CURRENT_DESKTOP", "GNOME")])).is_blocked("org.kde.kate"));
-        assert!(!policy(kde, &Environment::fixed(&["C"], &[])).is_blocked("org.kde.kate"), "unset variable never matches");
+        assert!(
+            !policy(
+                kde,
+                &Environment::fixed(&["C"], &[("XDG_CURRENT_DESKTOP", "GNOME")])
+            )
+            .is_blocked("org.kde.kate")
+        );
+        assert!(
+            !policy(kde, &Environment::fixed(&["C"], &[])).is_blocked("org.kde.kate"),
+            "unset variable never matches"
+        );
         let inverted = kde.to_string() + "        post-process: invert\n";
         assert!(!policy(&inverted, &env()).is_blocked("org.kde.kate"));
-        assert!(policy(&inverted, &Environment::fixed(&["C"], &[])).is_blocked("org.kde.kate"), "invert makes an unset variable hold");
+        assert!(
+            policy(&inverted, &Environment::fixed(&["C"], &[])).is_blocked("org.kde.kate"),
+            "invert makes an unset variable hold"
+        );
         // Matching is anchored at the start only: `KD` is a prefix of `KDE`, `DE` is not.
         assert!(policy(&kde.replace("regex: KDE", "regex: KD"), &env()).is_blocked("org.kde.kate"));
-        assert!(!policy(&kde.replace("regex: KDE", "regex: DE"), &env()).is_blocked("org.kde.kate"));
+        assert!(
+            !policy(&kde.replace("regex: KDE", "regex: DE"), &env()).is_blocked("org.kde.kate")
+        );
     }
 
     #[test]
     fn locale_conditions_check_every_language_name() {
-        let rule = |regex: &str, extra: &str| format!("blocklists:\n  - block: [a.B]\n    conditions:\n      - match-locale:\n          regex: {regex}\n{extra}");
+        let rule = |regex: &str, extra: &str| {
+            format!(
+                "blocklists:\n  - block: [a.B]\n    conditions:\n      - match-locale:\n          regex: {regex}\n{extra}"
+            )
+        };
         assert!(policy(&rule("ar", ""), &env()).is_blocked("a.B"));
-        assert!(policy(&rule("C", ""), &env()).is_blocked("a.B"), "C is among the language names");
+        assert!(
+            policy(&rule("C", ""), &env()).is_blocked("a.B"),
+            "C is among the language names"
+        );
         assert!(!policy(&rule("de", ""), &env()).is_blocked("a.B"));
         assert!(policy(&rule("de", "        post-process: invert\n"), &env()).is_blocked("a.B"));
     }
@@ -354,8 +453,12 @@ mod tests {
         assert!(!policy(both, &env()).is_blocked("a.B"));
         let skipped = "blocklists:\n  - block: [a.B]\n    conditions:\n      - match-envvar: {var: PATH, regex: '(bad'}\n      - {}\n";
         assert!(policy(skipped, &env()).is_blocked("a.B"));
-        let missing = "blocklists:\n  - block: [a.B]\n    conditions:\n      - match-envvar: {var: PATH}\n";
-        assert!(!policy(missing, &env()).is_blocked("a.B"), "an envvar condition without regex fails");
+        let missing =
+            "blocklists:\n  - block: [a.B]\n    conditions:\n      - match-envvar: {var: PATH}\n";
+        assert!(
+            !policy(missing, &env()).is_blocked("a.B"),
+            "an envvar condition without regex fails"
+        );
     }
 
     #[test]
@@ -376,7 +479,10 @@ blocklists:
           var: XDG_CURRENT_DESKTOP
           regex: KDE
 ";
-        assert!(!policy(yaml, &env()).is_blocked("com.valvesoftware.Steam"), "KDE allows Steam at priority 0");
+        assert!(
+            !policy(yaml, &env()).is_blocked("com.valvesoftware.Steam"),
+            "KDE allows Steam at priority 0"
+        );
         let other = Environment::fixed(&["C"], &[("XDG_CURRENT_DESKTOP", "XFCE")]);
         assert!(policy(yaml, &other).is_blocked("com.valvesoftware.Steam"));
         assert!(!policy(yaml, &other).is_blocked("org.kde.kate"));
@@ -394,7 +500,12 @@ blocklists:
     fn txt_blocklists() {
         let mut p = Policy::default();
         p.add_txt("# comments are supported\ncom.jetbrains.CLion\r\ncom.valvesoftware.Steam\n\n# empty lines are allowed\n\nio.neovim.nvim\nnet.lutris.Lutris");
-        for id in ["com.jetbrains.CLion", "com.valvesoftware.Steam", "io.neovim.nvim", "net.lutris.Lutris"] {
+        for id in [
+            "com.jetbrains.CLion",
+            "com.valvesoftware.Steam",
+            "io.neovim.nvim",
+            "net.lutris.Lutris",
+        ] {
             assert!(p.is_blocked(id), "{id}");
         }
         assert!(!p.is_blocked("# comments are supported") && !p.is_blocked("com.jetbrains"));
@@ -413,17 +524,29 @@ blocklists:
     #[test]
     fn txt_blocklists_are_capped() {
         let mut p = Policy::default();
-        let text: String = (0..MAX_TXT_IDS + 10).map(|i| format!("a.App{i}\n")).collect();
+        let text: String = (0..MAX_TXT_IDS + 10)
+            .map(|i| format!("a.App{i}\n"))
+            .collect();
         p.add_txt(&text);
-        assert!(p.is_blocked("a.App0") && p.is_blocked(&format!("a.App{}", MAX_TXT_IDS - 1)) && !p.is_blocked(&format!("a.App{MAX_TXT_IDS}")));
+        assert!(
+            p.is_blocked("a.App0")
+                && p.is_blocked(&format!("a.App{}", MAX_TXT_IDS - 1))
+                && !p.is_blocked(&format!("a.App{MAX_TXT_IDS}"))
+        );
     }
 
     #[test]
     fn eol_overrides() {
         let mut p = Policy::default();
-        p.override_eol(["com.obsproject.Studio".to_string(), "net.lutris.Lutris".to_string()]);
+        p.override_eol([
+            "com.obsproject.Studio".to_string(),
+            "net.lutris.Lutris".to_string(),
+        ]);
         assert!(p.eol_overridden("com.obsproject.Studio") && !p.eol_overridden("org.gimp.GIMP"));
-        assert!(!p.is_blocked("com.obsproject.Studio"), "overriding EOL does not block");
+        assert!(
+            !p.is_blocked("com.obsproject.Studio"),
+            "overriding EOL does not block"
+        );
     }
 
     #[test]
@@ -436,6 +559,11 @@ blocklists:
         let config = Config::load(&dir.join("config.yaml")).unwrap();
         let p = Policy::load(&config, &env());
         std::fs::remove_dir_all(&dir).ok();
-        assert!(p.is_blocked("y.Y") && p.is_blocked("t.T") && !p.is_blocked("e.E") && p.eol_overridden("e.E"));
+        assert!(
+            p.is_blocked("y.Y")
+                && p.is_blocked("t.T")
+                && !p.is_blocked("e.E")
+                && p.eol_overridden("e.E")
+        );
     }
 }

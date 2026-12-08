@@ -1,9 +1,9 @@
 //! Result sets for `org.gnome.Shell.SearchProvider2`: the same catalog search and blocklists
 //! as the store's own search field. The D-Bus plumbing lives in the frontend.
 
+use crate::Icon;
 use crate::appstream::Catalog;
 use crate::config::Policy;
-use crate::Icon;
 
 /// Results returned per search; the shell shows a handful.
 pub const MAX_RESULTS: usize = 20;
@@ -21,7 +21,12 @@ pub fn initial_results(catalog: &Catalog, policy: &Policy, terms: &[String]) -> 
 
 /// A narrower search: the results for `terms` that were also among `previous`, in the new
 /// ranking.
-pub fn subsearch_results(catalog: &Catalog, policy: &Policy, previous: &[String], terms: &[String]) -> Vec<String> {
+pub fn subsearch_results(
+    catalog: &Catalog,
+    policy: &Policy,
+    previous: &[String],
+    terms: &[String],
+) -> Vec<String> {
     catalog
         .search(&terms.join(" "), usize::MAX)
         .into_iter()
@@ -44,7 +49,12 @@ pub struct Meta {
 pub fn result_metas(catalog: &Catalog, ids: &[String]) -> Vec<Meta> {
     ids.iter()
         .filter_map(|id| catalog.get(id))
-        .map(|app| Meta { id: app.id.clone(), name: app.name.clone(), description: app.summary.clone(), icon: app.icon.clone() })
+        .map(|app| Meta {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            description: app.summary.clone(),
+            icon: app.icon.clone(),
+        })
         .collect()
 }
 
@@ -58,7 +68,10 @@ mod tests {
     fn unique(stem: &str) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir().join(format!("emporio-provider-{}-{n}-{stem}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "emporio-provider-{}-{n}-{stem}",
+            std::process::id()
+        ))
     }
 
     /// A catalog parsed from appstream XML in a temp directory.
@@ -75,8 +88,17 @@ mod tests {
         }
         xml.push_str("</components>");
         std::fs::write(active.join("appstream.xml"), xml).unwrap();
-        let installation = Installation { scope: Scope::User, path: dir.clone() };
-        let remote = Remote { scope: Scope::User, name: "test".into(), title: None, url: String::new(), enabled: true };
+        let installation = Installation {
+            scope: Scope::User,
+            path: dir.clone(),
+        };
+        let remote = Remote {
+            scope: Scope::User,
+            name: "test".into(),
+            title: None,
+            url: String::new(),
+            enabled: true,
+        };
         let catalog = Catalog::load(&[(installation, remote)], "x86_64");
         std::fs::remove_dir_all(dir).unwrap();
         catalog
@@ -86,8 +108,14 @@ mod tests {
         let text = format!("blocklists:\n  - block: [{}]\n", ids.join(", "));
         let path = unique("blocklist.yaml");
         std::fs::write(&path, text).unwrap();
-        let config = Config { yaml_blocklist_paths: vec![path.clone()], ..Config::default() };
-        let dist = Distribution { policy: Policy::load(&config, &Environment::fixed(&["C"], &[])), ..Distribution::default() };
+        let config = Config {
+            yaml_blocklist_paths: vec![path.clone()],
+            ..Config::default()
+        };
+        let dist = Distribution {
+            policy: Policy::load(&config, &Environment::fixed(&["C"], &[])),
+            ..Distribution::default()
+        };
         std::fs::remove_file(path).unwrap();
         dist
     }
@@ -97,7 +125,11 @@ mod tests {
     }
 
     const APPS: [(&str, &str, &str); 3] = [
-        ("org.gimp.GIMP", "GIMP", "Create images and edit photographs"),
+        (
+            "org.gimp.GIMP",
+            "GIMP",
+            "Create images and edit photographs",
+        ),
         ("org.kde.krita", "Krita", "Digital painting, like GIMP"),
         ("com.google.Chrome", "Google Chrome", "Browse the web"),
     ];
@@ -107,12 +139,18 @@ mod tests {
         let catalog = catalog(&APPS);
         let open = Distribution::default();
         // The id tail and name rank above a mention in a summary.
-        assert_eq!(initial_results(&catalog, &open.policy, &terms("gimp")), ["org.gimp.GIMP", "org.kde.krita"]);
+        assert_eq!(
+            initial_results(&catalog, &open.policy, &terms("gimp")),
+            ["org.gimp.GIMP", "org.kde.krita"]
+        );
         assert!(initial_results(&catalog, &open.policy, &[]).is_empty());
         assert!(initial_results(&catalog, &open.policy, &terms("gimp chrome")).is_empty());
 
         let blocked = blocking(&["org.gimp.GIMP"]);
-        assert_eq!(initial_results(&catalog, &blocked.policy, &terms("gimp")), ["org.kde.krita"]);
+        assert_eq!(
+            initial_results(&catalog, &blocked.policy, &terms("gimp")),
+            ["org.kde.krita"]
+        );
     }
 
     #[test]
@@ -120,18 +158,36 @@ mod tests {
         let catalog = catalog(&APPS);
         let open = Distribution::default();
         let previous = initial_results(&catalog, &open.policy, &terms("gimp"));
-        assert_eq!(subsearch_results(&catalog, &open.policy, &previous, &terms("gimp kri")), ["org.kde.krita"]);
+        assert_eq!(
+            subsearch_results(&catalog, &open.policy, &previous, &terms("gimp kri")),
+            ["org.kde.krita"]
+        );
         // Apps outside the previous set stay out even when they match.
-        assert!(subsearch_results(&catalog, &open.policy, &["org.kde.krita".to_string()], &terms("chrome")).is_empty());
+        assert!(
+            subsearch_results(
+                &catalog,
+                &open.policy,
+                &["org.kde.krita".to_string()],
+                &terms("chrome")
+            )
+            .is_empty()
+        );
         assert!(subsearch_results(&catalog, &open.policy, &[], &terms("gimp")).is_empty());
     }
 
     #[test]
     fn metas_keep_order_and_skip_unknown_ids() {
         let catalog = catalog(&APPS);
-        let ids = ["com.google.Chrome".to_string(), "no.such.App".to_string(), "org.gimp.GIMP".to_string()];
+        let ids = [
+            "com.google.Chrome".to_string(),
+            "no.such.App".to_string(),
+            "org.gimp.GIMP".to_string(),
+        ];
         let metas = result_metas(&catalog, &ids);
-        assert_eq!(metas.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Google Chrome", "GIMP"]);
+        assert_eq!(
+            metas.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["Google Chrome", "GIMP"]
+        );
         assert_eq!(metas[1].description, "Create images and edit photographs");
     }
 }

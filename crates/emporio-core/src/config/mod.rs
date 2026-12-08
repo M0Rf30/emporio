@@ -41,13 +41,22 @@ impl Environment {
     /// The process environment.
     pub fn system() -> Environment {
         let get = |name: &str| std::env::var(name).ok();
-        Environment { locales: language_names(&get), var: Arc::new(get) }
+        Environment {
+            locales: language_names(&get),
+            var: Arc::new(get),
+        }
     }
 
     /// A fixed environment, for tests and tools.
     pub fn fixed(locales: &[&str], vars: &[(&str, &str)]) -> Environment {
-        let vars: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Environment { locales: locales.iter().map(|s| s.to_string()).collect(), var: Arc::new(move |name| vars.get(name).cloned()) }
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Environment {
+            locales: locales.iter().map(|s| s.to_string()).collect(),
+            var: Arc::new(move |name| vars.get(name).cloned()),
+        }
     }
 
     pub fn var(&self, name: &str) -> Option<String> {
@@ -90,7 +99,9 @@ fn locale_variants(locale: &str) -> Vec<String> {
         None => (rest, None),
     };
     // GLib's component bits: codeset 1, territory 2, modifier 4.
-    let mask = u8::from(codeset.is_some()) | u8::from(territory.is_some()) << 1 | u8::from(modifier.is_some()) << 2;
+    let mask = u8::from(codeset.is_some())
+        | u8::from(territory.is_some()) << 1
+        | u8::from(modifier.is_some()) << 2;
     let mut out = Vec::new();
     for i in (0..=mask).rev() {
         if i & !mask != 0 {
@@ -180,10 +191,17 @@ impl Config {
         let user = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|home| PathBuf::from(home).join(".config")))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })
             .map(|dir| dir.join("emporio/config.yaml"));
         user.into_iter()
-            .chain([PathBuf::from("/etc/emporio/config.yaml"), PathBuf::from("/run/host/etc/emporio/config.yaml")])
+            .chain([
+                PathBuf::from("/etc/emporio/config.yaml"),
+                PathBuf::from("/run/host/etc/emporio/config.yaml"),
+            ])
             .find(|p| p.is_file())
     }
 
@@ -196,9 +214,16 @@ impl Config {
 
     /// Parses config text; relative paths are joined to `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config> {
-        let raw: Option<RawConfig> = serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+        let raw: Option<RawConfig> =
+            serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
         let raw = raw.unwrap_or_default();
-        let resolve = |paths: Option<Vec<PathBuf>>| -> Vec<PathBuf> { paths.unwrap_or_default().into_iter().map(|p| base.join(p)).collect() };
+        let resolve = |paths: Option<Vec<PathBuf>>| -> Vec<PathBuf> {
+            paths
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| base.join(p))
+                .collect()
+        };
         Ok(Config {
             source: None,
             yaml_blocklist_paths: resolve(raw.yaml_blocklist_paths),
@@ -208,7 +233,9 @@ impl Config {
             hide_auto_update_options: raw.hide_auto_update_options.unwrap_or(false),
             override_eol_markings: raw.override_eol_markings.unwrap_or_default(),
             run_in_background: raw.run_in_background.unwrap_or(false),
-            update_check_interval: raw.update_check_interval.unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL),
+            update_check_interval: raw
+                .update_check_interval
+                .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL),
         })
     }
 }
@@ -235,12 +262,19 @@ impl Distribution {
             Some(path) => Config::load(path).unwrap_or_else(|e| {
                 log::warn!("config {}: {e}", path.display());
                 // Keep watching the file so fixing it takes effect.
-                Config { source: Some(path.to_path_buf()), ..Config::default() }
+                Config {
+                    source: Some(path.to_path_buf()),
+                    ..Config::default()
+                }
             }),
         };
         let policy = Policy::load(&config, env);
         let curated = Curated::load(&config.curated_config_paths, env);
-        Distribution { config, policy, curated }
+        Distribution {
+            config,
+            policy,
+            curated,
+        }
     }
 
     /// Whether the Curated page exists: at least one curated config is configured.
@@ -298,46 +332,105 @@ search-biases:
     convert-to: samba
 ";
         let c = Config::parse(text, Path::new("/etc/emporio")).unwrap();
-        assert_eq!(c.yaml_blocklist_paths, [PathBuf::from("/path/to/yaml/blocklist.yaml"), PathBuf::from("/run/host/etc/bazaar/blocklist.yaml")]);
-        assert_eq!(c.txt_blocklist_paths, [PathBuf::from("/path/to/txt/blocklist.txt")]);
-        assert_eq!(c.curated_config_paths, [PathBuf::from("/path/to/yaml/file.yaml"), PathBuf::from("/etc/emporio/curated.yaml")]);
+        assert_eq!(
+            c.yaml_blocklist_paths,
+            [
+                PathBuf::from("/path/to/yaml/blocklist.yaml"),
+                PathBuf::from("/run/host/etc/bazaar/blocklist.yaml")
+            ]
+        );
+        assert_eq!(
+            c.txt_blocklist_paths,
+            [PathBuf::from("/path/to/txt/blocklist.txt")]
+        );
+        assert_eq!(
+            c.curated_config_paths,
+            [
+                PathBuf::from("/path/to/yaml/file.yaml"),
+                PathBuf::from("/etc/emporio/curated.yaml")
+            ]
+        );
         assert!(c.start_on_curated && c.hide_auto_update_options && c.run_in_background);
         assert_eq!(c.update_check_interval, 90);
-        assert_eq!(c.override_eol_markings, ["com.obsproject.Studio", "net.lutris.Lutris"]);
+        assert_eq!(
+            c.override_eol_markings,
+            ["com.obsproject.Studio", "net.lutris.Lutris"]
+        );
     }
 
     #[test]
     fn empty_and_partial_configs() {
-        assert_eq!(Config::parse("", Path::new("/")).unwrap(), Config::default());
-        let c = Config::parse("start-on-curated: true\ncurated-config-paths:\n", Path::new("/")).unwrap();
+        assert_eq!(
+            Config::parse("", Path::new("/")).unwrap(),
+            Config::default()
+        );
+        let c = Config::parse(
+            "start-on-curated: true\ncurated-config-paths:\n",
+            Path::new("/"),
+        )
+        .unwrap();
         assert!(c.start_on_curated && c.curated_config_paths.is_empty());
         assert!(Config::parse("start-on-curated: [", Path::new("/")).is_err());
         let defaults = Config::default();
         assert!(!defaults.run_in_background);
         assert_eq!(defaults.update_check_interval, 360);
-        assert_eq!(Config::parse("update-check-interval: 0\n", Path::new("/")).unwrap().update_check_interval, 0);
+        assert_eq!(
+            Config::parse("update-check-interval: 0\n", Path::new("/"))
+                .unwrap()
+                .update_check_interval,
+            0
+        );
     }
 
     #[test]
     fn glib_language_names() {
         let names = |vars: &[(&str, &str)]| {
-            let map: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let map: HashMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             language_names(&|n| map.get(n).cloned())
         };
-        assert_eq!(names(&[("LANG", "en_US.UTF-8")]), ["en_US.UTF-8", "en_US", "en.UTF-8", "en", "C"]);
-        assert_eq!(names(&[("LANG", "de_DE@euro"), ("LANGUAGE", "fr:es_ES")]), ["fr", "es_ES", "es", "C"]);
+        assert_eq!(
+            names(&[("LANG", "en_US.UTF-8")]),
+            ["en_US.UTF-8", "en_US", "en.UTF-8", "en", "C"]
+        );
+        assert_eq!(
+            names(&[("LANG", "de_DE@euro"), ("LANGUAGE", "fr:es_ES")]),
+            ["fr", "es_ES", "es", "C"]
+        );
         assert_eq!(names(&[("LC_ALL", "C"), ("LANG", "it_IT")]), ["C"]);
         assert_eq!(names(&[]), ["C"]);
-        assert_eq!(locale_variants("sr_RS.UTF-8@latin"), [
-            "sr_RS.UTF-8@latin", "sr_RS@latin", "sr.UTF-8@latin", "sr@latin", "sr_RS.UTF-8", "sr_RS", "sr.UTF-8", "sr"
-        ]);
+        assert_eq!(
+            locale_variants("sr_RS.UTF-8@latin"),
+            [
+                "sr_RS.UTF-8@latin",
+                "sr_RS@latin",
+                "sr.UTF-8@latin",
+                "sr@latin",
+                "sr_RS.UTF-8",
+                "sr_RS",
+                "sr.UTF-8",
+                "sr"
+            ]
+        );
     }
 
     #[test]
     fn missing_config_means_no_customization() {
         let d = Distribution::load_from(None, &Environment::fixed(&["C"], &[]));
-        assert!(!d.has_curated() && !d.policy.is_blocked("com.google.Chrome") && d.watched_files().is_empty());
-        let d = Distribution::load_from(Some(Path::new("/nonexistent/emporio.yaml")), &Environment::fixed(&["C"], &[]));
-        assert_eq!(d.watched_files(), [PathBuf::from("/nonexistent/emporio.yaml")]);
+        assert!(
+            !d.has_curated()
+                && !d.policy.is_blocked("com.google.Chrome")
+                && d.watched_files().is_empty()
+        );
+        let d = Distribution::load_from(
+            Some(Path::new("/nonexistent/emporio.yaml")),
+            &Environment::fixed(&["C"], &[]),
+        );
+        assert_eq!(
+            d.watched_files(),
+            [PathBuf::from("/nonexistent/emporio.yaml")]
+        );
     }
 }

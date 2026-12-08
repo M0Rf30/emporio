@@ -1,7 +1,10 @@
 //! The search field: gpui-ce's editable text element (selection, clipboard, IME, undo) with
 //! the styling and key bindings the sidebar needs.
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Styled, Window, rgb_to_hsla};
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Styled, Window,
+    rgb_to_hsla,
+};
 use gpui_ce_elements::editable_text::{
     StringStorage,
     actions::{DEFAULT_INPUT_CONTEXT, default_bindings},
@@ -22,7 +25,12 @@ pub fn new_state<T: 'static>(cx: &mut Context<T>) -> Entity<InputState> {
 }
 
 /// The single-line field `id` bound to `state`.
-pub fn field(id: &'static str, state: &Entity<InputState>, placeholder: &'static str, theme: &Theme) -> impl IntoElement {
+pub fn field(
+    id: &'static str,
+    state: &Entity<InputState>,
+    placeholder: &'static str,
+    theme: &Theme,
+) -> impl IntoElement {
     text_input(id)
         .state(state.downgrade())
         .placeholder(placeholder)

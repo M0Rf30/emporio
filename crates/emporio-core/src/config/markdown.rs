@@ -25,19 +25,39 @@ pub enum Tile {
     App(String),
     /// `bazaar-hook://?id=&title=&subtitle=&icon=`: a tile not backed by an app. Bazaar runs
     /// an `article-app` hook when it is clicked; emporio shows it without an action.
-    Fake { id: String, title: String, subtitle: String, icon: Option<String> },
+    Fake {
+        id: String,
+        title: String,
+        subtitle: String,
+        icon: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
-    Heading { level: u8, spans: Vec<Span> },
+    Heading {
+        level: u8,
+        spans: Vec<Span>,
+    },
     Paragraph(Vec<Span>),
     Quote(Vec<Block>),
-    List { first: Option<u64>, items: Vec<Vec<Block>> },
-    Code { lang: Option<String>, text: String },
+    List {
+        first: Option<u64>,
+        items: Vec<Vec<Block>>,
+    },
+    Code {
+        lang: Option<String>,
+        text: String,
+    },
     Rule,
-    Table { head: Vec<Vec<Span>>, rows: Vec<Vec<Vec<Span>>> },
-    Image { alt: String, uri: String },
+    Table {
+        head: Vec<Vec<Span>>,
+        rows: Vec<Vec<Vec<Span>>>,
+    },
+    Image {
+        alt: String,
+        uri: String,
+    },
     Tiles(Vec<Tile>),
 }
 
@@ -69,8 +89,19 @@ fn tiles(destination: &str) -> Option<Vec<Tile>> {
             tiles.push(Tile::App(percent_decode(id.trim_end_matches('/'))));
         } else if let Some(query) = part.strip_prefix("bazaar-hook://") {
             let query = query.trim_start_matches('/').trim_start_matches('?');
-            let mut tile = Tile::Fake { id: String::new(), title: String::new(), subtitle: String::new(), icon: None };
-            if let Tile::Fake { id, title, subtitle, icon } = &mut tile {
+            let mut tile = Tile::Fake {
+                id: String::new(),
+                title: String::new(),
+                subtitle: String::new(),
+                icon: None,
+            };
+            if let Tile::Fake {
+                id,
+                title,
+                subtitle,
+                icon,
+            } = &mut tile
+            {
                 for pair in query.split('&') {
                     let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
                     let value = percent_decode(value);
@@ -92,7 +123,10 @@ fn tiles(destination: &str) -> Option<Vec<Tile>> {
 /// What an open container collects children into.
 enum Frame {
     Quote(Vec<Block>),
-    List { first: Option<u64>, items: Vec<Vec<Block>> },
+    List {
+        first: Option<u64>,
+        items: Vec<Vec<Block>>,
+    },
     Item(Vec<Block>),
 }
 
@@ -139,7 +173,10 @@ impl Builder {
             link: self.links.last().cloned(),
         };
         match self.spans.last_mut() {
-            Some(last) if (last.bold, last.italic, last.code, last.strike, &last.link) == (span.bold, span.italic, span.code, span.strike, &span.link) => {
+            Some(last)
+                if (last.bold, last.italic, last.code, last.strike, &last.link)
+                    == (span.bold, span.italic, span.code, span.strike, &span.link) =>
+            {
                 last.text.push_str(text)
             }
             _ => self.spans.push(span),
@@ -168,13 +205,20 @@ impl Builder {
             Event::HardBreak => self.text("\n", false),
             Event::Rule => self.push_block(Block::Rule),
             Event::TaskListMarker(done) => self.text(if done { "☑ " } else { "☐ " }, false),
-            Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {}
+            Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::FootnoteReference(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => {}
         }
     }
 
     fn start(&mut self, tag: Tag) {
         // Inline text of a tight list item precedes any block nested in it.
-        if matches!(tag, Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Table(_)) {
+        if matches!(
+            tag,
+            Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Table(_)
+        ) {
             self.flush(Block::Paragraph);
         }
         match tag {
@@ -189,13 +233,20 @@ impl Builder {
             }
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
-                    CodeBlockKind::Fenced(lang) => lang.split_whitespace().next().filter(|l| !l.is_empty()).map(str::to_string),
+                    CodeBlockKind::Fenced(lang) => lang
+                        .split_whitespace()
+                        .next()
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string),
                     CodeBlockKind::Indented => None,
                 };
                 self.code = Some((lang, String::new()));
             }
             Tag::BlockQuote(_) => self.stack.push(Frame::Quote(Vec::new())),
-            Tag::List(first) => self.stack.push(Frame::List { first, items: Vec::new() }),
+            Tag::List(first) => self.stack.push(Frame::List {
+                first,
+                items: Vec::new(),
+            }),
             Tag::Item => self.stack.push(Frame::Item(Vec::new())),
             Tag::Table(_) => self.table = Some((Vec::new(), Vec::new())),
             Tag::TableHead => {
@@ -237,7 +288,10 @@ impl Builder {
             }
             TagEnd::CodeBlock => {
                 if let Some((lang, text)) = self.code.take() {
-                    self.push_block(Block::Code { lang, text: text.trim_end_matches('\n').to_string() });
+                    self.push_block(Block::Code {
+                        lang,
+                        text: text.trim_end_matches('\n').to_string(),
+                    });
                 }
             }
             TagEnd::BlockQuote(_) => {
@@ -287,7 +341,10 @@ impl Builder {
 /// Parses markdown (CommonMark plus tables and strikethrough).
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
-    for event in Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS) {
+    for event in Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    ) {
         builder.event(event);
     }
     builder.flush(Block::Paragraph);
@@ -304,35 +361,62 @@ mod tests {
 
     #[test]
     fn inline_styles_and_links() {
-        let blocks = parse("Discover **apps** you'll *love*, `code` and [GNOME Calculator](appstream://org.gnome.Calculator).");
-        let [Block::Paragraph(spans)] = blocks.as_slice() else { panic!("{blocks:?}") };
-        assert_eq!(plain(spans), "Discover apps you'll love, code and GNOME Calculator.");
+        let blocks = parse(
+            "Discover **apps** you'll *love*, `code` and [GNOME Calculator](appstream://org.gnome.Calculator).",
+        );
+        let [Block::Paragraph(spans)] = blocks.as_slice() else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            plain(spans),
+            "Discover apps you'll love, code and GNOME Calculator."
+        );
         assert!(spans.iter().any(|s| s.bold && s.text == "apps"));
         assert!(spans.iter().any(|s| s.italic && s.text == "love"));
         assert!(spans.iter().any(|s| s.code && s.text == "code"));
         let link = spans.iter().find(|s| s.link.is_some()).unwrap();
-        assert_eq!((link.text.as_str(), link.link.as_deref()), ("GNOME Calculator", Some("appstream://org.gnome.Calculator")));
+        assert_eq!(
+            (link.text.as_str(), link.link.as_deref()),
+            ("GNOME Calculator", Some("appstream://org.gnome.Calculator"))
+        );
     }
 
     #[test]
     fn headings_lists_code_rules_quotes() {
         let md = "# Title\n\n- one\n- two\n\n3. three\n4. four\n\n```rust\nlet x = 1;\n```\n\n---\n\n> quoted\n";
         let blocks = parse(md);
-        assert!(matches!(&blocks[0], Block::Heading { level: 1, spans } if plain(spans) == "Title"));
-        let Block::List { first: None, items } = &blocks[1] else { panic!("{blocks:?}") };
+        assert!(
+            matches!(&blocks[0], Block::Heading { level: 1, spans } if plain(spans) == "Title")
+        );
+        let Block::List { first: None, items } = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[1][0], Block::Paragraph(s) if plain(s) == "two"));
         assert!(matches!(&blocks[2], Block::List { first: Some(3), items } if items.len() == 2));
-        assert_eq!(blocks[3], Block::Code { lang: Some("rust".into()), text: "let x = 1;".into() });
+        assert_eq!(
+            blocks[3],
+            Block::Code {
+                lang: Some("rust".into()),
+                text: "let x = 1;".into()
+            }
+        );
         assert_eq!(blocks[4], Block::Rule);
-        assert!(matches!(&blocks[5], Block::Quote(inner) if matches!(&inner[0], Block::Paragraph(s) if plain(s) == "quoted")));
+        assert!(
+            matches!(&blocks[5], Block::Quote(inner) if matches!(&inner[0], Block::Paragraph(s) if plain(s) == "quoted"))
+        );
     }
 
     #[test]
     fn tables() {
         let blocks = parse("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n");
-        let [Block::Table { head, rows }] = blocks.as_slice() else { panic!("{blocks:?}") };
-        assert_eq!(head.iter().map(|c| plain(c)).collect::<Vec<_>>(), ["a", "b"]);
+        let [Block::Table { head, rows }] = blocks.as_slice() else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            head.iter().map(|c| plain(c)).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(plain(&rows[1][1]), "4");
     }
@@ -343,7 +427,13 @@ mod tests {
         let blocks = parse(md);
         assert_eq!(blocks.len(), 4, "{blocks:?}");
         assert!(matches!(&blocks[0], Block::Paragraph(s) if plain(s) == "Before "));
-        assert_eq!(blocks[1], Block::Image { alt: "shot".into(), uri: "https://example.com/a.png".into() });
+        assert_eq!(
+            blocks[1],
+            Block::Image {
+                alt: "shot".into(),
+                uri: "https://example.com/a.png".into()
+            }
+        );
         assert!(matches!(&blocks[2], Block::Paragraph(s) if plain(s) == " after"));
         assert_eq!(
             blocks[3],
@@ -362,7 +452,10 @@ mod tests {
     #[test]
     fn raw_html_is_dropped() {
         let blocks = parse("text <b>bold</b> end\n\n<div>x</div>\n");
-        assert!(matches!(blocks.as_slice(), [Block::Paragraph(s)] if plain(s) == "text bold end"), "{blocks:?}");
+        assert!(
+            matches!(blocks.as_slice(), [Block::Paragraph(s)] if plain(s) == "text bold end"),
+            "{blocks:?}"
+        );
     }
 
     #[test]

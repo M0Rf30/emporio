@@ -5,12 +5,16 @@ use std::sync::Arc;
 
 use emporio_core::{
     App,
-    config::curated::{Align, Articles, Background, Banner, Fit, FeaturedCarousel, Image, ListType, Location, Row, Section},
+    config::curated::{
+        Align, Articles, Background, Banner, FeaturedCarousel, Fit, Image, ListType, Location, Row,
+        Section,
+    },
     transaction::Op,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Rgba, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, linear_color_stop, linear_gradient, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Rgba, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, linear_color_stop,
+    linear_gradient, px,
 };
 
 use crate::{
@@ -44,12 +48,27 @@ fn fill(background: &Background) -> gpui::Background {
 }
 
 impl Emporio {
-    pub fn render_curated(&mut self, window: &Window, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_curated(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let dist = self.store.read(cx).dist.clone();
         let (cols, width) = Self::columns(window);
-        let mut body = div().flex().flex_col().gap(px(28.0)).px(px(PAGE_PAD)).pb(px(PAGE_PAD));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .px(px(PAGE_PAD))
+            .pb(px(PAGE_PAD));
         for (path, error) in &dist.curated.errors {
-            body = body.child(div().text_sm().text_color(t.warning).child(format!("{}: {error}", path.display())));
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(t.warning)
+                    .child(format!("{}: {error}", path.display())),
+            );
         }
         let mut any = false;
         for (ix, row) in dist.curated.rows.iter().enumerate() {
@@ -71,7 +90,14 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(self.header("Curated", Vec::new(), t, cx))
-            .child(div().id("curated").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(
+                div()
+                    .id("curated")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -89,9 +115,16 @@ impl Emporio {
         cx.notify();
     }
 
-    fn image_box(&mut self, image: &Image, cx: &mut Context<Self>, t: &Theme) -> Option<AnyElement> {
+    fn image_box(
+        &mut self,
+        image: &Image,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> Option<AnyElement> {
         let location = image.pick(t.dark)?.clone();
-        let path = self.store.update(cx, |s, cx| s.location_image(&location, cx))?;
+        let path = self
+            .store
+            .update(cx, |s, cx| s.location_image(&location, cx))?;
         let fit = match image.fit {
             Fit::Fill => ObjectFit::Fill,
             Fit::Contain => ObjectFit::Contain,
@@ -107,18 +140,42 @@ impl Emporio {
         };
         // Cover and fill need the whole box; otherwise the image keeps its proportions at the box height.
         let stretch = matches!(image.fit, Fit::Cover | Fit::Fill) || image.halign == Align::Fill;
-        let picture = if stretch { img(path).size_full() } else { img(path).h_full() };
+        let picture = if stretch {
+            img(path).size_full()
+        } else {
+            img(path).h_full()
+        };
         Some(holder.child(picture.object_fit(fit)).into_any_element())
     }
 
-    fn curated_banner(&mut self, ix: usize, banner: &Banner, _window: &Window, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let background = if t.dark { banner.dark_color.as_ref().or(banner.light_color.as_ref()) } else { banner.light_color.as_ref().or(banner.dark_color.as_ref()) };
-        let mut el = div().id(("banner", ix)).w_full().h(px(banner.height as f32)).flex_none().rounded(px(BANNER_RADIUS)).overflow_hidden();
+    fn curated_banner(
+        &mut self,
+        ix: usize,
+        banner: &Banner,
+        _window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let background = if t.dark {
+            banner.dark_color.as_ref().or(banner.light_color.as_ref())
+        } else {
+            banner.light_color.as_ref().or(banner.dark_color.as_ref())
+        };
+        let mut el = div()
+            .id(("banner", ix))
+            .w_full()
+            .h(px(banner.height as f32))
+            .flex_none()
+            .rounded(px(BANNER_RADIUS))
+            .overflow_hidden();
         el = match background {
             Some(b) => el.bg(fill(b)),
             None => el.bg(t.surface).border_1().border_color(t.border),
         };
-        let content = banner.image.as_ref().and_then(|image| self.image_box(image, cx, t));
+        let content = banner
+            .image
+            .as_ref()
+            .and_then(|image| self.image_box(image, cx, t));
         el.children(content).into_any_element()
     }
 
@@ -139,7 +196,13 @@ impl Emporio {
     }
 
     /// Install or Open for a rich tile; progress while the app is queued.
-    fn quick_action(&mut self, key: usize, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn quick_action(
+        &mut self,
+        key: usize,
+        app: &Arc<App>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
         if store.job_for(&app.id).is_some() {
@@ -149,25 +212,51 @@ impl Emporio {
             let (id, scope) = (app.id.clone(), r.scope);
             return Some(
                 widgets::button(("tile-open", key), "Open", Kind::Secondary, blocked, t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.launch(&id, scope, cx))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
+                    }))
                     .into_any_element(),
             );
         }
-        let (scope, remote) = store.install_target(app).map(|(scope, remote)| (scope, remote.to_string()))?;
-        let (id, branch, title) = (app.id.clone(), app.branch().to_string(), format!("Installing {}", app.name));
+        let (scope, remote) = store
+            .install_target(app)
+            .map(|(scope, remote)| (scope, remote.to_string()))?;
+        let (id, branch, title) = (
+            app.id.clone(),
+            app.branch().to_string(),
+            format!("Installing {}", app.name),
+        );
         Some(
             widgets::button(("tile-install", key), "Install", Kind::Primary, blocked, t)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.enqueue(Op::Install { remote: remote.clone(), id: id.clone(), branch: branch.clone(), scope }, title.clone(), cx)
+                    this.enqueue(
+                        Op::Install {
+                            remote: remote.clone(),
+                            id: id.clone(),
+                            branch: branch.clone(),
+                            scope,
+                        },
+                        title.clone(),
+                        cx,
+                    )
                 }))
                 .into_any_element(),
         )
     }
 
     /// A card with the primary action on its right.
-    fn rich_card(&mut self, key: usize, app: &Arc<App>, width: gpui::Pixels, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn rich_card(
+        &mut self,
+        key: usize,
+        app: &Arc<App>,
+        width: gpui::Pixels,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let card = Card::from(&**app);
-        let path = self.store.update(cx, |s, cx| s.icon(card.icon.as_ref(), cx));
+        let path = self
+            .store
+            .update(cx, |s, cx| s.icon(card.icon.as_ref(), cx));
         let id = app.id.clone();
         let hover = t.surface_2;
         let info = div()
@@ -187,8 +276,21 @@ impl Emporio {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.0))
-                    .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(card.name.clone()))
-                    .child(div().text_xs().line_clamp(2).text_color(t.muted).child(card.summary.clone())),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child(card.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_clamp(2)
+                            .text_color(t.muted)
+                            .child(card.summary.clone()),
+                    ),
             );
         div()
             .flex()
@@ -208,35 +310,61 @@ impl Emporio {
             .into_any_element()
     }
 
-    fn curated_section(&mut self, ix: usize, section: &Section, cols: usize, width: gpui::Pixels, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn curated_section(
+        &mut self,
+        ix: usize,
+        section: &Section,
+        cols: usize,
+        width: gpui::Pixels,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let apps = self.curated_apps(&section.app_ids, cx);
         if apps.is_empty() {
             return None;
         }
         let expanded = self.expanded.contains(&ix);
-        let shown = if expanded { apps.len() } else { section.visible_count().min(apps.len()) };
+        let shown = if expanded {
+            apps.len()
+        } else {
+            section.visible_count().min(apps.len())
+        };
         let more = !expanded && !section.enable_bulk_install && apps.len() > shown;
 
         let mut header = div().flex().items_center().gap_3();
-        header = header.child(div().flex_1().min_w_0().child(widgets::section_title(section.title.as_deref().unwrap_or(""), t)));
+        header = header.child(div().flex_1().min_w_0().child(widgets::section_title(
+            section.title.as_deref().unwrap_or(""),
+            t,
+        )));
         if section.enable_bulk_install {
             let targets: Vec<Arc<App>> = apps.iter().take(shown).flatten().cloned().collect();
             let blocked = self.blocked(cx);
-            header = header.child(widgets::button(("bulk", ix), "Install all", Kind::Secondary, blocked, t).on_click(cx.listener(move |this, _, _, cx| {
-                for app in &targets {
-                    let target = {
-                        let s = this.store.read(cx);
-                        match (s.installed_app(&app.id), s.install_target(app)) {
-                            (None, Some((scope, remote))) => Some((scope, remote.to_string())),
-                            _ => None,
+            header = header.child(
+                widgets::button(("bulk", ix), "Install all", Kind::Secondary, blocked, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        for app in &targets {
+                            let target = {
+                                let s = this.store.read(cx);
+                                match (s.installed_app(&app.id), s.install_target(app)) {
+                                    (None, Some((scope, remote))) => {
+                                        Some((scope, remote.to_string()))
+                                    }
+                                    _ => None,
+                                }
+                            };
+                            if let Some((scope, remote)) = target {
+                                let op = Op::Install {
+                                    remote,
+                                    id: app.id.clone(),
+                                    branch: app.branch().to_string(),
+                                    scope,
+                                };
+                                this.enqueue(op, format!("Installing {}", app.name), cx);
+                            }
                         }
-                    };
-                    if let Some((scope, remote)) = target {
-                        let op = Op::Install { remote, id: app.id.clone(), branch: app.branch().to_string(), scope };
-                        this.enqueue(op, format!("Installing {}", app.name), cx);
-                    }
-                }
-            })));
+                    }),
+                ),
+            );
         }
         let mut column = div().flex().flex_col().gap_3();
         // Without a title the section is just its apps.
@@ -246,7 +374,12 @@ impl Emporio {
         if let Some(subtitle) = &section.subtitle {
             let blocks = emporio_core::config::markdown::parse(subtitle);
             let mut next = ix * 1000;
-            column = column.child(div().text_sm().text_color(t.muted).child(self.markdown(&blocks, &mut next, t, cx)));
+            column = column.child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted)
+                    .child(self.markdown(&blocks, &mut next, t, cx)),
+            );
         }
 
         let mut rows = div().flex().flex_col().gap(px(GAP));
@@ -255,9 +388,22 @@ impl Emporio {
             for (i, app) in chunk.iter().enumerate() {
                 let key = ix * 1000 + r * cols + i;
                 line = line.child(match app {
-                    None => div().flex_none().w(width).h(px(CARD_H)).rounded_lg().bg(t.surface).border_1().border_color(t.border).opacity(0.5).into_any_element(),
-                    Some(app) if section.list_type == ListType::Rich => self.rich_card(key, app, width, t, cx),
-                    Some(app) => self.card(("curated-card", key), &Card::from(&**app), width, cx).into_any_element(),
+                    None => div()
+                        .flex_none()
+                        .w(width)
+                        .h(px(CARD_H))
+                        .rounded_lg()
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.border)
+                        .opacity(0.5)
+                        .into_any_element(),
+                    Some(app) if section.list_type == ListType::Rich => {
+                        self.rich_card(key, app, width, t, cx)
+                    }
+                    Some(app) => self
+                        .card(("curated-card", key), &Card::from(&**app), width, cx)
+                        .into_any_element(),
                 });
             }
             rows = rows.child(line);
@@ -265,16 +411,30 @@ impl Emporio {
         column = column.child(rows);
         if more {
             let label = format!("Show {} more", apps.len() - shown);
-            column = column.child(div().flex().child(widgets::chip(("more", ix), &label, None, false, t).on_click(cx.listener(move |this, _, _, cx| {
-                this.expanded.insert(ix);
-                cx.notify();
-            }))));
+            column = column.child(div().flex().child(
+                widgets::chip(("more", ix), &label, None, false, t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.expanded.insert(ix);
+                        cx.notify();
+                    },
+                )),
+            ));
         }
         Some(column.into_any_element())
     }
 
-    fn curated_carousel(&mut self, ix: usize, carousel: &FeaturedCarousel, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let apps: Vec<Arc<App>> = self.curated_apps(&carousel.app_ids, cx).into_iter().flatten().collect();
+    fn curated_carousel(
+        &mut self,
+        ix: usize,
+        carousel: &FeaturedCarousel,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let apps: Vec<Arc<App>> = self
+            .curated_apps(&carousel.app_ids, cx)
+            .into_iter()
+            .flatten()
+            .collect();
         if apps.is_empty() {
             return None;
         }
@@ -292,7 +452,11 @@ impl Emporio {
             .h(px(CAROUSEL_H))
             .px_6()
             .rounded(px(BANNER_RADIUS))
-            .bg(linear_gradient(135.0, linear_color_stop(t.accent_tint, 0.0), linear_color_stop(t.surface, 1.0)))
+            .bg(linear_gradient(
+                135.0,
+                linear_color_stop(t.accent_tint, 0.0),
+                linear_color_stop(t.surface, 1.0),
+            ))
             .border_1()
             .border_color(t.border)
             .cursor_pointer()
@@ -306,9 +470,26 @@ impl Emporio {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().text_size(px(26.0)).font_weight(FontWeight::BOLD).text_color(t.fg).truncate().child(app.name.clone()))
-                    .children(app.developer.clone().map(|d| div().text_sm().text_color(t.muted).child(d)))
-                    .child(div().pt_1().line_clamp(3).text_color(t.fg_2).child(app.summary.clone())),
+                    .child(
+                        div()
+                            .text_size(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(t.fg)
+                            .truncate()
+                            .child(app.name.clone()),
+                    )
+                    .children(
+                        app.developer
+                            .clone()
+                            .map(|d| div().text_sm().text_color(t.muted).child(d)),
+                    )
+                    .child(
+                        div()
+                            .pt_1()
+                            .line_clamp(3)
+                            .text_color(t.fg_2)
+                            .child(app.summary.clone()),
+                    ),
             );
         let mut column = div().flex().flex_col().gap_3().child(card);
         if apps.len() > 1 {
@@ -329,7 +510,14 @@ impl Emporio {
         Some(column.into_any_element())
     }
 
-    fn curated_articles(&mut self, ix: usize, articles: &Articles, width: gpui::Pixels, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn curated_articles(
+        &mut self,
+        ix: usize,
+        articles: &Articles,
+        width: gpui::Pixels,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // The feed wins when it can be read; its own list is the fallback.
         let list: Arc<Vec<emporio_core::config::curated::Article>> = match &articles.feed {
             Some(feed) => match self.store.update(cx, |s, cx| s.feed(feed, cx)) {
@@ -346,44 +534,89 @@ impl Emporio {
         let image_h = tile_w / articles.aspect_ratio;
         let mut line = div().flex().flex_wrap().gap(px(GAP));
         for (i, article) in list.iter().enumerate() {
-            let thumb = article.image.clone().and_then(|loc| self.store.update(cx, |s, cx| s.location_image(&loc, cx)));
+            let thumb = article
+                .image
+                .clone()
+                .and_then(|loc| self.store.update(cx, |s, cx| s.location_image(&loc, cx)));
             let hover = t.surface_2;
-            let mut tile = div()
-                .id(("article", ix * 1000 + i))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(tile_w))
-                .rounded_lg()
-                .bg(t.surface)
-                .border_1()
-                .border_color(t.border)
-                .overflow_hidden()
-                .child(div().w_full().h(px(image_h)).bg(t.surface_2).children(thumb.map(|p| img(p).size_full().object_fit(ObjectFit::Cover))))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .p_3()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.fg).line_clamp(2).child(article.title.clone()))
-                        .children(article.subtitle.clone().map(|s| div().text_xs().text_color(t.muted).child(s))),
-                );
+            let mut tile =
+                div()
+                    .id(("article", ix * 1000 + i))
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(tile_w))
+                    .rounded_lg()
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .overflow_hidden()
+                    .child(
+                        div().w_full().h(px(image_h)).bg(t.surface_2).children(
+                            thumb.map(|p| img(p).size_full().object_fit(ObjectFit::Cover)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .p_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .line_clamp(2)
+                                    .child(article.title.clone()),
+                            )
+                            .children(
+                                article
+                                    .subtitle
+                                    .clone()
+                                    .map(|s| div().text_xs().text_color(t.muted).child(s)),
+                            ),
+                    );
             if let Some(uri) = article.uri.clone() {
                 let title = article.title.clone();
-                tile = tile.cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, _, cx| {
-                    this.push(Page::Article { title: title.clone(), uri: uri.clone() }, cx)
-                }));
+                tile = tile
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.push(
+                            Page::Article {
+                                title: title.clone(),
+                                uri: uri.clone(),
+                            },
+                            cx,
+                        )
+                    }));
             }
             line = line.child(tile);
         }
         Some(line.into_any_element())
     }
 
-    pub fn render_article(&mut self, title: &str, uri: &Location, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_article(
+        &mut self,
+        title: &str,
+        uri: &Location,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let body = match self.store.update(cx, |s, cx| s.article(uri, cx)) {
             Load::Loading => widgets::note("Loading…", t).into_any_element(),
-            Load::Failed(e) => div().flex().flex_col().gap_2().child(div().text_color(t.fg).child("This article could not be loaded.")).child(widgets::note(e, t)).into_any_element(),
+            Load::Failed(e) => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(t.fg)
+                        .child("This article could not be loaded."),
+                )
+                .child(widgets::note(e, t))
+                .into_any_element(),
             Load::Ready(blocks) => {
                 let mut next = 0;
                 self.markdown(&blocks, &mut next, t, cx)
@@ -395,7 +628,20 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(self.header(title, Vec::new(), t, cx))
-            .child(div().id("article").flex_1().min_h_0().overflow_y_scroll().child(div().max_w(px(760.0)).px(px(PAGE_PAD)).pb(px(40.0)).child(body)))
+            .child(
+                div()
+                    .id("article")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .max_w(px(760.0))
+                            .px(px(PAGE_PAD))
+                            .pb(px(40.0))
+                            .child(body),
+                    ),
+            )
             .into_any_element()
     }
 }

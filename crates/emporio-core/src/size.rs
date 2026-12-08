@@ -12,13 +12,16 @@ pub fn dir_size(root: &Path) -> u64 {
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             let kind = meta.file_type();
             if kind.is_dir() {
                 pending.push(entry.path());
-            } else if kind.is_file() && (meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino()))) {
+            } else if kind.is_file() && (meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino())))
+            {
                 total += meta.len();
             }
         }

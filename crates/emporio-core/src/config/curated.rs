@@ -21,11 +21,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
-use super::markdown::percent_decode;
 use super::Environment;
+use super::markdown::percent_decode;
 use crate::flathub::{agent, http_error};
 use crate::{Error, Result};
 
@@ -104,7 +104,11 @@ pub struct Image {
 impl Image {
     /// The variant for the color scheme, falling back to the plain `uri`.
     pub fn pick(&self, dark: bool) -> Option<&Location> {
-        let variant = if dark { &self.dark_uri } else { &self.light_uri };
+        let variant = if dark {
+            &self.dark_uri
+        } else {
+            &self.light_uri
+        };
         variant.as_ref().or(self.uri.as_ref())
     }
 }
@@ -129,7 +133,10 @@ pub struct GradientStop {
 pub enum Background {
     Solid(Color),
     /// `angle` in degrees, CSS convention: 0 points up, 90 points right.
-    LinearGradient { angle: f32, stops: Vec<GradientStop> },
+    LinearGradient {
+        angle: f32,
+        stops: Vec<GradientStop>,
+    },
 }
 
 fn parse_color(s: &str) -> Option<Color> {
@@ -141,28 +148,88 @@ fn parse_color(s: &str) -> Option<Color> {
         let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|d| d * 17);
         let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
         return match hex.len() {
-            3 => Some(Color { r: digit(0)?, g: digit(1)?, b: digit(2)?, a: 255 }),
-            4 => Some(Color { r: digit(0)?, g: digit(1)?, b: digit(2)?, a: digit(3)? }),
-            6 => Some(Color { r: pair(0)?, g: pair(2)?, b: pair(4)?, a: 255 }),
-            8 => Some(Color { r: pair(0)?, g: pair(2)?, b: pair(4)?, a: pair(6)? }),
+            3 => Some(Color {
+                r: digit(0)?,
+                g: digit(1)?,
+                b: digit(2)?,
+                a: 255,
+            }),
+            4 => Some(Color {
+                r: digit(0)?,
+                g: digit(1)?,
+                b: digit(2)?,
+                a: digit(3)?,
+            }),
+            6 => Some(Color {
+                r: pair(0)?,
+                g: pair(2)?,
+                b: pair(4)?,
+                a: 255,
+            }),
+            8 => Some(Color {
+                r: pair(0)?,
+                g: pair(2)?,
+                b: pair(4)?,
+                a: pair(6)?,
+            }),
             _ => None,
         };
     }
     match s.to_ascii_lowercase().as_str() {
-        "transparent" => return Some(Color { r: 0, g: 0, b: 0, a: 0 }),
-        "white" => return Some(Color { r: 255, g: 255, b: 255, a: 255 }),
-        "black" => return Some(Color { r: 0, g: 0, b: 0, a: 255 }),
+        "transparent" => {
+            return Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            });
+        }
+        "white" => {
+            return Some(Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            });
+        }
+        "black" => {
+            return Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            });
+        }
         _ => {}
     }
     let args = s.strip_suffix(')')?;
-    let args = args.strip_prefix("rgba(").or_else(|| args.strip_prefix("rgb("))?;
+    let args = args
+        .strip_prefix("rgba(")
+        .or_else(|| args.strip_prefix("rgb("))?;
     let parts: Vec<&str> = args.split(',').map(str::trim).collect();
-    let channel = |p: &str| p.parse::<f32>().ok().map(|v| v.round().clamp(0.0, 255.0) as u8);
+    let channel = |p: &str| {
+        p.parse::<f32>()
+            .ok()
+            .map(|v| v.round().clamp(0.0, 255.0) as u8)
+    };
     match parts.as_slice() {
-        [r, g, b] => Some(Color { r: channel(r)?, g: channel(g)?, b: channel(b)?, a: 255 }),
+        [r, g, b] => Some(Color {
+            r: channel(r)?,
+            g: channel(g)?,
+            b: channel(b)?,
+            a: 255,
+        }),
         [r, g, b, a] => {
-            let alpha = a.strip_suffix('%').map_or_else(|| a.parse::<f32>().ok(), |p| p.parse::<f32>().ok().map(|v| v / 100.0))?;
-            Some(Color { r: channel(r)?, g: channel(g)?, b: channel(b)?, a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8 })
+            let alpha = a.strip_suffix('%').map_or_else(
+                || a.parse::<f32>().ok(),
+                |p| p.parse::<f32>().ok().map(|v| v / 100.0),
+            )?;
+            Some(Color {
+                r: channel(r)?,
+                g: channel(g)?,
+                b: channel(b)?,
+                a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            })
         }
         _ => None,
     }
@@ -219,7 +286,10 @@ fn parse_angle(s: &str) -> Option<f32> {
 /// colors beyond `white`, `black`, `transparent`) give `None`.
 pub fn parse_background(css: &str) -> Option<Background> {
     let css = css.trim();
-    let Some(args) = css.strip_prefix("linear-gradient(").and_then(|r| r.strip_suffix(')')) else {
+    let Some(args) = css
+        .strip_prefix("linear-gradient(")
+        .and_then(|r| r.strip_suffix(')'))
+    else {
         return parse_color(css).map(Background::Solid);
     };
     let mut parts = split_top_level(args).into_iter().peekable();
@@ -234,10 +304,16 @@ pub fn parse_background(css: &str) -> Option<Background> {
     for part in parts {
         // `color [position%]`: the color may contain spaces only inside parentheses.
         let (color, position) = match part.rsplit_once(' ') {
-            Some((color, pos)) if pos.ends_with('%') => (color, pos[..pos.len() - 1].parse::<f32>().ok().map(|p| p / 100.0)),
+            Some((color, pos)) if pos.ends_with('%') => (
+                color,
+                pos[..pos.len() - 1].parse::<f32>().ok().map(|p| p / 100.0),
+            ),
             _ => (part, None),
         };
-        stops.push(GradientStop { color: parse_color(color)?, position });
+        stops.push(GradientStop {
+            color: parse_color(color)?,
+            position,
+        });
     }
     (stops.len() >= 2).then_some(Background::LinearGradient { angle, stops })
 }
@@ -331,7 +407,10 @@ impl Curated {
         let mut curated = Curated::default();
         for path in paths {
             let base = path.parent().unwrap_or(Path::new(""));
-            match std::fs::read_to_string(path).map_err(Error::from).and_then(|text| parse(&text, base, env)) {
+            match std::fs::read_to_string(path)
+                .map_err(Error::from)
+                .and_then(|text| parse(&text, base, env))
+            {
                 Ok(rows) => curated.rows.extend(rows),
                 Err(e) => {
                     log::warn!("curated config {}: {e}", path.display());
@@ -347,14 +426,24 @@ impl Curated {
 }
 
 fn row_files(row: &Row) -> Vec<PathBuf> {
-    let image_files = |image: &Image| [&image.uri, &image.light_uri, &image.dark_uri].into_iter().flatten().filter_map(|l| l.local_path().map(Path::to_path_buf)).collect::<Vec<_>>();
+    let image_files = |image: &Image| {
+        [&image.uri, &image.light_uri, &image.dark_uri]
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.local_path().map(Path::to_path_buf))
+            .collect::<Vec<_>>()
+    };
     match row {
         Row::Section(_) | Row::FeaturedCarousel(_) => Vec::new(),
         Row::Banner(b) => b.image.iter().flat_map(image_files).collect(),
         Row::Articles(a) => a
             .feed
             .iter()
-            .chain(a.list.iter().flat_map(|art| art.image.iter().chain(art.uri.iter())))
+            .chain(
+                a.list
+                    .iter()
+                    .flat_map(|art| art.image.iter().chain(art.uri.iter())),
+            )
             .filter_map(|l| l.local_path().map(Path::to_path_buf))
             .collect(),
     }
@@ -411,19 +500,28 @@ impl<'de> Deserialize<'de> for Translated {
         // Scalars of any type are plain text; only maps are translations.
         struct V;
         fn plain<E>(text: String) -> std::result::Result<Translated, E> {
-            Ok(Translated { plain: Some(text), by_language: Vec::new() })
+            Ok(Translated {
+                plain: Some(text),
+                by_language: Vec::new(),
+            })
         }
         impl<'de> Visitor<'de> for V {
             type Value = Translated;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str("a string or a map of language codes to strings")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Translated, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Translated, A::Error> {
                 let mut by_language = Vec::new();
                 while let Some((code, text)) = map.next_entry::<Scalar, Scalar>()? {
                     by_language.push((code.0, text.0));
                 }
-                Ok(Translated { plain: None, by_language })
+                Ok(Translated {
+                    plain: None,
+                    by_language,
+                })
             }
             fn visit_unit<E>(self) -> std::result::Result<Translated, E> {
                 Ok(Translated::default())
@@ -546,7 +644,8 @@ struct RawArticles {
 }
 
 fn location(uri: Option<String>, base: &Path) -> Option<Location> {
-    uri.filter(|u| !u.is_empty()).map(|u| Location::parse(&u, base))
+    uri.filter(|u| !u.is_empty())
+        .map(|u| Location::parse(&u, base))
 }
 
 fn image(raw: RawImage, base: &Path, langs: &[String]) -> Image {
@@ -589,7 +688,10 @@ fn app_ids(ids: Option<RawAppIds>) -> Vec<String> {
 fn article(raw: RawArticle, base: &Path, langs: &[String]) -> Article {
     Article {
         title: raw.title.and_then(|t| t.resolve(langs)).unwrap_or_default(),
-        subtitle: raw.subtitle.and_then(|t| t.resolve(langs)).filter(|s| !s.is_empty()),
+        subtitle: raw
+            .subtitle
+            .and_then(|t| t.resolve(langs))
+            .filter(|s| !s.is_empty()),
         image: location(raw.image, base),
         uri: location(raw.uri, base),
     }
@@ -607,14 +709,22 @@ fn background(css: Option<String>) -> Option<Background> {
 /// Parses one curated file. A row sets one kind of content; when a row names several, the
 /// first of section, featured carousel, banner, articles wins, as in Bazaar.
 pub fn parse(text: &str, base: &Path, env: &Environment) -> Result<Vec<Row>> {
-    let doc: Option<RawDoc> = serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+    let doc: Option<RawDoc> =
+        serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
     let langs = &env.locales;
     let mut rows = Vec::new();
     for raw in doc.unwrap_or_default().rows.unwrap_or_default() {
         let row = if let Some(s) = raw.section {
             Row::Section(Section {
-                title: s.title.and_then(|t| t.resolve(langs)).filter(|t| !t.is_empty()),
-                subtitle: s.subtitle.and_then(|m| m.string).and_then(|t| t.resolve(langs)).filter(|t| !t.trim().is_empty()),
+                title: s
+                    .title
+                    .and_then(|t| t.resolve(langs))
+                    .filter(|t| !t.is_empty()),
+                subtitle: s
+                    .subtitle
+                    .and_then(|m| m.string)
+                    .and_then(|t| t.resolve(langs))
+                    .filter(|t| !t.trim().is_empty()),
                 app_ids: app_ids(s.appids),
                 list_type: match s.list_type.as_deref() {
                     Some("rich") => ListType::Rich,
@@ -624,7 +734,10 @@ pub fn parse(text: &str, base: &Path, env: &Environment) -> Result<Vec<Row>> {
                 overflow_count: s.overflow_count.map(|n| n.max(0) as usize),
             })
         } else if let Some(c) = raw.featured_carousel {
-            Row::FeaturedCarousel(FeaturedCarousel { app_ids: app_ids(c.appids), disable_auto_rotate: c.disable_auto_rotate.unwrap_or(false) })
+            Row::FeaturedCarousel(FeaturedCarousel {
+                app_ids: app_ids(c.appids),
+                disable_auto_rotate: c.disable_auto_rotate.unwrap_or(false),
+            })
         } else if let Some(b) = raw.banner {
             Row::Banner(Banner {
                 image: b.image.map(|i| image(i, base, langs)),
@@ -637,9 +750,17 @@ pub fn parse(text: &str, base: &Path, env: &Environment) -> Result<Vec<Row>> {
             })
         } else if let Some(a) = raw.articles {
             Row::Articles(Articles {
-                aspect_ratio: a.aspect_ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(16.0 / 9.0, |r| r.clamp(0.5, 4.0)),
+                aspect_ratio: a
+                    .aspect_ratio
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .map_or(16.0 / 9.0, |r| r.clamp(0.5, 4.0)),
                 feed: location(a.uri, base),
-                list: a.list.unwrap_or_default().into_iter().map(|x| article(x, base, langs)).collect(),
+                list: a
+                    .list
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|x| article(x, base, langs))
+                    .collect(),
             })
         } else {
             log::warn!("curated: empty row ignored");
@@ -652,8 +773,13 @@ pub fn parse(text: &str, base: &Path, env: &Environment) -> Result<Vec<Row>> {
 
 /// Parses an article feed: a YAML list of `{title, subtitle, image, uri}`.
 pub fn parse_feed(text: &str, base: &Path, env: &Environment) -> Result<Vec<Article>> {
-    let list: Option<Vec<RawArticle>> = serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
-    Ok(list.unwrap_or_default().into_iter().map(|a| article(a, base, &env.locales)).collect())
+    let list: Option<Vec<RawArticle>> =
+        serde_saphyr::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+    Ok(list
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| article(a, base, &env.locales))
+        .collect())
 }
 
 /// Reads and parses a feed. Blocking.
@@ -745,52 +871,146 @@ rows:
         let rows = rows(EXAMPLE);
         assert_eq!(rows.len(), 7);
 
-        let Row::Banner(banner) = &rows[0] else { panic!("{:?}", rows[0]) };
+        let Row::Banner(banner) = &rows[0] else {
+            panic!("{:?}", rows[0])
+        };
         assert_eq!(banner.height, 250);
         let image = banner.image.as_ref().unwrap();
-        assert_eq!(image.pick(false), Some(&Location::Url("https://www.example.com/light.png".into())));
-        assert_eq!(image.pick(true), Some(&Location::Url("https://cdn.example.com/dark.png".into())));
-        assert_eq!((image.fit, image.halign, image.can_shrink, image.alt.as_deref()), (Fit::Contain, Align::Center, true, Some("Raccoon")));
-        assert_eq!(banner.dark_color, Some(Background::Solid(Color { r: 0x2b, g: 0x1f, b: 0x3d, a: 255 })));
-        let Some(Background::LinearGradient { angle, stops }) = &banner.light_color else { panic!() };
+        assert_eq!(
+            image.pick(false),
+            Some(&Location::Url("https://www.example.com/light.png".into()))
+        );
+        assert_eq!(
+            image.pick(true),
+            Some(&Location::Url("https://cdn.example.com/dark.png".into()))
+        );
+        assert_eq!(
+            (
+                image.fit,
+                image.halign,
+                image.can_shrink,
+                image.alt.as_deref()
+            ),
+            (Fit::Contain, Align::Center, true, Some("Raccoon"))
+        );
+        assert_eq!(
+            banner.dark_color,
+            Some(Background::Solid(Color {
+                r: 0x2b,
+                g: 0x1f,
+                b: 0x3d,
+                a: 255
+            }))
+        );
+        let Some(Background::LinearGradient { angle, stops }) = &banner.light_color else {
+            panic!()
+        };
         assert_eq!(*angle, 135.0);
         assert_eq!(stops.len(), 2);
-        assert_eq!(stops[1], GradientStop { color: Color { r: 0x77, g: 0x8c, b: 0xf7, a: 255 }, position: Some(1.0) });
+        assert_eq!(
+            stops[1],
+            GradientStop {
+                color: Color {
+                    r: 0x77,
+                    g: 0x8c,
+                    b: 0xf7,
+                    a: 255
+                },
+                position: Some(1.0)
+            }
+        );
 
-        let Row::Section(welcome) = &rows[1] else { panic!() };
+        let Row::Section(welcome) = &rows[1] else {
+            panic!()
+        };
         assert_eq!(welcome.title.as_deref(), Some("Welcome to Bazaar"));
-        assert!(welcome.subtitle.as_deref().unwrap().contains("(appstream://org.gnome.Calculator)"));
-        assert_eq!(welcome.app_ids, ["org.gnome.Calendar", "org.gnome.Contacts"]);
-        assert_eq!((welcome.list_type, welcome.overflow_count, welcome.visible_count()), (ListType::Compact, Some(8), 8));
+        assert!(
+            welcome
+                .subtitle
+                .as_deref()
+                .unwrap()
+                .contains("(appstream://org.gnome.Calculator)")
+        );
+        assert_eq!(
+            welcome.app_ids,
+            ["org.gnome.Calendar", "org.gnome.Contacts"]
+        );
+        assert_eq!(
+            (
+                welcome.list_type,
+                welcome.overflow_count,
+                welcome.visible_count()
+            ),
+            (ListType::Compact, Some(8), 8)
+        );
 
-        let Row::Articles(articles) = &rows[2] else { panic!() };
+        let Row::Articles(articles) = &rows[2] else {
+            panic!()
+        };
         assert!((articles.aspect_ratio - 1.777).abs() < 1e-6);
-        assert_eq!(articles.feed, Some(Location::Url("https://usebazaar.org/curated/articles.yaml".into())));
+        assert_eq!(
+            articles.feed,
+            Some(Location::Url(
+                "https://usebazaar.org/curated/articles.yaml".into()
+            ))
+        );
         assert_eq!(articles.list.len(), 2);
         assert_eq!(articles.list[0].title, "Introducing GNOME 50, “Tokyo”");
-        assert_eq!(articles.list[0].uri, Some(Location::Path("/var/home/xander/test-article.md".into())));
+        assert_eq!(
+            articles.list[0].uri,
+            Some(Location::Path("/var/home/xander/test-article.md".into()))
+        );
         assert_eq!(articles.list[1].title, "#254 Commit Graph");
-        assert_eq!(articles.list[1].image, Some(Location::Path("/etc/emporio/thumbs/twig.webp".into())));
-        assert_eq!(articles.list[1].uri, Some(Location::Path("/etc/emporio/twig.md".into())));
+        assert_eq!(
+            articles.list[1].image,
+            Some(Location::Path("/etc/emporio/thumbs/twig.webp".into()))
+        );
+        assert_eq!(
+            articles.list[1].uri,
+            Some(Location::Path("/etc/emporio/twig.md".into()))
+        );
 
-        let Row::FeaturedCarousel(carousel) = &rows[3] else { panic!() };
+        let Row::FeaturedCarousel(carousel) = &rows[3] else {
+            panic!()
+        };
         assert!(carousel.disable_auto_rotate);
-        assert_eq!(carousel.app_ids, ["io.github.kolunmi.Bazaar", "be.alexandervanhee.gradia"]);
+        assert_eq!(
+            carousel.app_ids,
+            ["io.github.kolunmi.Bazaar", "be.alexandervanhee.gradia"]
+        );
 
-        let Row::Section(browsers) = &rows[4] else { panic!() };
-        assert_eq!((browsers.list_type, browsers.visible_count()), (ListType::Rich, SECTION_MAX_VISIBLE));
+        let Row::Section(browsers) = &rows[4] else {
+            panic!()
+        };
+        assert_eq!(
+            (browsers.list_type, browsers.visible_count()),
+            (ListType::Rich, SECTION_MAX_VISIBLE)
+        );
         assert_eq!(browsers.subtitle, None);
 
-        let Row::Section(devtools) = &rows[5] else { panic!() };
+        let Row::Section(devtools) = &rows[5] else {
+            panic!()
+        };
         assert!(devtools.enable_bulk_install);
-        assert_eq!(devtools.subtitle.as_deref().map(str::trim), Some("Install these to become the *ultimate* developer"));
+        assert_eq!(
+            devtools.subtitle.as_deref().map(str::trim),
+            Some("Install these to become the *ultimate* developer")
+        );
 
-        let Row::Banner(last) = &rows[6] else { panic!() };
+        let Row::Banner(last) = &rows[6] else {
+            panic!()
+        };
         assert_eq!((last.height, last.light_color.clone()), (250, None));
         let image = last.image.as_ref().unwrap();
         assert_eq!(image.fit, Fit::Cover);
-        assert_eq!(image.pick(true), image.pick(false), "a plain uri serves both color schemes");
-        assert!(matches!(&image.uri, Some(Location::Url(u)) if u.ends_with("q=80&w=1471&auto=format")));
+        assert_eq!(
+            image.pick(true),
+            image.pick(false),
+            "a plain uri serves both color schemes"
+        );
+        assert!(
+            matches!(&image.uri, Some(Location::Url(u)) if u.ends_with("q=80&w=1471&auto=format"))
+        );
     }
 
     #[test]
@@ -812,17 +1032,37 @@ rows:
             Row::Section(s) => (s.title.clone(), s.subtitle.clone()),
             _ => panic!(),
         };
-        assert_eq!(title(&env()), (Some("Mis Aplicaciones Favoritas".into()), Some("These are really good".into())), "es title, English fallback subtitle");
-        assert_eq!(title(&Environment::fixed(&["ko_KR", "ko", "C"], &[])).0.as_deref(), Some("내가 가장 좋아하는 앱들"));
-        assert_eq!(title(&Environment::fixed(&["fr", "C"], &[])).0.as_deref(), Some("My Favorite Apps"));
+        assert_eq!(
+            title(&env()),
+            (
+                Some("Mis Aplicaciones Favoritas".into()),
+                Some("These are really good".into())
+            ),
+            "es title, English fallback subtitle"
+        );
+        assert_eq!(
+            title(&Environment::fixed(&["ko_KR", "ko", "C"], &[]))
+                .0
+                .as_deref(),
+            Some("내가 가장 좋아하는 앱들")
+        );
+        assert_eq!(
+            title(&Environment::fixed(&["fr", "C"], &[])).0.as_deref(),
+            Some("My Favorite Apps")
+        );
         // No `en` and no match: nothing to show.
-        let only_ko = "rows:\n  - section:\n      title: { ko: x }\n      appids: { list: [a.B] }\n";
-        assert!(matches!(&parse(only_ko, Path::new(BASE), &env()).unwrap()[0], Row::Section(s) if s.title.is_none()));
+        let only_ko =
+            "rows:\n  - section:\n      title: { ko: x }\n      appids: { list: [a.B] }\n";
+        assert!(
+            matches!(&parse(only_ko, Path::new(BASE), &env()).unwrap()[0], Row::Section(s) if s.title.is_none())
+        );
     }
 
     #[test]
     fn scalars_of_any_type_are_text() {
-        let rows = rows("rows:\n  - section:\n      title: 2024\n      appids: { list: [a.B] }\n  - articles:\n      list: [{ title: true, uri: 7.md }]\n");
+        let rows = rows(
+            "rows:\n  - section:\n      title: 2024\n      appids: { list: [a.B] }\n  - articles:\n      list: [{ title: true, uri: 7.md }]\n",
+        );
         assert!(matches!(&rows[0], Row::Section(s) if s.title.as_deref() == Some("2024")));
         assert!(matches!(&rows[1], Row::Articles(a) if a.list[0].title == "true"));
     }
@@ -833,44 +1073,88 @@ rows:
             Row::Banner(b) => b.height,
             _ => panic!(),
         };
-        assert_eq!((height("0"), height("100"), height("300"), height("9000")), (250, 150, 300, 400));
+        assert_eq!(
+            (height("0"), height("100"), height("300"), height("9000")),
+            (250, 150, 300, 400)
+        );
     }
 
     #[test]
     fn rows_pick_one_kind_and_empty_rows_are_dropped() {
         let both = rows("rows:\n  - banner: { height: 200 }\n    section: { title: T }\n  - {}\n");
         assert_eq!(both.len(), 1);
-        assert!(matches!(&both[0], Row::Section(_)), "section outranks banner");
+        assert!(
+            matches!(&both[0], Row::Section(_)),
+            "section outranks banner"
+        );
         assert!(rows("").is_empty() && rows("rows:\n").is_empty());
         assert!(parse("rows: [", Path::new(BASE), &env()).is_err());
     }
 
     #[test]
     fn section_overflow() {
-        let section = |extra: &str| Section { app_ids: Vec::new(), ..match &rows(&format!("rows:\n  - section:\n      appids: {{ list: [] }}\n{extra}"))[0] {
-            Row::Section(s) => s.clone(),
-            _ => panic!(),
-        } };
+        let section = |extra: &str| Section {
+            app_ids: Vec::new(),
+            ..match &rows(&format!(
+                "rows:\n  - section:\n      appids: {{ list: [] }}\n{extra}"
+            ))[0]
+            {
+                Row::Section(s) => s.clone(),
+                _ => panic!(),
+            }
+        };
         assert_eq!(section("").visible_count(), 20);
         assert_eq!(section("      overflow-count: 8\n").visible_count(), 8);
         assert_eq!(section("      overflow-count: 50\n").visible_count(), 20);
-        assert_eq!(section("      overflow-count: 8\n      enable-bulk-install: true\n").visible_count(), 20);
+        assert_eq!(
+            section("      overflow-count: 8\n      enable-bulk-install: true\n").visible_count(),
+            20
+        );
     }
 
     #[test]
     fn css_colors_and_gradients() {
         let c = |r, g, b, a| Color { r, g, b, a };
-        assert_eq!(parse_background("#fff"), Some(Background::Solid(c(255, 255, 255, 255))));
-        assert_eq!(parse_background("#11223344"), Some(Background::Solid(c(0x11, 0x22, 0x33, 0x44))));
-        assert_eq!(parse_background("rgb(1, 2, 3)"), Some(Background::Solid(c(1, 2, 3, 255))));
-        assert_eq!(parse_background("rgba(0, 0, 0, 0.5)"), Some(Background::Solid(c(0, 0, 0, 128))));
+        assert_eq!(
+            parse_background("#fff"),
+            Some(Background::Solid(c(255, 255, 255, 255)))
+        );
+        assert_eq!(
+            parse_background("#11223344"),
+            Some(Background::Solid(c(0x11, 0x22, 0x33, 0x44)))
+        );
+        assert_eq!(
+            parse_background("rgb(1, 2, 3)"),
+            Some(Background::Solid(c(1, 2, 3, 255)))
+        );
+        assert_eq!(
+            parse_background("rgba(0, 0, 0, 0.5)"),
+            Some(Background::Solid(c(0, 0, 0, 128)))
+        );
         assert_eq!(parse_background("#12"), None);
-        assert_eq!(parse_background("url('file:///x.jpg') center / cover no-repeat"), None);
-        let Some(Background::LinearGradient { angle, stops }) = parse_background("linear-gradient(to right, rgb(255, 0, 0) 10%, #00f)") else { panic!() };
+        assert_eq!(
+            parse_background("url('file:///x.jpg') center / cover no-repeat"),
+            None
+        );
+        let Some(Background::LinearGradient { angle, stops }) =
+            parse_background("linear-gradient(to right, rgb(255, 0, 0) 10%, #00f)")
+        else {
+            panic!()
+        };
         assert_eq!(angle, 90.0);
-        assert_eq!(stops[0], GradientStop { color: c(255, 0, 0, 255), position: Some(0.1) });
+        assert_eq!(
+            stops[0],
+            GradientStop {
+                color: c(255, 0, 0, 255),
+                position: Some(0.1)
+            }
+        );
         assert_eq!(stops[1].position, None);
-        let Some(Background::LinearGradient { angle, .. }) = parse_background("linear-gradient(#000, #fff)") else { panic!() };
+        let Some(Background::LinearGradient { angle, .. }) =
+            parse_background("linear-gradient(#000, #fff)")
+        else {
+            panic!()
+        };
         assert_eq!(angle, 180.0, "CSS default direction is to bottom");
         assert_eq!(parse_background("linear-gradient(#000)"), None);
     }
@@ -880,11 +1164,26 @@ rows:
         let feed = "- title: One\n  subtitle: first\n  image: a.png\n  uri: https://example.org/one.md\n- title: { en: Two, es: Dos }\n  uri: file:///tmp/two%20x.md\n";
         let articles = parse_feed(feed, Path::new("/feeds"), &env()).unwrap();
         assert_eq!(articles.len(), 2);
-        assert_eq!(articles[0].image, Some(Location::Path("/feeds/a.png".into())));
-        assert_eq!(articles[0].uri, Some(Location::Url("https://example.org/one.md".into())));
-        assert_eq!((articles[1].title.as_str(), articles[1].subtitle.clone()), ("Dos", None));
-        assert_eq!(articles[1].uri, Some(Location::Path("/tmp/two x.md".into())));
-        assert_eq!(Location::parse("/abs/x.md", Path::new("/base")), Location::Path("/abs/x.md".into()));
+        assert_eq!(
+            articles[0].image,
+            Some(Location::Path("/feeds/a.png".into()))
+        );
+        assert_eq!(
+            articles[0].uri,
+            Some(Location::Url("https://example.org/one.md".into()))
+        );
+        assert_eq!(
+            (articles[1].title.as_str(), articles[1].subtitle.clone()),
+            ("Dos", None)
+        );
+        assert_eq!(
+            articles[1].uri,
+            Some(Location::Path("/tmp/two x.md".into()))
+        );
+        assert_eq!(
+            Location::parse("/abs/x.md", Path::new("/base")),
+            Location::Path("/abs/x.md".into())
+        );
     }
 
     #[test]
@@ -893,11 +1192,25 @@ rows:
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.yaml"), "rows:\n  - section: { title: A, appids: { list: [a.A] } }\n  - banner: { image: { uri: pic.png } }\n").unwrap();
         std::fs::write(dir.join("broken.yaml"), "rows: [").unwrap();
-        std::fs::write(dir.join("b.yaml"), "rows:\n  - section: { title: B, appids: { list: [b.B] } }\n").unwrap();
-        let paths: Vec<PathBuf> = ["a.yaml", "broken.yaml", "missing.yaml", "b.yaml"].iter().map(|n| dir.join(n)).collect();
+        std::fs::write(
+            dir.join("b.yaml"),
+            "rows:\n  - section: { title: B, appids: { list: [b.B] } }\n",
+        )
+        .unwrap();
+        let paths: Vec<PathBuf> = ["a.yaml", "broken.yaml", "missing.yaml", "b.yaml"]
+            .iter()
+            .map(|n| dir.join(n))
+            .collect();
         let curated = Curated::load(&paths, &env());
         std::fs::remove_dir_all(&dir).ok();
-        let titles: Vec<_> = curated.rows.iter().filter_map(|r| match r { Row::Section(s) => s.title.clone(), _ => None }).collect();
+        let titles: Vec<_> = curated
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Section(s) => s.title.clone(),
+                _ => None,
+            })
+            .collect();
         assert_eq!(titles, ["A", "B"]);
         assert_eq!(curated.errors.len(), 2);
         assert_eq!(curated.local_files, [dir.join("pic.png")]);

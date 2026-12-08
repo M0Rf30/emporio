@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext, Div, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, StyledImage,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, px, svg,
+    AnyElement, App, AppContext, Div, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, px, svg,
 };
 
 use crate::theme::Theme;
@@ -38,7 +39,11 @@ pub fn with_tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Statefu
 
 /// A tinted SVG from `assets/icons`.
 pub fn icon(name: &'static str, size: f32, color: gpui::Rgba) -> impl IntoElement {
-    svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(color)
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +55,13 @@ pub enum Kind {
 
 /// A button. With `disabled` set it is dimmed, ignores clicks and shows the reason as a
 /// tooltip; otherwise the caller attaches `on_click`.
-pub fn button(id: impl Into<gpui::ElementId>, label: &str, kind: Kind, disabled: Option<SharedString>, t: &Theme) -> Stateful<Div> {
+pub fn button(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    kind: Kind,
+    disabled: Option<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
     let (bg, fg, hover) = match kind {
         Kind::Primary => (t.accent, t.accent_fg, t.accent),
         Kind::Secondary => (t.surface_2, t.fg, t.border),
@@ -71,12 +82,24 @@ pub fn button(id: impl Into<gpui::ElementId>, label: &str, kind: Kind, disabled:
         .child(label.to_string());
     match disabled {
         Some(reason) => with_tooltip(el.opacity(0.45), reason),
-        None => el.cursor_pointer().hover(move |s| if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(hover) }),
+        None => el.cursor_pointer().hover(move |s| {
+            if kind == Kind::Primary {
+                s.opacity(0.9)
+            } else {
+                s.bg(hover)
+            }
+        }),
     }
 }
 
 /// A pill: category chip or toggle.
-pub fn chip(id: impl Into<gpui::ElementId>, label: &str, count: Option<usize>, selected: bool, t: &Theme) -> Stateful<Div> {
+pub fn chip(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    t: &Theme,
+) -> Stateful<Div> {
     let hover_bg = t.surface_2;
     let mut el = div()
         .id(id)
@@ -126,14 +149,26 @@ pub fn progress(percent: Option<u8>, t: &Theme) -> impl IntoElement {
         .rounded_full()
         .bg(t.surface_2)
         .overflow_hidden()
-        .child(div().h_full().w(gpui::relative(p)).rounded_full().bg(t.accent))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(p))
+                .rounded_full()
+                .bg(t.accent),
+        )
 }
 
 /// An app icon: the image when `path` is known, else a rounded tile with the name's initial.
 pub fn app_icon(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyElement {
-    let tile = div().size(px(size)).flex_none().rounded(px(size * 0.2)).overflow_hidden();
+    let tile = div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(size * 0.2))
+        .overflow_hidden();
     match path {
-        Some(path) => tile.child(img(path).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
+        Some(path) => tile
+            .child(img(path).size_full().object_fit(ObjectFit::Contain))
+            .into_any_element(),
         None => tile
             .bg(t.surface_2)
             .flex()
@@ -142,16 +177,27 @@ pub fn app_icon(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyE
             .text_color(t.muted)
             .text_size(px(size * 0.42))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+            .child(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
             .into_any_element(),
     }
 }
 
 /// A round user picture: the image when `path` is known, else the initial of `name`.
 pub fn avatar(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyElement {
-    let disc = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
+    let disc = div()
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .overflow_hidden();
     match path {
-        Some(path) => disc.child(img(path).size_full().object_fit(ObjectFit::Cover)).into_any_element(),
+        Some(path) => disc
+            .child(img(path).size_full().object_fit(ObjectFit::Cover))
+            .into_any_element(),
         None => disc
             .bg(t.accent_tint)
             .flex()
@@ -160,13 +206,22 @@ pub fn avatar(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyEle
             .text_color(t.fg_2)
             .text_size(px(size * 0.45))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+            .child(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
             .into_any_element(),
     }
 }
 
 pub fn section_title(text: &str, t: &Theme) -> impl IntoElement {
-    div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(text.to_string())
+    div()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.fg)
+        .child(text.to_string())
 }
 
 /// A quiet one-line message in the muted colour.
@@ -183,7 +238,11 @@ pub fn bytes(n: u64) -> String {
         v /= 1000.0;
         unit += 1;
     }
-    if unit == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[unit]) }
+    if unit == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
 }
 
 /// Unix seconds as `YYYY-MM-DD` (proleptic Gregorian, civil-from-days).

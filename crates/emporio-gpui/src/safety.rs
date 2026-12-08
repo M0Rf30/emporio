@@ -7,15 +7,12 @@ use emporio_core::{
     App,
     safety::{Finding, Rating, Safety, Severity},
 };
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, div, px};
-
-use crate::{
-    app::Emporio,
-    details::AppInfo,
-    store::Load,
-    theme::Theme,
-    widgets,
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
+    StatefulInteractiveElement, Styled, div, px,
 };
+
+use crate::{app::Emporio, details::AppInfo, store::Load, theme::Theme, widgets};
 
 fn severity_style(severity: Severity, t: &Theme) -> (&'static str, Rgba) {
     match severity {
@@ -35,17 +32,32 @@ fn rating_style(rating: Rating, t: &Theme) -> (&'static str, Rgba) {
 
 impl Emporio {
     /// `info` is [`crate::store::Store::app_info`]: `None` when no source has permissions.
-    pub fn safety_section(&mut self, app: &Arc<App>, info: &Option<Load<Arc<AppInfo>>>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn safety_section(
+        &mut self,
+        app: &Arc<App>,
+        info: &Option<Load<Arc<AppInfo>>>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let body = match info {
-            None => widgets::note("Permissions are listed once the app is installed.", t).into_any_element(),
+            None => widgets::note("Permissions are listed once the app is installed.", t)
+                .into_any_element(),
             Some(Load::Loading) => widgets::note("Loading permissions…", t).into_any_element(),
-            Some(Load::Failed(e)) => widgets::note(format!("Permissions could not be loaded: {e}"), t).into_any_element(),
+            Some(Load::Failed(e)) => {
+                widgets::note(format!("Permissions could not be loaded: {e}"), t).into_any_element()
+            }
             Some(Load::Ready(info)) => self.safety_card(&app.id, &info.safety, t, cx),
         };
         self.block("Safety", body, t).into_any_element()
     }
 
-    fn safety_card(&mut self, id: &str, safety: &Safety, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn safety_card(
+        &mut self,
+        id: &str,
+        safety: &Safety,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key = format!("safety:{id}");
         let open = self.store.read(cx).details.is_open(&key);
         let (icon, color) = rating_style(safety.rating, t);
@@ -66,7 +78,12 @@ impl Emporio {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(safety.rating.label()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(safety.rating.label()),
+                    )
                     .child(div().text_sm().text_color(t.muted).child(safety.summary())),
             )
             .child(
@@ -77,7 +94,11 @@ impl Emporio {
                     .text_sm()
                     .text_color(t.muted)
                     .child(if open { "Hide details" } else { "Details" })
-                    .child(widgets::icon(if open { "chevron-up" } else { "chevron-down" }, 16.0, t.muted)),
+                    .child(widgets::icon(
+                        if open { "chevron-up" } else { "chevron-down" },
+                        16.0,
+                        t.muted,
+                    )),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
@@ -86,7 +107,15 @@ impl Emporio {
                 });
             }));
 
-        let mut card = div().flex().flex_col().rounded_lg().bg(t.surface).border_1().border_color(t.border).overflow_hidden().child(header);
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+            .child(header);
         if !safety.findings.is_empty() {
             card = card.child(
                 div()
@@ -109,22 +138,63 @@ impl Emporio {
 
 fn finding_row(finding: &Finding, open: bool, t: &Theme) -> impl IntoElement {
     let (icon, color) = severity_style(finding.severity, t);
-    let mut text = div().flex().flex_col().flex_1().min_w_0().gap_1().child(div().text_sm().text_color(t.fg).child(finding.title.clone()));
+    let mut text = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
+        div()
+            .text_sm()
+            .text_color(t.fg)
+            .child(finding.title.clone()),
+    );
     if open {
-        text = text.child(div().text_xs().text_color(t.muted).child(finding.description.clone()));
+        text = text.child(
+            div()
+                .text_xs()
+                .text_color(t.muted)
+                .child(finding.description.clone()),
+        );
         for item in &finding.items {
-            text = text.child(div().flex().gap_2().text_xs().text_color(t.fg_2).child(div().text_color(t.muted).child("•")).child(item.clone()));
+            text = text.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(t.fg_2)
+                    .child(div().text_color(t.muted).child("•"))
+                    .child(item.clone()),
+            );
         }
     }
-    div().flex().items_start().gap_3().child(div().pt(px(1.0)).child(widgets::icon(icon, 18.0, color))).child(text)
+    div()
+        .flex()
+        .items_start()
+        .gap_3()
+        .child(div().pt(px(1.0)).child(widgets::icon(icon, 18.0, color)))
+        .child(text)
 }
 
 /// Every permission, grouped, with a note when the user's overrides shaped it.
 fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
-    let mut list = div().flex().flex_col().gap_3().px_4().py_3().border_t_1().border_color(t.border);
-    list = list.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child("All permissions"));
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .border_t_1()
+        .border_color(t.border);
+    list = list.child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.fg)
+            .child("All permissions"),
+    );
     if safety.overridden {
-        list = list.child(div().text_xs().text_color(t.warning).child("Includes changes from Flatpak overrides."));
+        list = list.child(
+            div()
+                .text_xs()
+                .text_color(t.warning)
+                .child("Includes changes from Flatpak overrides."),
+        );
     }
     if safety.groups.is_empty() {
         return list.child(widgets::note("No access beyond the sandbox is granted.", t));
@@ -135,11 +205,28 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted).child(group.title.to_uppercase()))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(group.title.to_uppercase()),
+                )
                 .children(group.entries.iter().map(|e| {
-                    let mut row = div().flex().gap_3().text_sm().text_color(t.fg_2).child(div().flex_1().min_w_0().child(e.label.clone()));
+                    let mut row = div()
+                        .flex()
+                        .gap_3()
+                        .text_sm()
+                        .text_color(t.fg_2)
+                        .child(div().flex_1().min_w_0().child(e.label.clone()));
                     if let Some(note) = &e.note {
-                        row = row.child(div().flex_none().text_xs().text_color(t.muted).child(note.clone()));
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(t.muted)
+                                .child(note.clone()),
+                        );
                     }
                     row
                 })),

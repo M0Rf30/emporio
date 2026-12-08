@@ -39,7 +39,18 @@ impl Watcher {
         })
         .map_err(|e| Error::Io(std::io::Error::other(e)))?;
 
-        let dirs: HashSet<PathBuf> = files.iter().filter_map(|f| f.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() })).collect();
+        let dirs: HashSet<PathBuf> = files
+            .iter()
+            .filter_map(|f| {
+                f.parent().map(|d| {
+                    if d.as_os_str().is_empty() {
+                        PathBuf::from(".")
+                    } else {
+                        d.to_path_buf()
+                    }
+                })
+            })
+            .collect();
         let mut watched = 0;
         for dir in &dirs {
             match inner.watch(dir, RecursiveMode::NonRecursive) {
@@ -48,7 +59,9 @@ impl Watcher {
             }
         }
         if watched == 0 && !dirs.is_empty() {
-            return Err(Error::Io(std::io::Error::other("no directory could be watched")));
+            return Err(Error::Io(std::io::Error::other(
+                "no directory could be watched",
+            )));
         }
 
         // Ends when the watcher (which owns the sender) is dropped.
@@ -65,8 +78,8 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     fn wait_for(count: &AtomicUsize, at_least: usize) -> bool {
@@ -84,7 +97,11 @@ mod tests {
     fn reports_edits_replacements_and_creations_but_not_reads_or_strangers() {
         let dir = std::env::temp_dir().join(format!("emporio-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (watched, later, other) = (dir.join("curated.yaml"), dir.join("later.yaml"), dir.join("other.yaml"));
+        let (watched, later, other) = (
+            dir.join("curated.yaml"),
+            dir.join("later.yaml"),
+            dir.join("other.yaml"),
+        );
         std::fs::write(&watched, "rows:\n").unwrap();
 
         let count = Arc::new(AtomicUsize::new(0));

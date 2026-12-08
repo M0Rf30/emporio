@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::flathub::{agent, http_error};
 use crate::Result;
+use crate::flathub::{agent, http_error};
 
 /// `$XDG_CACHE_HOME/emporio`.
 pub(crate) fn cache_dir() -> PathBuf {
@@ -33,7 +33,9 @@ impl Default for ImageCache {
 
 /// Stable 64-bit FNV-1a, so file names survive restarts and toolchain upgrades.
 pub(crate) fn fnv1a(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// `<fnv hex>.<ext>`; the extension comes from the URL path when it looks like one.
@@ -44,7 +46,9 @@ fn file_name(url: &str) -> String {
         .next()
         .and_then(|segment| segment.rsplit_once('.'))
         .map(|(_, ext)| ext)
-        .filter(|ext| (1..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()));
+        .filter(|ext| {
+            (1..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
     match ext {
         Some(ext) => format!("{:016x}.{}", fnv1a(url), ext.to_ascii_lowercase()),
         None => format!("{:016x}", fnv1a(url)),
@@ -53,7 +57,10 @@ fn file_name(url: &str) -> String {
 
 impl ImageCache {
     pub fn new() -> ImageCache {
-        ImageCache { dir: cache_dir().join("images"), agent: agent(Duration::from_secs(60)) }
+        ImageCache {
+            dir: cache_dir().join("images"),
+            agent: agent(Duration::from_secs(60)),
+        }
     }
 
     /// The cached file for `url`, downloading it first if missing. Blocking.
@@ -64,7 +71,11 @@ impl ImageCache {
         }
         fs::create_dir_all(&self.dir)?;
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let tmp = path.with_extension(format!(
+            "tmp{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let download = || -> Result<()> {
             let mut body = self.agent.get(url).call().map_err(http_error)?.into_body();
             io::copy(&mut body.as_reader(), &mut File::create(&tmp)?)?;
@@ -98,13 +109,19 @@ mod tests {
         assert_eq!(file_name("a"), "af63dc4c8601ec8c");
         let name = file_name("https://dl.flathub.org/media/x/image-1_orig.PNG?v=2");
         assert!(name.ends_with(".png") && name.len() == 16 + 4, "{name}");
-        assert_eq!(file_name("https://example.org/a.png"), format!("{:016x}.png", fnv1a("https://example.org/a.png")));
+        assert_eq!(
+            file_name("https://example.org/a.png"),
+            format!("{:016x}.png", fnv1a("https://example.org/a.png"))
+        );
         assert!(!file_name("https://example.org/dir.d/file").contains('.'));
     }
 
     #[test]
     fn cached_never_downloads() {
-        let cache = ImageCache { dir: std::env::temp_dir().join("emporio-nonexistent-images"), ..ImageCache::new() };
+        let cache = ImageCache {
+            dir: std::env::temp_dir().join("emporio-nonexistent-images"),
+            ..ImageCache::new()
+        };
         assert_eq!(cache.cached("https://example.org/a.png"), None);
     }
 }

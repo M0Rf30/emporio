@@ -10,7 +10,7 @@ use std::{
 };
 
 use emporio_core::{
-    App, Icon, InstalledRef, Installation, RefKind, Remote, Scope, Update,
+    App, Icon, Installation, InstalledRef, RefKind, Remote, Scope, Update,
     appstream::Catalog,
     config::{
         Distribution, Environment,
@@ -56,7 +56,11 @@ enum Image {
 #[derive(Clone, Debug)]
 pub enum JobState {
     Queued,
-    Running { step: Option<String>, percent: Option<u8>, speed: Option<String> },
+    Running {
+        step: Option<String>,
+        percent: Option<u8>,
+        speed: Option<String>,
+    },
     Done,
     Failed(String),
     Cancelled,
@@ -79,7 +83,10 @@ impl Job {
     /// Whether this job installs, updates or removes `id`.
     fn touches(&self, id: &str) -> bool {
         match &self.op {
-            Op::Install { id: i, .. } | Op::InstallRef { id: i, .. } | Op::InstallRuntime { id: i, .. } | Op::Uninstall { id: i, .. } => i == id,
+            Op::Install { id: i, .. }
+            | Op::InstallRef { id: i, .. }
+            | Op::InstallRuntime { id: i, .. }
+            | Op::Uninstall { id: i, .. } => i == id,
             Op::Update { ids, .. } => ids.iter().any(|i| i == id),
         }
     }
@@ -144,7 +151,11 @@ impl Store {
             ("Updated", Collection::RecentlyUpdated),
         ]
         .into_iter()
-        .map(|(title, collection)| Section { title, collection, hits: Load::Loading })
+        .map(|(title, collection)| Section {
+            title,
+            collection,
+            hits: Load::Loading,
+        })
         .collect();
         let (reload_tx, mut reload_rx) = mpsc::unbounded();
         let mut store = Store {
@@ -196,7 +207,10 @@ impl Store {
         // Periodic update checks, at the interval the configuration has at the time.
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(minutes) = this.read_with(cx, |s, _| s.dist.config.update_check_interval) else { break };
+                let Ok(minutes) = this.read_with(cx, |s, _| s.dist.config.update_check_interval)
+                else {
+                    break;
+                };
                 // A disabled check looks at the configuration again every minute.
                 let wait = Duration::from_secs(60 * u64::from(minutes.max(1)));
                 cx.background_executor().timer(wait).await;
@@ -248,7 +262,10 @@ impl Store {
     /// Reads the configuration again, on a file change.
     fn reload_distribution(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let dist = cx.background_executor().spawn(async { Distribution::load() }).await;
+            let dist = cx
+                .background_executor()
+                .spawn(async { Distribution::load() })
+                .await;
             this.update(cx, |s, cx| {
                 s.dist = Arc::new(dist);
                 if let Some(daemon) = &s.daemon {
@@ -280,7 +297,11 @@ impl Store {
     }
 
     /// The parsed markdown at `location`, fetched on first use.
-    pub fn article(&mut self, location: &Location, cx: &mut Context<Self>) -> Load<Arc<Vec<markdown::Block>>> {
+    pub fn article(
+        &mut self,
+        location: &Location,
+        cx: &mut Context<Self>,
+    ) -> Load<Arc<Vec<markdown::Block>>> {
         if !self.articles.contains_key(location) {
             self.articles.insert(location.clone(), Load::Loading);
             self.fetch_article(location.clone(), cx);
@@ -291,7 +312,10 @@ impl Store {
     fn fetch_article(&self, location: Location, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let at = location.clone();
-            let parsed = cx.background_executor().spawn(async move { at.read_text().map(|text| markdown::parse(&text)) }).await;
+            let parsed = cx
+                .background_executor()
+                .spawn(async move { at.read_text().map(|text| markdown::parse(&text)) })
+                .await;
             this.update(cx, |s, cx| {
                 let state = match parsed {
                     Ok(blocks) => Load::Ready(Arc::new(blocks)),
@@ -320,7 +344,11 @@ impl Store {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let base = at.local_path().and_then(|p| p.parent()).unwrap_or(std::path::Path::new("")).to_path_buf();
+                    let base = at
+                        .local_path()
+                        .and_then(|p| p.parent())
+                        .unwrap_or(std::path::Path::new(""))
+                        .to_path_buf();
                     curated::load_feed(&at, &base, &Environment::system())
                 })
                 .await;
@@ -351,7 +379,11 @@ impl Store {
     }
 
     /// The file for an image `location` once it is on disk (downloaded when remote).
-    pub fn location_image(&mut self, location: &Location, cx: &mut Context<Self>) -> Option<PathBuf> {
+    pub fn location_image(
+        &mut self,
+        location: &Location,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         match location {
             Location::Path(path) => path.is_file().then(|| path.clone()),
             Location::Url(url) => self.image(url, cx),
@@ -389,10 +421,12 @@ impl Store {
                     let installations = install::installations();
                     let remotes: Vec<Remote> = installations
                         .iter()
-                        .flat_map(|i| install::remotes(i).unwrap_or_else(|e| {
-                            log::warn!("remotes of {}: {e}", i.path.display());
-                            Vec::new()
-                        }))
+                        .flat_map(|i| {
+                            install::remotes(i).unwrap_or_else(|e| {
+                                log::warn!("remotes of {}: {e}", i.path.display());
+                                Vec::new()
+                            })
+                        })
                         .collect();
                     (installations, remotes)
                 })
@@ -469,7 +503,10 @@ impl Store {
     pub fn reload_installed(&mut self, cx: &mut Context<Self>) {
         let installations = self.installations.clone();
         cx.spawn(async move |this, cx| {
-            let installed = cx.background_executor().spawn(async move { read_installed(&installations) }).await;
+            let installed = cx
+                .background_executor()
+                .spawn(async move { read_installed(&installations) })
+                .await;
             this.update(cx, |s, cx| {
                 (s.installed, s.local) = installed;
                 cx.notify();
@@ -490,7 +527,10 @@ impl Store {
         self.updates_checking = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let updates = cx.background_executor().spawn(async { transaction::updates() }).await;
+            let updates = cx
+                .background_executor()
+                .spawn(async { transaction::updates() })
+                .await;
             this.update(cx, |s, cx| {
                 s.updates_checking = false;
                 if std::mem::take(&mut s.updates_stale) {
@@ -515,9 +555,15 @@ impl Store {
     /// Tells the desktop about refs that were not pending at the previous check. The very
     /// first check only counts when the process was started in the background.
     fn notify_updates(&mut self, updates: &[Update]) {
-        let now: HashSet<String> = updates.iter().map(|u| format!("{:?}:{}/{}/{}", u.scope, u.id, u.arch, u.branch)).collect();
+        let now: HashSet<String> = updates
+            .iter()
+            .map(|u| format!("{:?}:{}/{}/{}", u.scope, u.id, u.arch, u.branch))
+            .collect();
         let first = self.updates_seen.is_none();
-        let fresh = self.updates_seen.as_ref().map_or(now.len(), |seen| now.difference(seen).count());
+        let fresh = self
+            .updates_seen
+            .as_ref()
+            .map_or(now.len(), |seen| now.difference(seen).count());
         self.updates_seen = Some(now);
         let Some(daemon) = &self.daemon else { return };
         if fresh == 0 || (first && !daemon.notify_initial) {
@@ -543,7 +589,8 @@ impl Store {
             None => {}
         }
         if let Some(path) = self.image_cache.cached(url) {
-            self.images.insert(url.to_string(), Image::Ready(path.clone()));
+            self.images
+                .insert(url.to_string(), Image::Ready(path.clone()));
             return Some(path);
         }
         self.images.insert(url.to_string(), Image::Pending);
@@ -551,7 +598,10 @@ impl Store {
         let url = url.to_string();
         cx.spawn(async move |this, cx| {
             let key = url.clone();
-            let result = cx.background_executor().spawn(async move { cache.fetch(&url) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { cache.fetch(&url) })
+                .await;
             this.update(cx, |s, cx| {
                 let state = match result {
                     Ok(path) => Image::Ready(path),
@@ -584,7 +634,8 @@ impl Store {
             return;
         }
         if let Some(app) = self.known_app(id) {
-            self.apps.insert(id.to_string(), Load::Ready(Arc::new(app.clone())));
+            self.apps
+                .insert(id.to_string(), Load::Ready(Arc::new(app.clone())));
             return;
         }
         self.apps.insert(id.to_string(), Load::Loading);
@@ -592,12 +643,17 @@ impl Store {
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
             let key = id.clone();
-            let app = cx.background_executor().spawn(async move { flathub.app(&id) }).await;
+            let app = cx
+                .background_executor()
+                .spawn(async move { flathub.app(&id) })
+                .await;
             this.update(cx, |s, cx| {
                 let state = match app {
                     Ok(app) => Load::Ready(Arc::new(app)),
                     // A flatpakref for a third-party app describes it well enough.
-                    Err(_) if s.refs.contains_key(&key) => Load::Ready(Arc::new(s.refs[&key].info.to_app())),
+                    Err(_) if s.refs.contains_key(&key) => {
+                        Load::Ready(Arc::new(s.refs[&key].info.to_app()))
+                    }
                     Err(e) => Load::Failed(e.to_string()),
                 };
                 s.apps.insert(key, state);
@@ -610,9 +666,17 @@ impl Store {
 
     /// Reads a flatpakref (downloading it when remote) and makes its app available in
     /// [`Store::apps`]. Resolves to the app id.
-    pub fn open_ref(&mut self, source: Source, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+    pub fn open_ref(
+        &mut self,
+        source: Source,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
         cx.spawn(async move |this, cx| {
-            let loaded = cx.background_executor().spawn(async move { flatpakref::load(&source) }).await.map_err(|e| e.to_string())?;
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { flatpakref::load(&source) })
+                .await
+                .map_err(|e| e.to_string())?;
             let id = loaded.info.name.clone();
             this.update(cx, |s, cx| {
                 s.refs.insert(id.clone(), Arc::new(loaded));
@@ -628,7 +692,9 @@ impl Store {
     }
 
     pub fn installed_app(&self, id: &str) -> Option<&InstalledRef> {
-        self.installed.iter().find(|r| r.kind == RefKind::App && r.id == id)
+        self.installed
+            .iter()
+            .find(|r| r.kind == RefKind::App && r.id == id)
     }
 
     pub fn update_for(&self, id: &str) -> Option<&Update> {
@@ -643,12 +709,16 @@ impl Store {
     /// The remote and scope to install `app` from: the first (user first) enabled remote
     /// named like the app's origin.
     pub fn install_target(&self, app: &App) -> Option<(Scope, &str)> {
-        self.remotes.iter().find(|r| r.enabled && r.name == app.remote).map(|r| (r.scope, r.name.as_str()))
+        self.remotes
+            .iter()
+            .find(|r| r.enabled && r.name == app.remote)
+            .map(|r| (r.scope, r.name.as_str()))
     }
 
     /// Display name of an installed or updatable id: the catalog name, else the id.
     pub fn name_of(&self, id: &str) -> String {
-        self.known_app(id).map_or_else(|| id.to_string(), |a| a.name.clone())
+        self.known_app(id)
+            .map_or_else(|| id.to_string(), |a| a.name.clone())
     }
 
     /// The catalog entry of `id`, else what the installed app's own `.desktop` file says.
@@ -659,7 +729,10 @@ impl Store {
     pub fn launch(&mut self, id: &str, scope: Scope, cx: &mut Context<Self>) {
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { transaction::launch(&id, scope) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { transaction::launch(&id, scope) })
+                .await;
             if let Err(e) = result {
                 this.update(cx, |s, cx| {
                     s.notice = Some(e.to_string());
@@ -678,7 +751,14 @@ impl Store {
             return;
         }
         self.next_job += 1;
-        self.jobs.push(Job { id: self.next_job, title, op, state: JobState::Queued, canceller: None, cancel_requested: false });
+        self.jobs.push(Job {
+            id: self.next_job,
+            title,
+            op,
+            state: JobState::Queued,
+            canceller: None,
+            cancel_requested: false,
+        });
         // Drop the oldest finished jobs.
         let finished = self.jobs.iter().filter(|j| !j.active()).count();
         let mut excess = finished.saturating_sub(KEEP_FINISHED);
@@ -700,12 +780,21 @@ impl Store {
             }
         }
         for scope in scopes {
-            self.enqueue(Op::Update { ids: Vec::new(), scope }, "Updating all applications".into(), cx);
+            self.enqueue(
+                Op::Update {
+                    ids: Vec::new(),
+                    scope,
+                },
+                "Updating all applications".into(),
+                cx,
+            );
         }
     }
 
     pub fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
         match job.state {
             JobState::Queued => job.state = JobState::Cancelled,
             JobState::Running { .. } => {
@@ -726,18 +815,37 @@ impl Store {
 
     /// Starts the next queued job unless one is running: one `flatpak` process at a time.
     fn pump(&mut self, cx: &mut Context<Self>) {
-        if !self.flatpak || self.jobs.iter().any(|j| matches!(j.state, JobState::Running { .. })) {
+        if !self.flatpak
+            || self
+                .jobs
+                .iter()
+                .any(|j| matches!(j.state, JobState::Running { .. }))
+        {
             return;
         }
-        let Some(job) = self.jobs.iter_mut().find(|j| matches!(j.state, JobState::Queued)) else { return };
-        job.state = JobState::Running { step: None, percent: None, speed: None };
+        let Some(job) = self
+            .jobs
+            .iter_mut()
+            .find(|j| matches!(j.state, JobState::Queued))
+        else {
+            return;
+        };
+        job.state = JobState::Running {
+            step: None,
+            percent: None,
+            speed: None,
+        };
         let (id, op) = (job.id, job.op.clone());
         cx.spawn(async move |this, cx| {
-            let started = cx.background_executor().spawn(async move { transaction::spawn(&op) }).await;
+            let started = cx
+                .background_executor()
+                .spawn(async move { transaction::spawn(&op) })
+                .await;
             let running = match started {
                 Ok(running) => running,
                 Err(e) => {
-                    this.update(cx, |s, cx| s.finish(id, Err(e.to_string()), cx)).ok();
+                    this.update(cx, |s, cx| s.finish(id, Err(e.to_string()), cx))
+                        .ok();
                     return;
                 }
             };
@@ -769,22 +877,37 @@ impl Store {
                 }
             }
             if !finished {
-                this.update(cx, |s, cx| s.finish(id, Err("flatpak exited unexpectedly".into()), cx)).ok();
+                this.update(cx, |s, cx| {
+                    s.finish(id, Err("flatpak exited unexpectedly".into()), cx)
+                })
+                .ok();
             }
         })
         .detach();
     }
 
     fn event(&mut self, id: u64, event: Event, cx: &mut Context<Self>) {
-        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
-        let JobState::Running { step, percent, speed } = &mut job.state else { return };
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        let JobState::Running {
+            step,
+            percent,
+            speed,
+        } = &mut job.state
+        else {
+            return;
+        };
         match event {
             Event::Step { label, .. } => {
                 *step = Some(label);
                 *percent = None;
                 *speed = None;
             }
-            Event::Progress { percent: p, speed: s } => {
+            Event::Progress {
+                percent: p,
+                speed: s,
+            } => {
                 *percent = Some(p);
                 *speed = s;
             }
@@ -811,11 +934,19 @@ impl Store {
 }
 
 /// Every enabled remote paired with its installation.
-fn catalog_sources(installations: &[Installation], remotes: &[Remote]) -> Vec<(Installation, Remote)> {
+fn catalog_sources(
+    installations: &[Installation],
+    remotes: &[Remote],
+) -> Vec<(Installation, Remote)> {
     remotes
         .iter()
         .filter(|r| r.enabled)
-        .filter_map(|r| Some((installations.iter().find(|i| i.scope == r.scope)?.clone(), r.clone())))
+        .filter_map(|r| {
+            Some((
+                installations.iter().find(|i| i.scope == r.scope)?.clone(),
+                r.clone(),
+            ))
+        })
         .collect()
 }
 

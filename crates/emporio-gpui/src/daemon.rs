@@ -105,7 +105,8 @@ impl Cli {
                     },
                 }
             } else {
-                cli.refs.push(flatpakref::normalize(&arg, cwd).map_err(|e| format!("{arg}: {e}"))?);
+                cli.refs
+                    .push(flatpakref::normalize(&arg, cwd).map_err(|e| format!("{arg}: {e}"))?);
             }
         }
         Ok(Parsed::Run(cli))
@@ -137,7 +138,13 @@ struct State {
 
 impl Shared {
     fn new() -> Arc<Shared> {
-        Arc::new(Shared { state: Mutex::new(State { catalog: None, dist: Arc::default(), waiters: Vec::new() }) })
+        Arc::new(Shared {
+            state: Mutex::new(State {
+                catalog: None,
+                dist: Arc::default(),
+                waiters: Vec::new(),
+            }),
+        })
     }
 
     pub fn publish_catalog(&self, catalog: Arc<Catalog>) {
@@ -217,7 +224,8 @@ impl Service {
     /// Opens the app page for a `.flatpakref` path or URL, `flatpak+https://` URI or
     /// `appstream:` id.
     fn open_ref(&self, uri: String) -> fdo::Result<()> {
-        let canonical = flatpakref::normalize(&uri, Path::new("/")).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        let canonical = flatpakref::normalize(&uri, Path::new("/"))
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
         self.send(Command::OpenRef(canonical));
         Ok(())
     }
@@ -240,16 +248,29 @@ impl SearchProvider {
         provider::initial_results(&catalog, &dist.policy, &terms)
     }
 
-    async fn get_subsearch_result_set(&self, previous_results: Vec<String>, terms: Vec<String>) -> Vec<String> {
+    async fn get_subsearch_result_set(
+        &self,
+        previous_results: Vec<String>,
+        terms: Vec<String>,
+    ) -> Vec<String> {
         let (catalog, dist) = self.shared.snapshot().await;
         provider::subsearch_results(&catalog, &dist.policy, &previous_results, &terms)
     }
 
-    async fn get_result_metas(&self, identifiers: Vec<String>) -> Vec<HashMap<String, Variant<'static>>> {
+    async fn get_result_metas(
+        &self,
+        identifiers: Vec<String>,
+    ) -> Vec<HashMap<String, Variant<'static>>> {
         let (catalog, _) = self.shared.snapshot().await;
         let metas = provider::result_metas(&catalog, &identifiers);
         let images = self.images.clone();
-        unblock(move || metas.iter().map(|meta| meta_dict(meta, resolve_icon(meta.icon.as_ref(), &images, sandboxed()))).collect()).await
+        unblock(move || {
+            metas
+                .iter()
+                .map(|meta| meta_dict(meta, resolve_icon(meta.icon.as_ref(), &images, sandboxed())))
+                .collect()
+        })
+        .await
     }
 
     fn activate_result(&self, identifier: String, _terms: Vec<String>, _timestamp: u32) {
@@ -284,10 +305,15 @@ const MAX_INLINE_ICON: u64 = 512 * 1024;
 fn resolve_icon(icon: Option<&Icon>, images: &ImageCache, inline: bool) -> ShellIcon {
     let path = match icon {
         Some(Icon::Local(path)) if path.is_file() => Some(path.clone()),
-        Some(Icon::Remote(url)) => images.fetch(url).map_err(|e| log::debug!("icon {url}: {e}")).ok(),
+        Some(Icon::Remote(url)) => images
+            .fetch(url)
+            .map_err(|e| log::debug!("icon {url}: {e}"))
+            .ok(),
         _ => None,
     };
-    let Some(path) = path else { return ShellIcon::Name("application-x-executable") };
+    let Some(path) = path else {
+        return ShellIcon::Name("application-x-executable");
+    };
     if inline
         && path.metadata().is_ok_and(|m| m.len() <= MAX_INLINE_ICON)
         && let Ok(bytes) = std::fs::read(&path)
@@ -304,11 +330,17 @@ fn meta_dict(meta: &Meta, icon: ShellIcon) -> HashMap<String, Variant<'static>> 
     let mut dict = HashMap::new();
     dict.insert("id".to_string(), Variant::from(meta.id.clone()));
     dict.insert("name".to_string(), Variant::from(meta.name.clone()));
-    dict.insert("description".to_string(), Variant::from(meta.description.clone()));
+    dict.insert(
+        "description".to_string(),
+        Variant::from(meta.description.clone()),
+    );
     match icon {
         ShellIcon::Name(name) => dict.insert("gicon".to_string(), Variant::from(name.to_string())),
         ShellIcon::File(path) => dict.insert("gicon".to_string(), Variant::from(path)),
-        ShellIcon::Bytes(bytes) => dict.insert("icon".to_string(), Variant::from(("bytes".to_string(), Variant::from(bytes)))),
+        ShellIcon::Bytes(bytes) => dict.insert(
+            "icon".to_string(),
+            Variant::from(("bytes".to_string(), Variant::from(bytes))),
+        ),
     };
     dict
 }
@@ -325,12 +357,24 @@ pub struct Notifier {
 
 /// Title and body of the "updates available" notification.
 pub fn updates_message(new: usize, total: usize) -> (String, String) {
-    let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { format!("{n} {many}") };
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            one.to_string()
+        } else {
+            format!("{n} {many}")
+        }
+    };
     let summary = "Updates available".to_string();
     let body = if new == total {
-        format!("{} can be updated.", plural(total, "One application", "applications"))
+        format!(
+            "{} can be updated.",
+            plural(total, "One application", "applications")
+        )
     } else {
-        format!("{} new, {total} in total can be updated.", plural(new, "One update is", "updates are"))
+        format!(
+            "{} new, {total} in total can be updated.",
+            plural(new, "One update is", "updates are")
+        )
     };
     (summary, body)
 }
@@ -347,10 +391,20 @@ impl Notifier {
                 "/org/freedesktop/Notifications",
                 Some("org.freedesktop.Notifications"),
                 "Notify",
-                &("emporio", self.last.load(Ordering::Relaxed), "system-software-install", summary, body, Vec::<&str>::new(), hints, -1i32),
+                &(
+                    "emporio",
+                    self.last.load(Ordering::Relaxed),
+                    "system-software-install",
+                    summary,
+                    body,
+                    Vec::<&str>::new(),
+                    hints,
+                    -1i32,
+                ),
             )
             .await?;
-        self.last.store(reply.body().deserialize::<u32>()?, Ordering::Relaxed);
+        self.last
+            .store(reply.body().deserialize::<u32>()?, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -382,7 +436,14 @@ pub fn acquire() -> Acquired {
         let built = async {
             Builder::session()
                 .serve_at(PATH, Service { tx: tx.clone() })
-                .serve_at(PROVIDER_PATH, SearchProvider { shared: shared.clone(), tx, images: ImageCache::new() })
+                .serve_at(
+                    PROVIDER_PATH,
+                    SearchProvider {
+                        shared: shared.clone(),
+                        tx,
+                        images: ImageCache::new(),
+                    },
+                )
                 .name(NAME)
                 // zbus asks to replace the owner by default; a second instance must not.
                 .allow_name_replacements(false)
@@ -391,7 +452,11 @@ pub fn acquire() -> Acquired {
                 .await
         };
         match built.await {
-            Ok(connection) => Acquired::Owner(Daemon { connection, commands, shared }),
+            Ok(connection) => Acquired::Owner(Daemon {
+                connection,
+                commands,
+                shared,
+            }),
             Err(zbus::Error::NameTaken) => match Connection::session().await {
                 Ok(connection) => Acquired::Taken(connection),
                 Err(e) => Acquired::Unavailable(e),
@@ -403,7 +468,10 @@ pub fn acquire() -> Acquired {
 
 impl Daemon {
     pub fn notifier(&self) -> Notifier {
-        Notifier { connection: self.connection.clone(), last: Arc::new(AtomicU32::new(0)) }
+        Notifier {
+            connection: self.connection.clone(),
+            last: Arc::new(AtomicU32::new(0)),
+        }
     }
 }
 
@@ -423,8 +491,16 @@ pub fn forward(connection: &Connection, commands: &[Command]) -> zbus::Result<()
         for command in commands {
             let (method, argument) = request(command);
             match argument {
-                None => connection.call_method(Some(NAME), PATH, Some(NAME), method, &()).await?,
-                Some(argument) => connection.call_method(Some(NAME), PATH, Some(NAME), method, &(argument,)).await?,
+                None => {
+                    connection
+                        .call_method(Some(NAME), PATH, Some(NAME), method, &())
+                        .await?
+                }
+                Some(argument) => {
+                    connection
+                        .call_method(Some(NAME), PATH, Some(NAME), method, &(argument,))
+                        .await?
+                }
             };
         }
         Ok(())
@@ -459,12 +535,18 @@ mod tests {
 
     #[test]
     fn references_are_normalized_before_they_are_forwarded() {
-        let c = cli(&["gimp.flatpakref", "flatpak+https://dl.flathub.org/repo/appstream/org.gimp.GIMP.flatpakref", "appstream://org.x.App"]);
+        let c = cli(&[
+            "gimp.flatpakref",
+            "flatpak+https://dl.flathub.org/repo/appstream/org.gimp.GIMP.flatpakref",
+            "appstream://org.x.App",
+        ]);
         assert_eq!(
             c.commands(),
             [
                 Command::OpenRef("/home/u/gimp.flatpakref".into()),
-                Command::OpenRef("https://dl.flathub.org/repo/appstream/org.gimp.GIMP.flatpakref".into()),
+                Command::OpenRef(
+                    "https://dl.flathub.org/repo/appstream/org.gimp.GIMP.flatpakref".into()
+                ),
                 Command::OpenRef("appstream:org.x.App".into()),
             ]
         );
@@ -472,11 +554,20 @@ mod tests {
 
     #[test]
     fn search_and_background_flags() {
-        assert_eq!(cli(&["--search", "gimp"]).commands(), [Command::Search("gimp".into())]);
-        assert_eq!(cli(&["--no-window", "--search=a b"]).commands(), [Command::Search("a b".into())]);
+        assert_eq!(
+            cli(&["--search", "gimp"]).commands(),
+            [Command::Search("gimp".into())]
+        );
+        assert_eq!(
+            cli(&["--no-window", "--search=a b"]).commands(),
+            [Command::Search("a b".into())]
+        );
         assert_eq!(
             cli(&["--search", "x", "a.flatpakref"]).commands(),
-            [Command::OpenRef("/home/u/a.flatpakref".into()), Command::Search("x".into())]
+            [
+                Command::OpenRef("/home/u/a.flatpakref".into()),
+                Command::Search("x".into())
+            ]
         );
     }
 
@@ -488,19 +579,36 @@ mod tests {
         assert!(parse(&["--search"]).is_err());
         assert!(parse(&["ftp://x/y"]).is_err());
         // After `--`, dashes are part of a path.
-        assert_eq!(cli(&["--", "-odd.flatpakref"]).refs, ["/home/u/-odd.flatpakref"]);
+        assert_eq!(
+            cli(&["--", "-odd.flatpakref"]).refs,
+            ["/home/u/-odd.flatpakref"]
+        );
     }
 
     #[test]
     fn commands_map_to_service_calls() {
         assert_eq!(request(&Command::Activate), ("Activate", None));
-        assert_eq!(request(&Command::OpenRef("/a.flatpakref".into())), ("OpenRef", Some("/a.flatpakref".into())));
-        assert_eq!(request(&Command::OpenApp("org.x.App".into())), ("OpenRef", Some("appstream:org.x.App".into())));
-        assert_eq!(request(&Command::Search("gimp".into())), ("Search", Some("gimp".into())));
+        assert_eq!(
+            request(&Command::OpenRef("/a.flatpakref".into())),
+            ("OpenRef", Some("/a.flatpakref".into()))
+        );
+        assert_eq!(
+            request(&Command::OpenApp("org.x.App".into())),
+            ("OpenRef", Some("appstream:org.x.App".into()))
+        );
+        assert_eq!(
+            request(&Command::Search("gimp".into())),
+            ("Search", Some("gimp".into()))
+        );
     }
 
     fn meta() -> Meta {
-        Meta { id: "org.gimp.GIMP".into(), name: "GIMP".into(), description: "Edit images".into(), icon: None }
+        Meta {
+            id: "org.gimp.GIMP".into(),
+            name: "GIMP".into(),
+            description: "Edit images".into(),
+            icon: None,
+        }
     }
 
     #[test]
@@ -516,7 +624,10 @@ mod tests {
     #[test]
     fn meta_with_icon_bytes_serializes_a_gicon() {
         let dict = meta_dict(&meta(), ShellIcon::Bytes(vec![1, 2, 3]));
-        assert_eq!(dict["icon"], Variant::from(("bytes".to_string(), Variant::from(vec![1u8, 2, 3]))));
+        assert_eq!(
+            dict["icon"],
+            Variant::from(("bytes".to_string(), Variant::from(vec![1u8, 2, 3])))
+        );
         assert!(!dict.contains_key("gicon"));
         // The shape the shell expects: a struct of (string, variant).
         assert_eq!(dict["icon"].value_signature().to_string(), "(sv)");
@@ -528,18 +639,36 @@ mod tests {
         let path = std::env::temp_dir().join(format!("emporio-icon-{}.png", std::process::id()));
         std::fs::write(&path, [7u8, 8]).unwrap();
         let local = Icon::Local(path.clone());
-        assert_eq!(resolve_icon(Some(&local), &images, false), ShellIcon::File(path.to_string_lossy().into_owned()));
-        assert_eq!(resolve_icon(Some(&local), &images, true), ShellIcon::Bytes(vec![7, 8]));
+        assert_eq!(
+            resolve_icon(Some(&local), &images, false),
+            ShellIcon::File(path.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            resolve_icon(Some(&local), &images, true),
+            ShellIcon::Bytes(vec![7, 8])
+        );
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(resolve_icon(Some(&local), &images, false), ShellIcon::Name("application-x-executable"));
-        assert_eq!(resolve_icon(None, &images, true), ShellIcon::Name("application-x-executable"));
+        assert_eq!(
+            resolve_icon(Some(&local), &images, false),
+            ShellIcon::Name("application-x-executable")
+        );
+        assert_eq!(
+            resolve_icon(None, &images, true),
+            ShellIcon::Name("application-x-executable")
+        );
     }
 
     #[test]
     fn notification_text() {
         assert_eq!(updates_message(1, 1).1, "One application can be updated.");
         assert_eq!(updates_message(3, 3).1, "3 applications can be updated.");
-        assert_eq!(updates_message(1, 4).1, "One update is new, 4 in total can be updated.");
-        assert_eq!(updates_message(2, 4).1, "2 updates are new, 4 in total can be updated.");
+        assert_eq!(
+            updates_message(1, 4).1,
+            "One update is new, 4 in total can be updated."
+        );
+        assert_eq!(
+            updates_message(2, 4).1,
+            "2 updates are new, 4 in total can be updated."
+        );
     }
 }

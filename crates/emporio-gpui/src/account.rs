@@ -9,7 +9,8 @@ use emporio_core::{
     account::{Account, Favorite, Pending, Provider, Restored, User},
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
@@ -82,7 +83,10 @@ impl Store {
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
             let restoring = account.clone();
-            let restored = cx.background_executor().spawn(async move { restoring.restore() }).await;
+            let restored = cx
+                .background_executor()
+                .spawn(async move { restoring.restore() })
+                .await;
             let alive = this
                 .update(cx, |s, cx| {
                     s.accounts.checked = true;
@@ -99,7 +103,10 @@ impl Store {
             loop {
                 if first || account.signed_in() {
                     let verifying = account.clone();
-                    let verified = cx.background_executor().spawn(async move { verifying.verify() }).await;
+                    let verified = cx
+                        .background_executor()
+                        .spawn(async move { verifying.verify() })
+                        .await;
                     let applied = this.update(cx, |s, cx| s.verified(verified, cx));
                     if applied.is_err() {
                         break;
@@ -156,7 +163,10 @@ impl Store {
         }
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
-            let providers = cx.background_executor().spawn(async move { account.providers() }).await;
+            let providers = cx
+                .background_executor()
+                .spawn(async move { account.providers() })
+                .await;
             this.update(cx, |s, cx| {
                 s.accounts.providers = match providers {
                     Ok(list) => Load::Ready(list),
@@ -186,7 +196,10 @@ impl Store {
         cx.notify();
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
-            let begun = cx.background_executor().spawn(async move { account.begin(&provider) }).await;
+            let begun = cx
+                .background_executor()
+                .spawn(async move { account.begin(&provider) })
+                .await;
             this.update(cx, |s, cx| {
                 match begun {
                     Ok(pending) => {
@@ -221,13 +234,18 @@ impl Store {
 
     /// Exchanges the address the browser ended on for a session.
     pub fn finish_sign_in(&mut self, pasted: String, cx: &mut Context<Self>) {
-        let Flow::Waiting(pending) = self.accounts.flow.clone() else { return };
+        let Flow::Waiting(pending) = self.accounts.flow.clone() else {
+            return;
+        };
         self.accounts.error = None;
         self.accounts.flow = Flow::Completing(pending.clone());
         cx.notify();
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { account.complete(&pending, &pasted) }).await;
+            let done = cx
+                .background_executor()
+                .spawn(async move { account.complete(&pending, &pasted) })
+                .await;
             this.update(cx, |s, cx| {
                 match done {
                     Ok(user) => {
@@ -255,10 +273,15 @@ impl Store {
         self.signed_out();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { account.sign_out() }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { account.sign_out() })
+                .await;
             if let Err(e) = result {
                 this.update(cx, |s, cx| {
-                    s.notice = Some(format!("Signed out here, but Flathub could not be told: {e}"));
+                    s.notice = Some(format!(
+                        "Signed out here, but Flathub could not be told: {e}"
+                    ));
                     cx.notify();
                 })
                 .ok();
@@ -277,7 +300,10 @@ impl Store {
         }
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
-            let list = cx.background_executor().spawn(async move { account.favorites() }).await;
+            let list = cx
+                .background_executor()
+                .spawn(async move { account.favorites() })
+                .await;
             this.update(cx, |s, cx| {
                 match list {
                     Ok(list) => s.accounts.favorites = Load::Ready(list),
@@ -302,7 +328,9 @@ impl Store {
     /// Bookmarks `id`, or removes the bookmark. The change shows at once and is undone if
     /// Flathub refuses it.
     pub fn toggle_bookmark(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Load::Ready(list) = &mut self.accounts.favorites else { return };
+        let Load::Ready(list) = &mut self.accounts.favorites else {
+            return;
+        };
         if !self.accounts.toggling.insert(id.to_string()) {
             return;
         }
@@ -313,7 +341,10 @@ impl Store {
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
             let key = id.clone();
-            let result = cx.background_executor().spawn(async move { account.set_favorite(&id, wanted) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { account.set_favorite(&id, wanted) })
+                .await;
             this.update(cx, |s, cx| {
                 s.accounts.toggling.remove(&key);
                 match result {
@@ -342,7 +373,13 @@ impl Store {
 fn set_listed(list: &mut Vec<Favorite>, id: &str, listed: bool) {
     list.retain(|f| f.app_id != id);
     if listed {
-        list.insert(0, Favorite { app_id: id.to_string(), created_at: None });
+        list.insert(
+            0,
+            Favorite {
+                app_id: id.to_string(),
+                created_at: None,
+            },
+        );
     }
 }
 
@@ -357,12 +394,29 @@ impl Emporio {
         let hover = t.surface_2;
         let (lead, label, sub) = match &user {
             Some(user) => {
-                let avatar = self.store.update(cx, |s, cx| user.avatar.as_deref().and_then(|url| s.image(url, cx)));
-                (widgets::avatar(avatar, &user.name, 28.0, t), user.name.clone(), user.login.as_ref().map(|l| format!("@{l}")))
+                let avatar = self.store.update(cx, |s, cx| {
+                    user.avatar.as_deref().and_then(|url| s.image(url, cx))
+                });
+                (
+                    widgets::avatar(avatar, &user.name, 28.0, t),
+                    user.name.clone(),
+                    user.login.as_ref().map(|l| format!("@{l}")),
+                )
             }
             None => (
-                div().flex().items_center().justify_center().size(px(28.0)).child(widgets::icon("user", 18.0, t.muted)).into_any_element(),
-                if checked { "Sign in to Flathub" } else { "Flathub account" }.to_string(),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .child(widgets::icon("user", 18.0, t.muted))
+                    .into_any_element(),
+                if checked {
+                    "Sign in to Flathub"
+                } else {
+                    "Flathub account"
+                }
+                .to_string(),
                 None,
             ),
         };
@@ -375,7 +429,11 @@ impl Emporio {
             .py(px(8.0))
             .rounded_md()
             .cursor_pointer()
-            .bg(if selected { t.accent_tint } else { gpui::rgba(0) })
+            .bg(if selected {
+                t.accent_tint
+            } else {
+                gpui::rgba(0)
+            })
             .text_color(if selected { t.fg } else { t.fg_2 })
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Account, cx)))
@@ -386,7 +444,13 @@ impl Emporio {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
                     .children(sub.map(|s| div().truncate().text_xs().text_color(t.muted).child(s))),
             )
             .into_any_element()
@@ -407,12 +471,21 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(self.header("Flathub account", Vec::new(), t, cx))
-            .child(div().id("account-page").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(
+                div()
+                    .id("account-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 
     fn signed_in_body(&mut self, user: &User, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = self.store.update(cx, |s, cx| user.avatar.as_deref().and_then(|url| s.image(url, cx)));
+        let avatar = self.store.update(cx, |s, cx| {
+            user.avatar.as_deref().and_then(|url| s.image(url, cx))
+        });
         let count = match &self.store.read(cx).accounts.favorites {
             Load::Ready(list) => Some(list.len()),
             _ => None,
@@ -477,27 +550,58 @@ impl Emporio {
             let a = &self.store.read(cx).accounts;
             (a.flow.clone(), a.providers.clone(), a.error.clone())
         };
-        let mut body = div().flex().flex_col().gap(px(16.0)).px(px(PAGE_PAD)).pb(px(PAGE_PAD)).max_w(px(640.0)).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child("Sign in to Flathub"))
-                .child(widgets::note("Bookmark apps and keep them in sync with flathub.org.", t)),
-        );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .px(px(PAGE_PAD))
+            .pb(px(PAGE_PAD))
+            .max_w(px(640.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("Sign in to Flathub"),
+                    )
+                    .child(widgets::note(
+                        "Bookmark apps and keep them in sync with flathub.org.",
+                        t,
+                    )),
+            );
         match flow {
             Flow::Idle => {
                 body = body.child(match providers {
-                    Load::Loading => widgets::note("Loading the sign-in methods…", t).into_any_element(),
+                    Load::Loading => {
+                        widgets::note("Loading the sign-in methods…", t).into_any_element()
+                    }
                     Load::Failed(e) => div()
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap_2()
-                        .child(div().text_sm().text_color(t.error).child(format!("Flathub could not be reached: {e}")))
                         .child(
-                            widgets::button("retry-providers", "Try again", Kind::Secondary, None, t)
-                                .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.retry_providers(cx)))),
+                            div()
+                                .text_sm()
+                                .text_color(t.error)
+                                .child(format!("Flathub could not be reached: {e}")),
+                        )
+                        .child(
+                            widgets::button(
+                                "retry-providers",
+                                "Try again",
+                                Kind::Secondary,
+                                None,
+                                t,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.retry_providers(cx))
+                            })),
                         )
                         .into_any_element(),
                     Load::Ready(list) => div()
@@ -516,7 +620,9 @@ impl Emporio {
                         .into_any_element(),
                 });
             }
-            Flow::Starting(name) => body = body.child(widgets::note(format!("Contacting Flathub for {name}…"), t)),
+            Flow::Starting(name) => {
+                body = body.child(widgets::note(format!("Contacting Flathub for {name}…"), t))
+            }
             Flow::Completing(_) => body = body.child(widgets::note("Signing in…", t)),
             Flow::Waiting(pending) => body = body.child(self.paste_step(&pending, t, cx)),
         }
@@ -534,7 +640,13 @@ impl Emporio {
                 .gap_3()
                 .text_sm()
                 .text_color(t.fg_2)
-                .child(div().flex_none().w(px(16.0)).text_color(t.muted).child(format!("{n}.")))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(16.0))
+                        .text_color(t.muted)
+                        .child(format!("{n}.")),
+                )
                 .child(div().flex_1().child(text))
         };
         let field = div()
@@ -546,7 +658,12 @@ impl Emporio {
             .bg(t.surface)
             .border_1()
             .border_color(t.border)
-            .child(div().flex_1().min_w_0().child(input::field("signin-address", &self.signin_input, "https://flathub.org/login/…", t)));
+            .child(div().flex_1().min_w_0().child(input::field(
+                "signin-address",
+                &self.signin_input,
+                "https://flathub.org/login/…",
+                t,
+            )));
         div()
             .flex()
             .flex_col()
@@ -580,20 +697,41 @@ impl Emporio {
             .into_any_element()
     }
 
-    pub fn render_bookmarks(&mut self, window: &Window, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_bookmarks(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let favorites = self.store.read(cx).accounts.favorites.clone();
-        let refresh = widgets::chip("refresh-bookmarks", "Refresh", None, false, t)
-            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_favorites(cx))));
+        let refresh = widgets::chip("refresh-bookmarks", "Refresh", None, false, t).on_click(
+            cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_favorites(cx))),
+        );
         let (title, body) = match favorites {
-            Load::Loading => ("Bookmarks".to_string(), div().px(px(PAGE_PAD)).child(widgets::note("Loading your bookmarks…", t)).into_any_element()),
+            Load::Loading => (
+                "Bookmarks".to_string(),
+                div()
+                    .px(px(PAGE_PAD))
+                    .child(widgets::note("Loading your bookmarks…", t))
+                    .into_any_element(),
+            ),
             Load::Failed(e) => (
                 "Bookmarks".to_string(),
-                div().px(px(PAGE_PAD)).child(widgets::note(format!("Your bookmarks could not be loaded: {e}"), t)).into_any_element(),
+                div()
+                    .px(px(PAGE_PAD))
+                    .child(widgets::note(
+                        format!("Your bookmarks could not be loaded: {e}"),
+                        t,
+                    ))
+                    .into_any_element(),
             ),
             Load::Ready(list) => {
                 let ids: Vec<String> = {
                     let store = self.store.read(cx);
-                    list.iter().filter(|f| store.visible(&f.app_id)).map(|f| f.app_id.clone()).collect()
+                    list.iter()
+                        .filter(|f| store.visible(&f.app_id))
+                        .map(|f| f.app_id.clone())
+                        .collect()
                 };
                 let cards: Vec<Card> = ids.iter().map(|id| self.bookmark_card(id, cx)).collect();
                 let title = format!("Bookmarks · {}", cards.len());
@@ -608,7 +746,14 @@ impl Emporio {
                 (title, body)
             }
         };
-        div().flex().flex_col().flex_1().min_h_0().child(self.header(&title, vec![refresh.into_any_element()], t, cx)).child(body).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.header(&title, vec![refresh.into_any_element()], t, cx))
+            .child(body)
+            .into_any_element()
     }
 
     /// The card of a bookmarked app: from the catalog, else fetched from Flathub.
@@ -616,13 +761,30 @@ impl Emporio {
         let state = self.store.update(cx, |s, cx| s.curated_app(id, cx));
         match state {
             Load::Ready(app) => Card::from(app.as_ref()),
-            Load::Loading => Card { id: id.to_string(), name: id.to_string(), summary: "Loading…".into(), icon: None, verified: false },
-            Load::Failed(_) => Card { id: id.to_string(), name: id.to_string(), summary: "Not available on Flathub".into(), icon: None, verified: false },
+            Load::Loading => Card {
+                id: id.to_string(),
+                name: id.to_string(),
+                summary: "Loading…".into(),
+                icon: None,
+                verified: false,
+            },
+            Load::Failed(_) => Card {
+                id: id.to_string(),
+                name: id.to_string(),
+                summary: "Not available on Flathub".into(),
+                icon: None,
+                verified: false,
+            },
         }
     }
 
     /// The bookmark toggle of an app page; only for signed-in users and Flathub apps.
-    pub fn bookmark_button(&mut self, app: &App, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn bookmark_button(
+        &mut self,
+        app: &App,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let a = &self.store.read(cx).accounts;
         if a.user.is_none() || app.remote != "flathub" {
             return None;
@@ -631,7 +793,11 @@ impl Emporio {
         let on = a.is_bookmarked(&app.id);
         let busy = a.toggling.contains(&app.id);
         let hover = t.surface_2;
-        let (icon, label) = if on { ("bookmark-filled", "Bookmarked") } else { ("bookmark", "Bookmark") };
+        let (icon, label) = if on {
+            ("bookmark-filled", "Bookmarked")
+        } else {
+            ("bookmark", "Bookmark")
+        };
         let button = div()
             .id("bookmark")
             .flex()
@@ -647,15 +813,28 @@ impl Emporio {
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.fg_2)
-            .child(widgets::icon(icon, 16.0, if on { t.accent } else { t.muted }))
+            .child(widgets::icon(
+                icon,
+                16.0,
+                if on { t.accent } else { t.muted },
+            ))
             .child(label);
         let id = app.id.clone();
         Some(if ready && !busy {
-            widgets::with_tooltip(button, if on { "Remove from your Flathub bookmarks" } else { "Add to your Flathub bookmarks" })
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.toggle_bookmark(&id, cx))))
-                .into_any_element()
+            widgets::with_tooltip(
+                button,
+                if on {
+                    "Remove from your Flathub bookmarks"
+                } else {
+                    "Add to your Flathub bookmarks"
+                },
+            )
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.toggle_bookmark(&id, cx))
+            }))
+            .into_any_element()
         } else {
             widgets::with_tooltip(button.opacity(0.5), "Waiting for Flathub").into_any_element()
         })

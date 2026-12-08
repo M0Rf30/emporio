@@ -14,8 +14,9 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, uniform_list,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription,
+    Window, actions, div, px, uniform_list,
 };
 
 use crate::{
@@ -42,7 +43,10 @@ pub enum Page {
     Explore,
     Curated,
     /// A curated article: its title and markdown document.
-    Article { title: String, uri: Location },
+    Article {
+        title: String,
+        uri: Location,
+    },
     Installed,
     Updates,
     Queue,
@@ -99,17 +103,28 @@ impl Emporio {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.search_changed(cx)),
+            cx.subscribe(&search, |this, _, _: &TextChanged, cx| {
+                this.search_changed(cx)
+            }),
             // Escape blurs the field; keep the key bindings reachable.
-            cx.on_focus_out(&search_focus, window, |this, _, window, cx| window.focus(&this.focus, cx)),
+            cx.on_focus_out(&search_focus, window, |this, _, window, cx| {
+                window.focus(&this.focus, cx)
+            }),
         ];
         let dist = store.read(cx).dist.clone();
-        let first = if dist.has_curated() && dist.config.start_on_curated { Page::Curated } else { Page::Explore };
+        let first = if dist.has_curated() && dist.config.start_on_curated {
+            Page::Curated
+        } else {
+            Page::Explore
+        };
         // Featured carousels turn by themselves while they are on screen.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(CAROUSEL_INTERVAL).await;
-                if this.update(cx, |this, cx| this.rotate_carousels(cx)).is_err() {
+                if this
+                    .update(cx, |this, cx| this.rotate_carousels(cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -130,7 +145,9 @@ impl Emporio {
     }
 
     pub fn page(&self) -> &Page {
-        self.stack.last().expect("the navigation stack is never empty")
+        self.stack
+            .last()
+            .expect("the navigation stack is never empty")
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -240,7 +257,13 @@ impl Emporio {
     }
 
     /// A virtualized grid of cards: one list row per `cols` cards.
-    pub fn grid_list(&mut self, id: &'static str, cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn grid_list(
+        &mut self,
+        id: &'static str,
+        cards: Vec<Card>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (cols, width) = Self::columns(window);
         let rows = cards.len().div_ceil(cols);
         let cards = Rc::new(cards);
@@ -257,7 +280,12 @@ impl Emporio {
                             .gap(px(GAP))
                             .px(px(PAGE_PAD))
                             .h(px(CARD_H + GAP))
-                            .children(chunk.iter().enumerate().map(|(i, c)| this.card((id, first + i), c, width, cx)))
+                            .children(
+                                chunk
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, c)| this.card((id, first + i), c, width, cx)),
+                            )
                     })
                     .collect()
             }),
@@ -268,7 +296,13 @@ impl Emporio {
     }
 
     /// The title row of a page: back button, title, page actions on the right.
-    pub fn header(&self, title: &str, actions: Vec<AnyElement>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn header(
+        &self,
+        title: &str,
+        actions: Vec<AnyElement>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let back = (self.stack.len() > 1).then(|| {
             let hover = t.surface_2;
             div()
@@ -305,7 +339,15 @@ impl Emporio {
             .into_any_element()
     }
 
-    fn nav_item(&self, icon: &'static str, label: &str, page: Page, extra: Option<AnyElement>, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav_item(
+        &self,
+        icon: &'static str,
+        label: &str,
+        page: Page,
+        extra: Option<AnyElement>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = self.stack[0] == page;
         let hover = t.surface_2;
         div()
@@ -317,7 +359,11 @@ impl Emporio {
             .py(px(8.0))
             .rounded_md()
             .cursor_pointer()
-            .bg(if selected { t.accent_tint } else { gpui::rgba(0) })
+            .bg(if selected {
+                t.accent_tint
+            } else {
+                gpui::rgba(0)
+            })
             .text_color(if selected { t.fg } else { t.fg_2 })
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| this.navigate(page.clone(), cx)))
@@ -326,8 +372,18 @@ impl Emporio {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(widgets::icon(icon, 18.0, if selected { t.fg } else { t.muted }))
-                    .child(div().flex_1().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
+                    .child(widgets::icon(
+                        icon,
+                        18.0,
+                        if selected { t.fg } else { t.muted },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.to_string()),
+                    )
                     .children(extra),
             )
     }
@@ -342,7 +398,8 @@ impl Emporio {
         });
         let has_curated = store.dist.has_curated();
         let signed_in = store.accounts.user.is_some();
-        let hint = (store.ready && !store.flatpak).then_some("flatpak not found: install, update and remove are disabled");
+        let hint = (store.ready && !store.flatpak)
+            .then_some("flatpak not found: install, update and remove are disabled");
 
         let focused = input::is_focused(&self.search, window, cx);
         let search = div()
@@ -356,12 +413,25 @@ impl Emporio {
             .border_1()
             .border_color(if focused { t.accent } else { t.border })
             .child(widgets::icon("search", 16.0, t.muted))
-            .child(div().flex_1().min_w_0().child(input::field("search", &self.search, "Search apps", t)));
+            .child(div().flex_1().min_w_0().child(input::field(
+                "search",
+                &self.search,
+                "Search apps",
+                t,
+            )));
 
         let queue_extra = (active > 0).then(|| widgets::badge(active, t).into_any_element());
-        let mut queue = self.nav_item("queue", "Queue", Page::Queue, queue_extra, t, cx).into_any_element();
+        let mut queue = self
+            .nav_item("queue", "Queue", Page::Queue, queue_extra, t, cx)
+            .into_any_element();
         if let Some(percent) = running {
-            queue = div().flex().flex_col().gap(px(2.0)).child(queue).child(div().px_3().child(widgets::progress(percent, t))).into_any_element();
+            queue = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(queue)
+                .child(div().px_3().child(widgets::progress(percent, t)))
+                .into_any_element();
         }
         let updates_extra = (updates > 0).then(|| widgets::badge(updates, t).into_any_element());
 
@@ -378,8 +448,14 @@ impl Emporio {
             .border_color(t.border)
             .child(div().pb_3().child(search))
             .child(self.nav_item("explore", "Explore", Page::Explore, None, t, cx))
-            .children(has_curated.then(|| self.nav_item("curated", "Curated", Page::Curated, None, t, cx)))
-            .children(signed_in.then(|| self.nav_item("bookmark", "Bookmarks", Page::Bookmarks, None, t, cx)))
+            .children(
+                has_curated
+                    .then(|| self.nav_item("curated", "Curated", Page::Curated, None, t, cx)),
+            )
+            .children(
+                signed_in
+                    .then(|| self.nav_item("bookmark", "Bookmarks", Page::Bookmarks, None, t, cx)),
+            )
             .child(self.nav_item("installed", "Installed", Page::Installed, None, t, cx))
             .child(self.nav_item("updates", "Updates", Page::Updates, updates_extra, t, cx))
             .child(queue)
@@ -439,13 +515,24 @@ impl Render for Emporio {
             .key_context("Emporio")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Back, _, cx| this.go_back(cx)))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| input::focus(&this.search, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                input::focus(&this.search, window, cx)
+            }))
             .flex()
             .size_full()
             .bg(t.panel)
             .text_color(t.fg)
             .text_size(px(14.0))
             .child(self.sidebar(window, &t, cx))
-            .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(page).children(self.notice(&t, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(page)
+                    .children(self.notice(&t, cx)),
+            )
     }
 }

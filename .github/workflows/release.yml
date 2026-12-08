@@ -1,33 +1,187 @@
 name: Release
 
+# Builds the Linux release archives and Flatpak bundles and publishes them as a
+# GitHub Release.
+#
+# Trigger: a bare semver tag (e.g. `0.2.0`, matching the Cargo.toml version), or
+# a manual run. A manual run builds and packages everything (as a dry run) but
+# does not publish, since there is no tag to attach a Release to; the files are
+# kept as workflow artifacts.
+#
+# Targets: Linux x86_64/aarch64, each as a .tar.gz (binary, data files, justfile)
+# and as a single-file .flatpak bundle. Linux is glibc only: a GUI app that
+# dlopen()s Wayland/GPU libraries cannot be statically linked with musl. All
+# builds are native, there is no cross-compilation.
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
 
+env:
+  CARGO_TERM_COLOR: always
+  # Native libraries needed by gpui-ce (xkbcommon incl. the X11 flavour, Wayland,
+  # XCB, fontconfig, EGL/GLES headers; Vulkan itself is dlopen()ed at runtime).
+  # Per gpui-ce's SETUP.md, Ubuntu 24.04.
+  APT_DEPS: >-
+    pkg-config
+    libxkbcommon-dev
+    libxkbcommon-x11-dev
+    libwayland-dev
+    libx11-dev
+    libxcb-shape0-dev
+    libxcb-xfixes0-dev
+    libxcb-randr0-dev
+    libxcb-xinput-dev
+    libegl1-mesa-dev
+    libgles2-mesa-dev
+    libglib2.0-dev
+    libfontconfig-dev
+
+# Two concurrent releases would race onto the same GitHub Release's asset list.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Least privilege by default; only the `release` job widens to `contents: write`.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  flatpak:
-    name: Flatpak bundle (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
+  # A tag can point at any commit, including one that never passed CI.
+  test:
+    name: Build, test, lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check metainfo release entry
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Install system dependencies
         run: |
-          version=${GITHUB_REF_NAME#v}
-          grep -q "<release version=\"$version\"" data/io.github.m0rf30.Emporio.metainfo.xml \
-            || { echo "::error::metainfo has no <release version=\"$version\"> entry"; exit 1; }
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y $APT_DEPS
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Resolve crate version
+        id: version
+        run: |
+          ver=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "emporio-gpui") | .version')
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      # Refuse to release a version the tag does not name (e.g. tagging 0.2.0
+      # while Cargo.toml still says 0.1.0), or one the metainfo doesn't list.
+      - name: Tag matches Cargo version and metainfo
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} != Cargo.toml ${VERSION}"
+            exit 1
+          fi
+          grep -q "<release version=\"$VERSION\"" data/io.github.m0rf30.Emporio.metainfo.xml \
+            || { echo "::error::metainfo has no <release version=\"$VERSION\"> entry"; exit 1; }
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          # Native aarch64 runner: a same-arch build, no cross toolchain.
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y $APT_DEPS
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release
+        run: cargo build --release --locked -p emporio-gpui
+
+      # The tarball unpacks to emporio-<version>-<target>/ with the binary next to
+      # the justfile, so `sudo just install` works from inside the extracted
+      # directory.
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="emporio-${VERSION}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp target/release/emporio LICENSE-MIT LICENSE-APACHE README.md justfile "dist/${name}/"
+          cp -R data "dist/${name}/data"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: emporio-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak bundle (${{ matrix.arch }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
 
       - name: Cache Flatpak runtimes and build state
         uses: actions/cache@v6
@@ -49,30 +203,102 @@ jobs:
 
       - name: Build bundle
         run: |
+          set -euo pipefail
           flatpak-builder --user --disable-rofiles-fuse --force-clean \
             --default-branch=stable --repo=fp-repo fp-build packaging/io.github.m0rf30.Emporio.yml
-          name=emporio-${GITHUB_REF_NAME}-${{ matrix.arch }}.flatpak
+          name="emporio-${VERSION}-${{ matrix.arch }}.flatpak"
+          mkdir -p dist
           flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
-            fp-repo "$name" io.github.m0rf30.Emporio stable
-          ls -lh "$name"
+            fp-repo "dist/${name}" io.github.m0rf30.Emporio stable
+          (cd dist && sha256sum "${name}" > "${name}.sha256")
+          ls -l dist
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
         with:
           name: emporio-flatpak-${{ matrix.arch }}
-          path: emporio-*.flatpak
+          path: |
+            dist/*.flatpak
+            dist/*.flatpak.sha256
+          if-no-files-found: error
 
   release:
-    name: Release
-    needs: flatpak
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    name: Publish Release
+    # `workflow_dispatch` has no tag to attach a Release to; files stay as artifacts.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [test, build, flatpak]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
         with:
-          pattern: emporio-flatpak-*
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
           merge-multiple: true
-          path: dist
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.flatpak -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+          prev=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then range="${prev}..${TAG}"; else range="$TAG"; fi
+          base="emporio-${VERSION}"
+          x86="${base}-x86_64-unknown-linux-gnu"
+          arm="${base}-aarch64-unknown-linux-gnu"
+          {
+            echo "## What's Changed"
+            echo
+            git log "$range" --pretty=format:"- %s (%h)" --no-merges
+            echo
+            echo
+            echo "## Downloads"
+            echo
+            echo "| Package | Architecture | File |"
+            echo "|---------|--------------|------|"
+            echo "| Linux binary | x86_64 | \`${x86}.tar.gz\` |"
+            echo "| Linux binary | aarch64 | \`${arm}.tar.gz\` |"
+            echo "| Flatpak bundle | x86_64 | \`${base}-x86_64.flatpak\` |"
+            echo "| Flatpak bundle | aarch64 | \`${base}-aarch64.flatpak\` |"
+            echo
+            echo "A \`.sha256\` file is published next to each file."
+            echo
+            echo "## Install"
+            echo
+            echo "### Flatpak (recommended, updates through \`flatpak update\`)"
+            echo
+            echo '```sh'
+            echo "flatpak install --user https://m0rf30.github.io/flatpak/io.github.m0rf30.Emporio.flatpakref"
+            echo '```'
+            echo
+            echo "### Linux binary"
+            echo
+            echo '```sh'
+            echo "tar xzf ${x86}.tar.gz"
+            echo "cd ${x86}"
+            echo "sudo just install"
+            echo '```'
+            echo
+            echo "Without \`just\`, copy \`emporio\` into your \`PATH\` and the files under"
+            echo "\`data/\` to the matching \`/usr/share\` directories. emporio needs the"
+            echo "\`flatpak\` command on the host."
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: emporio ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.tar.gz.sha256
+            artifacts/*.flatpak
+            artifacts/*.flatpak.sha256
+          generate_release_notes: false

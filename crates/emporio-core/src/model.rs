@@ -145,7 +145,10 @@ pub struct App {
 impl App {
     /// Branch from [`App::bundle`], defaulting to `stable`.
     pub fn branch(&self) -> &str {
-        self.bundle.as_deref().and_then(|b| b.split('/').nth(3)).unwrap_or("stable")
+        self.bundle
+            .as_deref()
+            .and_then(|b| b.split('/').nth(3))
+            .unwrap_or("stable")
     }
 }
 

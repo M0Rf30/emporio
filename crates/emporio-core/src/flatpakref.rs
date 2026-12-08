@@ -46,16 +46,26 @@ pub struct FlatpakRef {
 }
 
 pub(crate) fn valid_id(text: &str) -> bool {
-    !text.is_empty() && !text.starts_with('-') && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    !text.is_empty()
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 impl FlatpakRef {
     pub fn parse(text: &str) -> Result<FlatpakRef> {
         let kf = KeyFile::parse(text);
         if !kf.groups.iter().any(|(name, _)| name == GROUP) {
-            return Err(Error::Parse(format!("not a flatpakref: no [{GROUP}] group")));
+            return Err(Error::Parse(format!(
+                "not a flatpakref: no [{GROUP}] group"
+            )));
         }
-        let get = |key: &str| kf.get(GROUP, key).filter(|v| !v.is_empty()).map(str::to_string);
+        let get = |key: &str| {
+            kf.get(GROUP, key)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
         let name = get("Name").ok_or_else(|| Error::Parse("flatpakref without a Name".into()))?;
         if !valid_id(&name) {
             return Err(Error::Parse(format!("invalid application name “{name}”")));
@@ -88,11 +98,28 @@ impl FlatpakRef {
             id: self.name.clone(),
             name: self.title.clone().unwrap_or_else(|| self.name.clone()),
             summary: self.comment.clone().unwrap_or_default(),
-            description: self.description.iter().map(|d| Block::Paragraph(d.clone())).collect(),
+            description: self
+                .description
+                .iter()
+                .map(|d| Block::Paragraph(d.clone()))
+                .collect(),
             icon: self.icon.clone().map(Icon::Remote),
-            urls: self.homepage.iter().map(|h| (UrlKind::Homepage, h.clone())).collect(),
-            bundle: Some(format!("{kind}/{}/{}/{}", self.name, crate::install::default_arch(), self.branch)),
-            remote: self.suggest_remote_name.clone().or_else(|| self.url.clone()).unwrap_or_default(),
+            urls: self
+                .homepage
+                .iter()
+                .map(|h| (UrlKind::Homepage, h.clone()))
+                .collect(),
+            bundle: Some(format!(
+                "{kind}/{}/{}/{}",
+                self.name,
+                crate::install::default_arch(),
+                self.branch
+            )),
+            remote: self
+                .suggest_remote_name
+                .clone()
+                .or_else(|| self.url.clone())
+                .unwrap_or_default(),
             ..App::default()
         }
     }
@@ -121,7 +148,10 @@ fn percent_decode(text: &str) -> String {
     while i < bytes.len() {
         let hex = |b: u8| char::from(b).to_digit(16);
         if bytes[i] == b'%'
-            && let (Some(hi), Some(lo)) = (bytes.get(i + 1).and_then(|&b| hex(b)), bytes.get(i + 2).and_then(|&b| hex(b)))
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).and_then(|&b| hex(b)),
+                bytes.get(i + 2).and_then(|&b| hex(b)),
+            )
         {
             out.push((hi * 16 + lo) as u8);
             i += 3;
@@ -136,7 +166,12 @@ fn percent_decode(text: &str) -> String {
 /// `cwd`-relative paths made absolute, `.` components dropped.
 fn absolute(path: &str, cwd: &Path) -> String {
     let joined = cwd.join(path);
-    joined.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect::<PathBuf>().to_string_lossy().into_owned()
+    joined
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The canonical form of a command-line argument or URI:
@@ -152,20 +187,35 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
     }
     let lower = arg.to_ascii_lowercase();
     // Schemes are case-insensitive; the rest of a URL is not.
-    for (prefix, scheme) in [("flatpak+https://", "https://"), ("flatpak+http://", "http://"), ("https://", "https://"), ("http://", "http://")] {
+    for (prefix, scheme) in [
+        ("flatpak+https://", "https://"),
+        ("flatpak+http://", "http://"),
+        ("https://", "https://"),
+        ("http://", "http://"),
+    ] {
         if lower.starts_with(prefix) {
             return Ok(format!("{scheme}{}", &arg[prefix.len()..]));
         }
     }
-    if let Some(rest) = lower.strip_prefix("appstream:").map(|_| &arg["appstream:".len()..]) {
+    if let Some(rest) = lower
+        .strip_prefix("appstream:")
+        .map(|_| &arg["appstream:".len()..])
+    {
         let id = rest.trim_start_matches('/').trim_end_matches('/');
         let id = id.strip_suffix(".desktop").unwrap_or(id);
-        return if valid_id(id) { Ok(format!("appstream:{id}")) } else { Err(Error::Parse(format!("invalid appstream id in “{arg}”"))) };
+        return if valid_id(id) {
+            Ok(format!("appstream:{id}"))
+        } else {
+            Err(Error::Parse(format!("invalid appstream id in “{arg}”")))
+        };
     }
     if lower.starts_with("file://") {
         let rest = &arg["file://".len()..];
         // `file://host/path` carries a host before the first slash; only local files are ours.
-        let path = rest.find('/').map(|i| &rest[i..]).ok_or_else(|| Error::Parse(format!("invalid file URI “{arg}”")))?;
+        let path = rest
+            .find('/')
+            .map(|i| &rest[i..])
+            .ok_or_else(|| Error::Parse(format!("invalid file URI “{arg}”")))?;
         return Ok(absolute(&percent_decode(path), cwd));
     }
     if arg.contains("://") {
@@ -200,7 +250,10 @@ pub fn load(source: &Source) -> Result<Loaded> {
     match source {
         Source::Path(path) => {
             let text = fs::read_to_string(path)?;
-            Ok(Loaded { info: FlatpakRef::parse(&text)?, file: path.clone() })
+            Ok(Loaded {
+                info: FlatpakRef::parse(&text)?,
+                file: path.clone(),
+            })
         }
         Source::Url(url) => {
             let text = agent(Duration::from_secs(30))
@@ -243,22 +296,37 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
     #[test]
     fn parses_every_field() {
         let r = FlatpakRef::parse(GIMP).unwrap();
-        assert_eq!((r.name.as_str(), r.branch.as_str()), ("org.gimp.GIMP", "stable"));
+        assert_eq!(
+            (r.name.as_str(), r.branch.as_str()),
+            ("org.gimp.GIMP", "stable")
+        );
         assert_eq!(r.title.as_deref(), Some("GNU Image Manipulation Program"));
         assert_eq!(r.url.as_deref(), Some("https://dl.flathub.org/repo/"));
         assert_eq!(r.suggest_remote_name.as_deref(), Some("flathub"));
-        assert_eq!(r.runtime_repo.as_deref(), Some("https://dl.flathub.org/repo/flathub.flatpakrepo"));
-        assert_eq!(r.gpg_key.as_deref(), Some("mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m"));
+        assert_eq!(
+            r.runtime_repo.as_deref(),
+            Some("https://dl.flathub.org/repo/flathub.flatpakrepo")
+        );
+        assert_eq!(
+            r.gpg_key.as_deref(),
+            Some("mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m")
+        );
         assert!(!r.is_runtime);
         assert_eq!(r.homepage.as_deref(), Some("https://www.gimp.org/"));
     }
 
     #[test]
     fn branch_defaults_and_runtimes() {
-        let r = FlatpakRef::parse("[Flatpak Ref]\nName=org.freedesktop.Platform\nIsRuntime=true\n").unwrap();
+        let r = FlatpakRef::parse("[Flatpak Ref]\nName=org.freedesktop.Platform\nIsRuntime=true\n")
+            .unwrap();
         assert_eq!(r.branch, "stable");
         assert!(r.is_runtime);
-        assert!(r.to_app().bundle.unwrap().starts_with("runtime/org.freedesktop.Platform/"));
+        assert!(
+            r.to_app()
+                .bundle
+                .unwrap()
+                .starts_with("runtime/org.freedesktop.Platform/")
+        );
     }
 
     #[test]
@@ -275,7 +343,10 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
     #[test]
     fn app_page_from_the_file() {
         let app = FlatpakRef::parse(GIMP).unwrap().to_app();
-        assert_eq!((app.id.as_str(), app.name.as_str()), ("org.gimp.GIMP", "GNU Image Manipulation Program"));
+        assert_eq!(
+            (app.id.as_str(), app.name.as_str()),
+            ("org.gimp.GIMP", "GNU Image Manipulation Program")
+        );
         assert_eq!(app.branch(), "stable");
         assert_eq!(app.remote, "flathub");
         assert!(matches!(app.icon, Some(Icon::Remote(_))));
@@ -285,16 +356,28 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
     fn normalizes_uris() {
         let cwd = Path::new("/home/u/dl");
         let n = |s: &str| normalize(s, cwd).unwrap();
-        assert_eq!(n("flatpak+https://dl.flathub.org/a.flatpakref"), "https://dl.flathub.org/a.flatpakref");
-        assert_eq!(n("FLATPAK+HTTPS://dl.flathub.org/a.flatpakref"), "https://dl.flathub.org/a.flatpakref");
-        assert_eq!(n("https://dl.flathub.org/a.flatpakref"), "https://dl.flathub.org/a.flatpakref");
+        assert_eq!(
+            n("flatpak+https://dl.flathub.org/a.flatpakref"),
+            "https://dl.flathub.org/a.flatpakref"
+        );
+        assert_eq!(
+            n("FLATPAK+HTTPS://dl.flathub.org/a.flatpakref"),
+            "https://dl.flathub.org/a.flatpakref"
+        );
+        assert_eq!(
+            n("https://dl.flathub.org/a.flatpakref"),
+            "https://dl.flathub.org/a.flatpakref"
+        );
         assert_eq!(n("a.flatpakref"), "/home/u/dl/a.flatpakref");
         assert_eq!(n("./sub/a.flatpakref"), "/home/u/dl/sub/a.flatpakref");
         assert_eq!(n("/tmp/a.flatpakref"), "/tmp/a.flatpakref");
         assert_eq!(n("file:///tmp/a%20b.flatpakref"), "/tmp/a b.flatpakref");
         assert_eq!(n("file://localhost/tmp/a.flatpakref"), "/tmp/a.flatpakref");
         assert_eq!(n("appstream:org.gimp.GIMP"), "appstream:org.gimp.GIMP");
-        assert_eq!(n("appstream://org.gimp.GIMP.desktop"), "appstream:org.gimp.GIMP");
+        assert_eq!(
+            n("appstream://org.gimp.GIMP.desktop"),
+            "appstream:org.gimp.GIMP"
+        );
         assert!(normalize("ftp://x/y", cwd).is_err());
         assert!(normalize("appstream:", cwd).is_err());
         assert!(normalize("  ", cwd).is_err());
@@ -302,14 +385,24 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
 
     #[test]
     fn targets() {
-        assert_eq!(parse_target("appstream:org.x.App"), Target::App("org.x.App".into()));
-        assert_eq!(parse_target("https://x/y.flatpakref"), Target::Ref(Source::Url("https://x/y.flatpakref".into())));
-        assert_eq!(parse_target("/tmp/y.flatpakref"), Target::Ref(Source::Path("/tmp/y.flatpakref".into())));
+        assert_eq!(
+            parse_target("appstream:org.x.App"),
+            Target::App("org.x.App".into())
+        );
+        assert_eq!(
+            parse_target("https://x/y.flatpakref"),
+            Target::Ref(Source::Url("https://x/y.flatpakref".into()))
+        );
+        assert_eq!(
+            parse_target("/tmp/y.flatpakref"),
+            Target::Ref(Source::Path("/tmp/y.flatpakref".into()))
+        );
     }
 
     #[test]
     fn loads_local_files() {
-        let path = std::env::temp_dir().join(format!("emporio-test-{}.flatpakref", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("emporio-test-{}.flatpakref", std::process::id()));
         fs::write(&path, GIMP).unwrap();
         let loaded = load(&Source::Path(path.clone())).unwrap();
         assert_eq!(loaded.info.name, "org.gimp.GIMP");

@@ -95,10 +95,14 @@ impl Safety {
     /// One sentence under the rating.
     pub fn summary(&self) -> &'static str {
         match (self.rating, self.findings.is_empty()) {
-            (Rating::Safe, true) => "Runs in a sandbox with no access to your files, devices or other apps.",
+            (Rating::Safe, true) => {
+                "Runs in a sandbox with no access to your files, devices or other apps."
+            }
             (Rating::Safe, false) => "Runs in a sandbox with limited access.",
             (Rating::PotentiallyUnsafe, _) => "Has access that goes beyond a regular sandbox.",
-            (Rating::Unsafe, _) => "Can reach your files or system services and may leave the sandbox.",
+            (Rating::Unsafe, _) => {
+                "Can reach your files or system services and may leave the sandbox."
+            }
         }
     }
 }
@@ -122,11 +126,19 @@ const COMMON_SESSION_NAMES: &[&str] = &[
     "org.gnome.Shell.Screenshot",
 ];
 
-const COMMON_SYSTEM_NAMES: &[&str] =
-    &["org.freedesktop.NetworkManager", "org.freedesktop.UPower", "org.freedesktop.GeoClue2", "org.freedesktop.Avahi"];
+const COMMON_SYSTEM_NAMES: &[&str] = &[
+    "org.freedesktop.NetworkManager",
+    "org.freedesktop.UPower",
+    "org.freedesktop.GeoClue2",
+    "org.freedesktop.Avahi",
+];
 
 fn matches_any(name: &str, known: &[&str]) -> bool {
-    known.iter().any(|k| name == *k || (name.starts_with(k) && (k.ends_with(['.', '-']) || name[k.len()..].starts_with('.'))))
+    known.iter().any(|k| {
+        name == *k
+            || (name.starts_with(k)
+                && (k.ends_with(['.', '-']) || name[k.len()..].starts_with('.')))
+    })
 }
 
 /// How the app can reach files, from one path.
@@ -141,7 +153,9 @@ enum Reach {
 }
 
 fn reach(path: &str) -> Reach {
-    const SYSTEM_DIRS: [&str; 8] = ["/etc", "/usr", "/var", "/boot", "/sys", "/proc", "/dev", "/root"];
+    const SYSTEM_DIRS: [&str; 8] = [
+        "/etc", "/usr", "/var", "/boot", "/sys", "/proc", "/dev", "/root",
+    ];
     match path {
         "host" | "/" => Reach::All,
         "home" => Reach::Home,
@@ -149,8 +163,18 @@ fn reach(path: &str) -> Reach {
         "/tmp" | "/run/udev" => Reach::Plumbing,
         _ if path.starts_with("xdg-run/") || path.starts_with("/run/.") => Reach::Plumbing,
         // Another program's config or data: `xdg-config/gtk-3.0`, `xdg-data/themes`.
-        _ if ["xdg-config/", "xdg-data/", "xdg-cache/", "xdg-state/"].iter().any(|p| path.starts_with(p)) => Reach::Plumbing,
-        _ if SYSTEM_DIRS.iter().any(|d| path == *d || path.strip_prefix(d).is_some_and(|r| r.starts_with('/'))) => Reach::System,
+        _ if ["xdg-config/", "xdg-data/", "xdg-cache/", "xdg-state/"]
+            .iter()
+            .any(|p| path.starts_with(p)) =>
+        {
+            Reach::Plumbing
+        }
+        _ if SYSTEM_DIRS
+            .iter()
+            .any(|d| path == *d || path.strip_prefix(d).is_some_and(|r| r.starts_with('/'))) =>
+        {
+            Reach::System
+        }
         _ => Reach::Folder,
     }
 }
@@ -187,9 +211,14 @@ pub fn path_label(path: &str) -> String {
         named.to_string()
     } else if let Some(rest) = path.strip_prefix("home/") {
         format!("~/{rest}")
-    } else if let Some((dir, rest)) = [("xdg-config/", "~/.config/"), ("xdg-data/", "~/.local/share/"), ("xdg-cache/", "~/.cache/"), ("xdg-state/", "~/.local/state/")]
-        .iter()
-        .find_map(|(token, home)| path.strip_prefix(token).map(|rest| (*home, rest)))
+    } else if let Some((dir, rest)) = [
+        ("xdg-config/", "~/.config/"),
+        ("xdg-data/", "~/.local/share/"),
+        ("xdg-cache/", "~/.cache/"),
+        ("xdg-state/", "~/.local/state/"),
+    ]
+    .iter()
+    .find_map(|(token, home)| path.strip_prefix(token).map(|rest| (*home, rest)))
     {
         format!("{dir}{rest}")
     } else {
@@ -210,8 +239,20 @@ fn bus_item(entry: &BusName) -> String {
     format!("{} ({})", entry.name, policy_name(entry.policy))
 }
 
-fn finding(kind: Kind, severity: Severity, title: &str, description: &str, items: Vec<String>) -> Finding {
-    Finding { kind, severity, title: title.to_string(), description: description.to_string(), items }
+fn finding(
+    kind: Kind,
+    severity: Severity,
+    title: &str,
+    description: &str,
+    items: Vec<String>,
+) -> Finding {
+    Finding {
+        kind,
+        severity,
+        title: title.to_string(),
+        description: description.to_string(),
+        items,
+    }
 }
 
 /// Reads the permissions of `app_id` as a list of findings and an overall rating.
@@ -234,7 +275,11 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             escape,
         ));
     }
-    let buses: Vec<String> = ["session-bus", "system-bus"].into_iter().filter(|s| p.has_socket(s)).map(str::to_string).collect();
+    let buses: Vec<String> = ["session-bus", "system-bus"]
+        .into_iter()
+        .filter(|s| p.has_socket(s))
+        .map(str::to_string)
+        .collect();
     if !buses.is_empty() {
         findings.push(finding(
             Kind::FullBus,
@@ -256,7 +301,10 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             vec!["All devices".into()],
         ));
     } else {
-        let risky: Vec<&str> = ["usb", "input"].into_iter().filter(|d| p.has_device(d)).collect();
+        let risky: Vec<&str> = ["usb", "input"]
+            .into_iter()
+            .filter(|d| p.has_device(d))
+            .collect();
         let minor: Vec<&str> = ["kvm"].into_iter().filter(|d| p.has_device(d)).collect();
         if !risky.is_empty() {
             findings.push(finding(
@@ -264,7 +312,11 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
                 Severity::Medium,
                 "Can access devices",
                 "Can use some devices directly, such as USB hardware or raw input.",
-                risky.iter().chain(&minor).map(|d| token_label("devices", d)).collect(),
+                risky
+                    .iter()
+                    .chain(&minor)
+                    .map(|d| token_label("devices", d))
+                    .collect(),
             ));
         } else if !minor.is_empty() {
             findings.push(finding(
@@ -283,14 +335,33 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             Severity::Medium,
             "Uses the legacy windowing system",
             "Can see and control other windows and read the keyboard while it is open.",
-            vec![token_label("sockets", if p.has_socket("x11") { "x11" } else { "fallback-x11" })],
+            vec![token_label(
+                "sockets",
+                if p.has_socket("x11") {
+                    "x11"
+                } else {
+                    "fallback-x11"
+                },
+            )],
         ));
     }
     if p.has_socket("ssh-auth") {
-        findings.push(finding(Kind::SshAgent, Severity::Medium, "Can use your SSH keys", "Can sign in to servers with the keys in your SSH agent.", vec![token_label("sockets", "ssh-auth")]));
+        findings.push(finding(
+            Kind::SshAgent,
+            Severity::Medium,
+            "Can use your SSH keys",
+            "Can sign in to servers with the keys in your SSH agent.",
+            vec![token_label("sockets", "ssh-auth")],
+        ));
     }
     if p.has_socket("gpg-agent") {
-        findings.push(finding(Kind::GpgAgent, Severity::Medium, "Can use your GPG keys", "Can sign and decrypt with the keys in your GPG agent.", vec![token_label("sockets", "gpg-agent")]));
+        findings.push(finding(
+            Kind::GpgAgent,
+            Severity::Medium,
+            "Can use your GPG keys",
+            "Can sign and decrypt with the keys in your GPG agent.",
+            vec![token_label("sockets", "gpg-agent")],
+        ));
     }
     if p.has_feature("devel") {
         findings.push(finding(
@@ -310,7 +381,13 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         .map(bus_item)
         .collect();
     if !session.is_empty() {
-        findings.push(finding(Kind::SessionServices, Severity::Low, "Can talk to session services", "Can talk to other programs in your session.", session));
+        findings.push(finding(
+            Kind::SessionServices,
+            Severity::Low,
+            "Can talk to session services",
+            "Can talk to other programs in your session.",
+            session,
+        ));
     }
     let system: Vec<String> = p
         .system_bus
@@ -320,23 +397,59 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         .map(bus_item)
         .collect();
     if !system.is_empty() {
-        findings.push(finding(Kind::SystemServices, Severity::Medium, "Can talk to system services", "Can talk to services that run with system privileges.", system));
+        findings.push(finding(
+            Kind::SystemServices,
+            Severity::Medium,
+            "Can talk to system services",
+            "Can talk to services that run with system privileges.",
+            system,
+        ));
     }
 
     if p.has_socket("pulseaudio") {
-        findings.push(finding(Kind::Audio, Severity::Low, "Can play and record audio", "Can use your speakers and microphone.", vec![token_label("sockets", "pulseaudio")]));
+        findings.push(finding(
+            Kind::Audio,
+            Severity::Low,
+            "Can play and record audio",
+            "Can use your speakers and microphone.",
+            vec![token_label("sockets", "pulseaudio")],
+        ));
     }
     if p.has_socket("pcsc") {
-        findings.push(finding(Kind::Smartcards, Severity::Low, "Can use smartcards", "Can talk to smartcard readers.", vec![token_label("sockets", "pcsc")]));
+        findings.push(finding(
+            Kind::Smartcards,
+            Severity::Low,
+            "Can use smartcards",
+            "Can talk to smartcard readers.",
+            vec![token_label("sockets", "pcsc")],
+        ));
     }
     if p.has_feature("bluetooth") {
-        findings.push(finding(Kind::Bluetooth, Severity::Low, "Can use Bluetooth", "Can talk to Bluetooth devices.", vec![token_label("features", "bluetooth")]));
+        findings.push(finding(
+            Kind::Bluetooth,
+            Severity::Low,
+            "Can use Bluetooth",
+            "Can talk to Bluetooth devices.",
+            vec![token_label("features", "bluetooth")],
+        ));
     }
     if p.has_feature("canbus") {
-        findings.push(finding(Kind::CanBus, Severity::Low, "Can use the CAN bus", "Can talk to vehicle and industrial networks.", vec![token_label("features", "canbus")]));
+        findings.push(finding(
+            Kind::CanBus,
+            Severity::Low,
+            "Can use the CAN bus",
+            "Can talk to vehicle and industrial networks.",
+            vec![token_label("features", "canbus")],
+        ));
     }
     if p.has_shared("network") {
-        findings.push(finding(Kind::Network, Severity::Low, "Can access the internet", "Can send and receive data over the network.", vec![token_label("shared", "network")]));
+        findings.push(finding(
+            Kind::Network,
+            Severity::Low,
+            "Can access the internet",
+            "Can send and receive data over the network.",
+            vec![token_label("shared", "network")],
+        ));
     }
 
     // Worst first; the push order above is the order within a severity.
@@ -346,30 +459,57 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         Some(Severity::Medium) => Rating::PotentiallyUnsafe,
         _ => Rating::Safe,
     };
-    Safety { rating, findings, groups: groups(p), overridden: p.overridden }
+    Safety {
+        rating,
+        findings,
+        groups: groups(p),
+        overridden: p.overridden,
+    }
 }
 
 /// A name the app owns under its own id (`org.mozilla.firefox.*`).
 fn is_own_name(app_id: &str, name: &str) -> bool {
     let base = name.strip_suffix(".*").unwrap_or(name);
-    !app_id.is_empty() && (base == app_id || base.strip_prefix(app_id).is_some_and(|rest| rest.starts_with('.')))
+    !app_id.is_empty()
+        && (base == app_id
+            || base
+                .strip_prefix(app_id)
+                .is_some_and(|rest| rest.starts_with('.')))
 }
 
 fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
     let access = |reach_kind: Reach| -> Vec<(&str, FsMode)> {
-        p.filesystems.iter().filter(|f| reach(&f.path) == reach_kind).map(|f| (f.path.as_str(), f.mode)).collect()
+        p.filesystems
+            .iter()
+            .filter(|f| reach(&f.path) == reach_kind)
+            .map(|f| (f.path.as_str(), f.mode))
+            .collect()
     };
     let writable = |items: &[(&str, FsMode)]| items.iter().any(|(_, m)| *m != FsMode::ReadOnly);
     let items = |list: &[(&str, FsMode)]| -> Vec<String> {
-        list.iter().map(|(path, mode)| format!("{} ({})", path_label(path), mode_note(*mode))).collect()
+        list.iter()
+            .map(|(path, mode)| format!("{} ({})", path_label(path), mode_note(*mode)))
+            .collect()
     };
 
     let all = access(Reach::All);
     if !all.is_empty() {
         if writable(&all) {
-            out.push(finding(Kind::AllFiles, Severity::High, "Can read and change all your files", "Has access to every file on your system, as you do.", items(&all)));
+            out.push(finding(
+                Kind::AllFiles,
+                Severity::High,
+                "Can read and change all your files",
+                "Has access to every file on your system, as you do.",
+                items(&all),
+            ));
         } else {
-            out.push(finding(Kind::AllFiles, Severity::Medium, "Can read all your files", "Can read every file on your system, but not change them.", items(&all)));
+            out.push(finding(
+                Kind::AllFiles,
+                Severity::Medium,
+                "Can read all your files",
+                "Can read every file on your system, but not change them.",
+                items(&all),
+            ));
         }
         // Everything below is already covered.
         return;
@@ -377,25 +517,53 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
     let home = access(Reach::Home);
     if !home.is_empty() {
         if writable(&home) {
-            out.push(finding(Kind::HomeFolder, Severity::High, "Can read and change your personal files", "Has access to everything in your home folder.", items(&home)));
+            out.push(finding(
+                Kind::HomeFolder,
+                Severity::High,
+                "Can read and change your personal files",
+                "Has access to everything in your home folder.",
+                items(&home),
+            ));
         } else {
-            out.push(finding(Kind::HomeFolder, Severity::Medium, "Can read your personal files", "Can read everything in your home folder, but not change it.", items(&home)));
+            out.push(finding(
+                Kind::HomeFolder,
+                Severity::Medium,
+                "Can read your personal files",
+                "Can read everything in your home folder, but not change it.",
+                items(&home),
+            ));
         }
     }
     let system = access(Reach::System);
     if !system.is_empty() {
-        let severity = if writable(&system) { Severity::High } else { Severity::Medium };
+        let severity = if writable(&system) {
+            Severity::High
+        } else {
+            Severity::Medium
+        };
         let description = if severity == Severity::High {
             "Can change system files or the Flatpak installation."
         } else {
             "Can read system files and the Flatpak installation."
         };
-        out.push(finding(Kind::SystemFiles, severity, "Can access system files", description, items(&system)));
+        out.push(finding(
+            Kind::SystemFiles,
+            severity,
+            "Can access system files",
+            description,
+            items(&system),
+        ));
     }
     // Folders are listed unless all of home is open already.
     let folders = access(Reach::Folder);
     if !folders.is_empty() && home.is_empty() {
-        out.push(finding(Kind::Folders, Severity::Low, "Can access specific folders", "Can read or change files in the folders listed.", items(&folders)));
+        out.push(finding(
+            Kind::Folders,
+            Severity::Low,
+            "Can access specific folders",
+            "Can read or change files in the folders listed.",
+            items(&folders),
+        ));
     }
 }
 
@@ -439,7 +607,10 @@ fn groups(p: &Permissions) -> Vec<Group> {
             .iter()
             .map(|t| {
                 let label = token_label(group, t);
-                Entry { note: (label != *t).then(|| t.clone()), label }
+                Entry {
+                    note: (label != *t).then(|| t.clone()),
+                    label,
+                }
             })
             .collect(),
     };
@@ -447,7 +618,10 @@ fn groups(p: &Permissions) -> Vec<Group> {
         title,
         entries: list
             .iter()
-            .map(|b| Entry { label: b.name.clone(), note: Some(policy_name(b.policy).to_string()) })
+            .map(|b| Entry {
+                label: b.name.clone(),
+                note: Some(policy_name(b.policy).to_string()),
+            })
             .collect(),
     };
     let mut groups = vec![
@@ -459,7 +633,10 @@ fn groups(p: &Permissions) -> Vec<Group> {
             entries: p
                 .filesystems
                 .iter()
-                .map(|f| Entry { label: path_label(&f.path), note: Some(mode_note(f.mode).to_string()) })
+                .map(|f| Entry {
+                    label: path_label(&f.path),
+                    note: Some(mode_note(f.mode).to_string()),
+                })
                 .collect(),
         },
         bus("Session bus", &p.session_bus),
@@ -467,7 +644,14 @@ fn groups(p: &Permissions) -> Vec<Group> {
         tokens("Features", "features", &p.features),
         Group {
             title: "Persistent folders",
-            entries: p.persistent.iter().map(|path| Entry { label: path_label(&format!("home/{}", path.trim_start_matches('/'))), note: None }).collect(),
+            entries: p
+                .persistent
+                .iter()
+                .map(|path| Entry {
+                    label: path_label(&format!("home/{}", path.trim_start_matches('/'))),
+                    note: None,
+                })
+                .collect(),
         },
     ];
     groups.retain(|g| !g.entries.is_empty());
@@ -490,7 +674,10 @@ mod tests {
 
     #[test]
     fn plain_sandbox_is_safe_with_no_findings() {
-        let s = classify("org.x.App", &perms("[Context]\nsockets=wayland;fallback-x11;\ndevices=dri;\nshared=ipc;\n"));
+        let s = classify(
+            "org.x.App",
+            &perms("[Context]\nsockets=wayland;fallback-x11;\ndevices=dri;\nshared=ipc;\n"),
+        );
         assert_eq!(s.rating, Rating::Safe);
         assert!(s.findings.is_empty());
         assert!(s.summary().starts_with("Runs in a sandbox with no access"));
@@ -498,7 +685,10 @@ mod tests {
 
     #[test]
     fn network_and_audio_stay_safe() {
-        let s = classify("org.x.App", &perms("[Context]\nshared=network;ipc;\nsockets=pulseaudio;wayland;\n"));
+        let s = classify(
+            "org.x.App",
+            &perms("[Context]\nshared=network;ipc;\nsockets=pulseaudio;wayland;\n"),
+        );
         assert_eq!(s.rating, Rating::Safe);
         assert_eq!(kinds(&s), [Kind::Audio, Kind::Network]);
         assert!(s.findings.iter().all(|f| f.severity == Severity::Low));
@@ -506,7 +696,10 @@ mod tests {
 
     #[test]
     fn x11_and_all_devices_are_potentially_unsafe() {
-        let s = classify("org.x.App", &perms("[Context]\nsockets=x11;\ndevices=all;\nfilesystems=xdg-download;\n"));
+        let s = classify(
+            "org.x.App",
+            &perms("[Context]\nsockets=x11;\ndevices=all;\nfilesystems=xdg-download;\n"),
+        );
         assert_eq!(s.rating, Rating::PotentiallyUnsafe);
         assert_eq!(kinds(&s), [Kind::Devices, Kind::X11, Kind::Folders]);
     }
@@ -517,7 +710,15 @@ mod tests {
                        [Session Bus Policy]\norg.freedesktop.Flatpak=talk\n";
         let s = classify("org.flatpak.Builder", &perms(builder));
         assert_eq!(s.rating, Rating::Unsafe);
-        assert_eq!(kinds(&s), [Kind::SandboxEscape, Kind::AllFiles, Kind::Debugging, Kind::Network]);
+        assert_eq!(
+            kinds(&s),
+            [
+                Kind::SandboxEscape,
+                Kind::AllFiles,
+                Kind::Debugging,
+                Kind::Network
+            ]
+        );
         // `host` covers the other filesystem entries.
         assert_eq!(s.findings[1].items, ["All files (read and write)"]);
     }
@@ -525,7 +726,10 @@ mod tests {
     #[test]
     fn read_only_host_is_medium_and_home_depends_on_mode() {
         let ro = classify("a", &perms("[Context]\nfilesystems=host:ro;\n"));
-        assert_eq!((ro.rating, ro.findings[0].severity), (Rating::PotentiallyUnsafe, Severity::Medium));
+        assert_eq!(
+            (ro.rating, ro.findings[0].severity),
+            (Rating::PotentiallyUnsafe, Severity::Medium)
+        );
         let home_ro = classify("a", &perms("[Context]\nfilesystems=home:ro;xdg-music;\n"));
         assert_eq!(kinds(&home_ro), [Kind::HomeFolder]);
         assert_eq!(home_ro.rating, Rating::PotentiallyUnsafe);
@@ -537,7 +741,9 @@ mod tests {
     fn plumbing_paths_are_not_findings_but_stay_in_the_list() {
         let s = classify(
             "org.x.App",
-            &perms("[Context]\nfilesystems=xdg-config/gtk-3.0:ro;xdg-run/gvfs;/tmp;/run/udev:ro;xdg-data/themes:ro;\n"),
+            &perms(
+                "[Context]\nfilesystems=xdg-config/gtk-3.0:ro;xdg-run/gvfs;/tmp;/run/udev:ro;xdg-data/themes:ro;\n",
+            ),
         );
         assert_eq!(s.rating, Rating::Safe);
         assert!(s.findings.is_empty());
@@ -563,28 +769,59 @@ mod tests {
 
     #[test]
     fn whole_buses_and_agents() {
-        let s = classify("a", &perms("[Context]\nsockets=session-bus;ssh-auth;gpg-agent;\n"));
+        let s = classify(
+            "a",
+            &perms("[Context]\nsockets=session-bus;ssh-auth;gpg-agent;\n"),
+        );
         assert_eq!(kinds(&s), [Kind::FullBus, Kind::SshAgent, Kind::GpgAgent]);
         assert_eq!(s.rating, Rating::Unsafe);
     }
 
     #[test]
     fn override_removal_improves_the_rating() {
-        let mut ctx = Context::from_keyfile(&KeyFile::parse("[Context]\nfilesystems=host;\nsockets=x11;\n"));
+        let mut ctx = Context::from_keyfile(&KeyFile::parse(
+            "[Context]\nfilesystems=host;\nsockets=x11;\n",
+        ));
         assert_eq!(classify("a", &ctx.permissions()).rating, Rating::Unsafe);
-        ctx.merge(&Context::from_keyfile(&KeyFile::parse("[Context]\nfilesystems=!host;\n")));
-        assert_eq!(classify("a", &ctx.permissions()).rating, Rating::PotentiallyUnsafe);
+        ctx.merge(&Context::from_keyfile(&KeyFile::parse(
+            "[Context]\nfilesystems=!host;\n",
+        )));
+        assert_eq!(
+            classify("a", &ctx.permissions()).rating,
+            Rating::PotentiallyUnsafe
+        );
     }
 
     #[test]
     fn groups_label_tokens_and_keep_unknown_ones() {
-        let s = classify("a", &perms("[Context]\nsockets=wayland;frobnicate;\nfilesystems=xdg-download:ro;~/.ssh;\n"));
+        let s = classify(
+            "a",
+            &perms("[Context]\nsockets=wayland;frobnicate;\nfilesystems=xdg-download:ro;~/.ssh;\n"),
+        );
         let sockets = s.groups.iter().find(|g| g.title == "Sockets").unwrap();
-        assert_eq!(sockets.entries[0], Entry { label: "frobnicate".into(), note: None });
-        assert_eq!(sockets.entries[1], Entry { label: "Wayland windowing system".into(), note: Some("wayland".into()) });
+        assert_eq!(
+            sockets.entries[0],
+            Entry {
+                label: "frobnicate".into(),
+                note: None
+            }
+        );
+        assert_eq!(
+            sockets.entries[1],
+            Entry {
+                label: "Wayland windowing system".into(),
+                note: Some("wayland".into())
+            }
+        );
         let fs = s.groups.iter().find(|g| g.title == "File system").unwrap();
         assert_eq!(fs.entries[0].label, "~/.ssh");
-        assert_eq!(fs.entries[1], Entry { label: "Downloads".into(), note: Some("read-only".into()) });
+        assert_eq!(
+            fs.entries[1],
+            Entry {
+                label: "Downloads".into(),
+                note: Some("read-only".into())
+            }
+        );
         assert_eq!(path_label("xdg-config/gtk-3.0"), "~/.config/gtk-3.0");
         assert_eq!(path_label("xdg-data/flatpak"), "~/.local/share/flatpak");
         assert_eq!(path_label("xdg-config"), "Config folder");

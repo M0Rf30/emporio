@@ -25,7 +25,10 @@ pub struct Addon {
 
 impl Addon {
     fn bundle_part(&self, index: usize) -> Option<&str> {
-        self.bundle.as_deref().and_then(|b| b.split('/').nth(index)).filter(|s| !s.is_empty())
+        self.bundle
+            .as_deref()
+            .and_then(|b| b.split('/').nth(index))
+            .filter(|s| !s.is_empty())
     }
 
     pub fn arch(&self) -> Option<&str> {
@@ -57,10 +60,19 @@ impl ExtensionPoint {
                 let mut versions = Vec::new();
                 for (key, value) in keys {
                     if key == "version" || key == "versions" {
-                        versions.extend(value.split(';').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string));
+                        versions.extend(
+                            value
+                                .split(';')
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_string),
+                        );
                     }
                 }
-                Some(ExtensionPoint { name: name.trim().to_string(), versions })
+                Some(ExtensionPoint {
+                    name: name.trim().to_string(),
+                    versions,
+                })
             })
             .collect()
     }
@@ -73,10 +85,18 @@ impl ExtensionPoint {
                 let mut versions = Vec::new();
                 for key in ["version", "versions"] {
                     if let Some(text) = fields.get(key).and_then(Value::as_str) {
-                        versions.extend(text.split(';').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string));
+                        versions.extend(
+                            text.split(';')
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_string),
+                        );
                     }
                 }
-                ExtensionPoint { name: name.clone(), versions }
+                ExtensionPoint {
+                    name: name.clone(),
+                    versions,
+                }
             })
             .collect();
         points.sort_by(|a, b| a.name.cmp(&b.name));
@@ -84,7 +104,9 @@ impl ExtensionPoint {
     }
 
     fn accepts(&self, addon_id: &str) -> bool {
-        addon_id.strip_prefix(&self.name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        addon_id
+            .strip_prefix(&self.name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     }
 }
 
@@ -107,7 +129,10 @@ pub fn select<'a>(
             order.push(addon.id.as_str());
             Vec::new()
         });
-        by_id.get_mut(addon.id.as_str()).expect("just inserted").push(addon);
+        by_id
+            .get_mut(addon.id.as_str())
+            .expect("just inserted")
+            .push(addon);
     }
     let mut chosen: Vec<&'a Addon> = order
         .into_iter()
@@ -115,18 +140,35 @@ pub fn select<'a>(
             let versions = &by_id[id];
             match points.iter().find(|p| p.accepts(id)) {
                 Some(point) => {
-                    let wanted: Vec<&str> =
-                        if point.versions.is_empty() { vec![app_branch] } else { point.versions.iter().map(String::as_str).collect() };
-                    versions.iter().rev().find(|a| wanted.contains(&a.branch())).copied()
+                    let wanted: Vec<&str> = if point.versions.is_empty() {
+                        vec![app_branch]
+                    } else {
+                        point.versions.iter().map(String::as_str).collect()
+                    };
+                    versions
+                        .iter()
+                        .rev()
+                        .find(|a| wanted.contains(&a.branch()))
+                        .copied()
                 }
                 None => runtime_branch
-                    .and_then(|rb| versions.iter().rev().find(|a| a.sdk_branch.as_deref() == Some(rb)))
+                    .and_then(|rb| {
+                        versions
+                            .iter()
+                            .rev()
+                            .find(|a| a.sdk_branch.as_deref() == Some(rb))
+                    })
                     .or(versions.last())
                     .copied(),
             }
         })
         .collect();
-    chosen.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    chosen.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
     chosen
 }
 
@@ -146,8 +188,15 @@ mod tests {
         }
     }
 
-    fn pick<'a>(all: &'a [Addon], points: &[ExtensionPoint], runtime: Option<&str>) -> Vec<(&'a str, &'a str)> {
-        select(all, points, "stable", runtime).into_iter().map(|a| (a.name.as_str(), a.branch())).collect()
+    fn pick<'a>(
+        all: &'a [Addon],
+        points: &[ExtensionPoint],
+        runtime: Option<&str>,
+    ) -> Vec<(&'a str, &'a str)> {
+        select(all, points, "stable", runtime)
+            .into_iter()
+            .map(|a| (a.name.as_str(), a.branch()))
+            .collect()
     }
 
     #[test]
@@ -166,7 +215,13 @@ mod tests {
         );
         let points = ExtensionPoint::from_keyfile(&kf);
         assert_eq!(points.len(), 3);
-        assert_eq!(points[0], ExtensionPoint { name: "org.gimp.GIMP.Plugin".into(), versions: vec!["3".into()] });
+        assert_eq!(
+            points[0],
+            ExtensionPoint {
+                name: "org.gimp.GIMP.Plugin".into(),
+                versions: vec!["3".into()]
+            }
+        );
         assert_eq!(points[1].versions, ["a", "b"]);
         assert!(points[2].versions.is_empty());
     }
@@ -187,17 +242,41 @@ mod tests {
     #[test]
     fn point_versions_choose_the_branch() {
         let all = [
-            addon("org.gimp.GIMP.Plugin.Resynthesizer", "Resynthesizer", "2-3.36", "3.36"),
-            addon("org.gimp.GIMP.Plugin.Resynthesizer", "Resynthesizer", "2-40", "46"),
-            addon("org.gimp.GIMP.Plugin.Resynthesizer", "Resynthesizer", "3", "50"),
+            addon(
+                "org.gimp.GIMP.Plugin.Resynthesizer",
+                "Resynthesizer",
+                "2-3.36",
+                "3.36",
+            ),
+            addon(
+                "org.gimp.GIMP.Plugin.Resynthesizer",
+                "Resynthesizer",
+                "2-40",
+                "46",
+            ),
+            addon(
+                "org.gimp.GIMP.Plugin.Resynthesizer",
+                "Resynthesizer",
+                "3",
+                "50",
+            ),
             addon("org.gimp.GIMP.Plugin.Old", "Old plugin", "2-40", "46"),
         ];
-        let points = [ExtensionPoint { name: "org.gimp.GIMP.Plugin".into(), versions: vec!["3".into()] }];
+        let points = [ExtensionPoint {
+            name: "org.gimp.GIMP.Plugin".into(),
+            versions: vec!["3".into()],
+        }];
         // `Old` only exists on a branch the app does not use: not offered.
         assert_eq!(pick(&all, &points, None), [("Resynthesizer", "3")]);
         // An add-on id outside every known point is not filtered by it.
-        let other = [ExtensionPoint { name: "org.gimp.GIMP.Manual".into(), versions: vec!["3".into()] }];
-        assert_eq!(pick(&all, &other, None), [("Old plugin", "2-40"), ("Resynthesizer", "3")]);
+        let other = [ExtensionPoint {
+            name: "org.gimp.GIMP.Manual".into(),
+            versions: vec!["3".into()],
+        }];
+        assert_eq!(
+            pick(&all, &other, None),
+            [("Old plugin", "2-40"), ("Resynthesizer", "3")]
+        );
     }
 
     #[test]
@@ -214,8 +293,14 @@ mod tests {
 
     #[test]
     fn point_without_versions_means_the_app_branch() {
-        let all = [addon("org.x.App.Debug", "Debug", "stable", "1"), addon("org.x.App.Debug", "Debug", "beta", "1")];
-        let points = [ExtensionPoint { name: "org.x.App.Debug".into(), versions: vec![] }];
+        let all = [
+            addon("org.x.App.Debug", "Debug", "stable", "1"),
+            addon("org.x.App.Debug", "Debug", "beta", "1"),
+        ];
+        let points = [ExtensionPoint {
+            name: "org.x.App.Debug".into(),
+            versions: vec![],
+        }];
         assert_eq!(pick(&all, &points, None), [("Debug", "stable")]);
         // `org.x.App.DebugTools` is not under the point `org.x.App.Debug`.
         assert!(!points[0].accepts("org.x.App.DebugTools"));
