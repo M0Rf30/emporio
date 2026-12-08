@@ -1,0 +1,22 @@
+Looking for matches…
+
+io.github.fragglet.sdl_sopwith permissions:
+    ipc	network	fallback-x11	pulseaudio	wayland
+    x11	dri
+
+
+
+ 1.	   	app.fotema.Fotema.HEIC	stable	i	flathub	< 488.5 kB
+ 2.	   	io.github.fragglet.sdl_sopwith	stable	i	flathub	< 145.9 kB
+
+
+Installing 1/2…
+Installing 1/2…                        0%  0 bytes/s
+Installing 1/2… ▍                      2%
+Installing 1/2… █████▊                29%
+Installing 1/2… ████████████████████ 100%  489.9 kB/s
+Installing 2/2…
+Installing 2/2…                        0%  0 bytes/s
+Installing 2/2… ██▏                   11%
+Installing 2/2… ████████████████████ 100%
+Installation complete.

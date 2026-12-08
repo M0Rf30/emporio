@@ -261,7 +261,11 @@ fn parse_progress(rest: &str) -> Option<Event> {
     if !after.is_empty() && speed.is_none() {
         return None;
     }
-    Some(Event::Progress { percent: percent.parse::<u32>().ok()?.min(100) as u8, speed: speed.map(str::to_string) })
+    // g_format_size puts a no-break space between number and unit.
+    Some(Event::Progress {
+        percent: percent.parse::<u32>().ok()?.min(100) as u8,
+        speed: speed.map(|s| s.replace('\u{a0}', " ")),
+    })
 }
 
 /// The message of an `error: ...` / `Error: ...` line.
@@ -390,6 +394,64 @@ mod tests {
             parse_line("Uninstalling… ▉                     0%"),
             Event::Progress { percent: 0, speed: None }
         );
+    }
+
+    /// `LC_ALL=C.UTF-8 flatpak install -y --user flathub io.github.fragglet.sdl_sopwith | cat`
+    /// (flatpak 1.18.6), captured verbatim.
+    #[test]
+    fn real_install_output() {
+        let text = include_str!("../tests/fixtures/install-user-flathub.txt");
+        let events: Vec<Event> =
+            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
+        let steps: Vec<_> = events.iter().filter(|e| matches!(e, Event::Step { .. })).collect();
+        assert_eq!(steps, [&step(1, 1, "Installing…")]);
+        let percents: Vec<u8> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progress { percent, .. } => Some(*percent),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(percents, [0, 0, 11, 21, 74, 100]);
+        // The speed has no non-breaking space left in it.
+        assert!(events.contains(&Event::Progress { percent: 100, speed: Some("125.0 kB/s".into()) }));
+        // Nothing but the preamble and the footer is left as a log line.
+        let logs: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Log(l) => Some(l.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(logs.last(), Some(&"Installation complete."));
+        assert!(logs.iter().all(|l| !l.contains('%') || !l.contains('…') || l.starts_with("Looking")));
+    }
+
+    /// Two refs in one command: `Installing 1/2…`, then `Installing 2/2…`, each with its bar.
+    #[test]
+    fn real_install_output_with_two_refs() {
+        let text = include_str!("../tests/fixtures/install-user-two-refs.txt");
+        let events: Vec<Event> =
+            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
+        let steps: Vec<&Event> = events.iter().filter(|e| matches!(e, Event::Step { .. })).collect();
+        assert_eq!(steps, [&step(1, 2, "Installing 1/2…"), &step(2, 2, "Installing 2/2…")]);
+        let progress = events.iter().filter(|e| matches!(e, Event::Progress { .. })).count();
+        assert_eq!(progress, 7);
+        assert!(events.contains(&Event::Progress { percent: 29, speed: None }));
+    }
+
+    /// `flatpak update -y --user <id>`: `Updating…`, bars, then `Updates complete.`.
+    #[test]
+    fn real_update_output() {
+        let text = include_str!("../tests/fixtures/update-user.txt");
+        let events: Vec<Event> =
+            text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect();
+        assert!(events.contains(&step(1, 1, "Updating…")));
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Progress { percent: 100, .. })).count(), 2);
+        assert_eq!(events.last(), Some(&Event::Log("Updates complete.".into())));
+        // The `remote-ls --updates` row of the same ref, in the user installation.
+        let u = parse_update("app/io.github.fragglet.sdl_sopwith/x86_64/stable\tflathub\t145.9\u{a0}kB", Scope::User).unwrap();
+        assert_eq!((u.id.as_str(), u.branch.as_str(), u.download_size), ("io.github.fragglet.sdl_sopwith", "stable", Some(145_900)));
     }
 
     #[test]

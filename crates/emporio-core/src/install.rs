@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::keyfile::KeyFile;
-use crate::{InstalledRef, Installation, RefKind, Remote, Result, Scope};
+use crate::{App, Icon, InstalledRef, Installation, RefKind, Remote, Result, Scope};
 
 const FLATPAK_INFO: &str = ".flatpak-info";
 const SYSTEM_DIR: &str = "var/lib/flatpak";
@@ -128,6 +128,43 @@ fn read_ref(
         commit,
         runtime,
         installed_size: None,
+    })
+}
+
+/// Icon sizes tried for an exported icon, best first.
+const ICON_DIRS: [&str; 4] = ["128x128", "scalable", "256x256", "64x64"];
+
+/// A minimal [`App`] for an installed app whose remote has no appstream, from the
+/// `[Desktop Entry]` (`Name`, `Comment`, `Icon`) and icon that flatpak exported into
+/// `active/export/share`. `None` when the app has no desktop file.
+pub fn desktop_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
+    if r.kind != RefKind::App {
+        return None;
+    }
+    let export = installation.path.join("app").join(&r.id).join(&r.arch).join(&r.branch).join("active/export/share");
+    let text = fs::read_to_string(export.join("applications").join(format!("{}.desktop", r.id))).ok()?;
+    let keyfile = KeyFile::parse(&text);
+    let get = |key: &str| keyfile.get("Desktop Entry", key).filter(|v| !v.is_empty());
+    let icon = get("Icon").and_then(|icon| {
+        let hicolor = export.join("icons/hicolor");
+        let direct = Path::new(icon);
+        if direct.is_absolute() {
+            return direct.is_file().then(|| direct.to_path_buf());
+        }
+        ICON_DIRS
+            .iter()
+            .flat_map(|size| ["png", "svg"].map(|ext| hicolor.join(size).join("apps").join(format!("{icon}.{ext}"))))
+            .find(|p| p.is_file())
+    });
+    Some(App {
+        id: r.id.clone(),
+        name: get("Name").unwrap_or(&r.id).to_string(),
+        summary: get("Comment").unwrap_or_default().to_string(),
+        icon: icon.map(Icon::Local),
+        bundle: Some(r.flatpak_ref()),
+        runtime: r.runtime.clone(),
+        remote: r.origin.clone(),
+        ..App::default()
     })
 }
 
@@ -280,6 +317,35 @@ mod tests {
         assert_eq!(runtime.kind, RefKind::Runtime);
         assert_eq!(runtime.origin, "");
         assert_eq!(runtime.runtime, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_file_describes_an_app_without_appstream() {
+        let root = scratch("desktop");
+        let branch = root.join("app/org.x.App/x86_64/stable");
+        let share = branch.join("abc/export/share");
+        fs::create_dir_all(share.join("applications")).unwrap();
+        fs::create_dir_all(share.join("icons/hicolor/64x64/apps")).unwrap();
+        fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
+        symlink("abc", branch.join("active")).unwrap();
+        fs::write(
+            share.join("applications/org.x.App.desktop"),
+            "[Desktop Entry]\nName=X App\nName[it]=App X\nComment=Does x\nIcon=org.x.App\nExec=x\n",
+        )
+        .unwrap();
+        fs::write(share.join("icons/hicolor/64x64/apps/org.x.App.png"), b"png").unwrap();
+        fs::write(share.join("icons/hicolor/scalable/apps/org.x.App.svg"), b"svg").unwrap();
+        let inst = Installation { scope: Scope::User, path: root.clone() };
+        let r = installed(&inst).unwrap().remove(0);
+        let app = desktop_app(&inst, &r).unwrap();
+        assert_eq!((app.name.as_str(), app.summary.as_str()), ("X App", "Does x"));
+        // `scalable` is preferred over `64x64`.
+        assert_eq!(app.icon, Some(Icon::Local(branch.join("active/export/share/icons/hicolor/scalable/apps/org.x.App.svg"))));
+
+        // No desktop file: nothing to show.
+        fs::remove_file(share.join("applications/org.x.App.desktop")).unwrap();
+        assert!(desktop_app(&inst, &r).is_none());
         fs::remove_dir_all(root).unwrap();
     }
 }

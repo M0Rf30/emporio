@@ -1,0 +1,11 @@
+Looking for updates…
+
+
+ 1.	   	io.github.fragglet.sdl_sopwith	stable	u	flathub	< 145.9 kB
+
+
+Updating…
+Updating…                        0%  0 bytes/s
+Updating… ████████████████████ 100%
+Updating… ████████████████████ 100%
+Updates complete.

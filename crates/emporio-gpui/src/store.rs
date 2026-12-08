@@ -93,6 +93,8 @@ pub struct Store {
     /// Main categories with app counts, most populated first.
     pub categories: Vec<(String, usize)>,
     pub installed: Vec<InstalledRef>,
+    /// Installed apps described by their exported `.desktop` file, for those the catalog lacks.
+    local: HashMap<String, App>,
     pub updates: Vec<Update>,
     pub updates_checking: bool,
     /// A reload was requested while one was running.
@@ -147,6 +149,7 @@ impl Store {
         let (reload_tx, mut reload_rx) = mpsc::unbounded();
         let mut store = Store {
             installations: Vec::new(),
+            local: HashMap::new(),
             remotes: Vec::new(),
             catalog: Arc::new(Catalog::default()),
             catalog_loading: true,
@@ -418,7 +421,7 @@ impl Store {
             let installed = installed.await;
             let flatpak = flatpak.await;
             this.update(cx, |s, cx| {
-                s.installed = installed;
+                (s.installed, s.local) = installed;
                 s.flatpak = flatpak;
                 s.ready = true;
                 s.reload_updates(cx);
@@ -445,7 +448,7 @@ impl Store {
         cx.spawn(async move |this, cx| {
             let installed = cx.background_executor().spawn(async move { read_installed(&installations) }).await;
             this.update(cx, |s, cx| {
-                s.installed = installed;
+                (s.installed, s.local) = installed;
                 cx.notify();
             })
             .ok();
@@ -557,7 +560,7 @@ impl Store {
         if matches!(self.apps.get(id), Some(Load::Ready(_) | Load::Loading)) {
             return;
         }
-        if let Some(app) = self.catalog.get(id) {
+        if let Some(app) = self.known_app(id) {
             self.apps.insert(id.to_string(), Load::Ready(Arc::new(app.clone())));
             return;
         }
@@ -622,7 +625,12 @@ impl Store {
 
     /// Display name of an installed or updatable id: the catalog name, else the id.
     pub fn name_of(&self, id: &str) -> String {
-        self.catalog.get(id).map_or_else(|| id.to_string(), |a| a.name.clone())
+        self.known_app(id).map_or_else(|| id.to_string(), |a| a.name.clone())
+    }
+
+    /// The catalog entry of `id`, else what the installed app's own `.desktop` file says.
+    pub fn known_app(&self, id: &str) -> Option<&App> {
+        self.catalog.get(id).or_else(|| self.local.get(id))
     }
 
     pub fn launch(&mut self, id: &str, scope: Scope, cx: &mut Context<Self>) {
@@ -779,14 +787,20 @@ impl Store {
     }
 }
 
-fn read_installed(installations: &[Installation]) -> Vec<InstalledRef> {
-    installations
-        .iter()
-        .flat_map(|i| {
-            install::installed(i).unwrap_or_else(|e| {
-                log::warn!("installed refs of {}: {e}", i.path.display());
-                Vec::new()
-            })
-        })
-        .collect()
+fn read_installed(installations: &[Installation]) -> (Vec<InstalledRef>, HashMap<String, App>) {
+    let mut refs = Vec::new();
+    let mut local = HashMap::new();
+    for installation in installations {
+        let found = install::installed(installation).unwrap_or_else(|e| {
+            log::warn!("installed refs of {}: {e}", installation.path.display());
+            Vec::new()
+        });
+        for r in &found {
+            if let Some(app) = install::desktop_app(installation, r) {
+                local.entry(r.id.clone()).or_insert(app);
+            }
+        }
+        refs.extend(found);
+    }
+    (refs, local)
 }

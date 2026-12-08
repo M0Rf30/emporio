@@ -94,7 +94,7 @@ fn status(job: &Job) -> String {
 impl Emporio {
     fn ref_icon(&mut self, id: &str, name: &str, cx: &mut Context<Self>, t: &Theme) -> AnyElement {
         let path = self.store.update(cx, |s, cx| {
-            let icon = s.catalog.get(id).and_then(|a| a.icon.clone());
+            let icon = s.known_app(id).and_then(|a| a.icon.clone());
             s.icon(icon.as_ref(), cx)
         });
         widgets::app_icon(path, name, 44.0, t)
@@ -107,7 +107,7 @@ impl Emporio {
         let mut refs: Vec<_> = store.installed.iter().filter(|r| show_runtimes || r.kind == RefKind::App).cloned().collect();
         refs.sort_by_key(|r| (r.kind == RefKind::Runtime, store.name_of(&r.id).to_lowercase()));
         let ready = store.ready;
-        let in_catalog: Vec<bool> = refs.iter().map(|r| store.catalog.get(&r.id).is_some()).collect();
+        let in_catalog: Vec<bool> = refs.iter().map(|r| store.known_app(&r.id).is_some()).collect();
         let states: Vec<_> = refs.iter().map(|r| (store.job_for(&r.id).map(status_of), store.update_for(&r.id).is_some())).collect();
         let names: Vec<String> = refs.iter().map(|r| store.name_of(&r.id)).collect();
 

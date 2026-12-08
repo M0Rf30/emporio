@@ -1,0 +1,19 @@
+Looking for matches…
+
+io.github.fragglet.sdl_sopwith permissions:
+    ipc	network	fallback-x11	pulseaudio	wayland
+    x11	dri
+
+
+
+ 1.	   	io.github.fragglet.sdl_sopwith	stable	i	flathub	< 145.9 kB
+
+
+Installing…
+Installing…                        0%  0 bytes/s
+Installing…                        0%
+Installing… ██▏                   11%
+Installing… ████▏                 21%  18.0 kB/s
+Installing… ██████████████▊       74%  87.1 kB/s
+Installing… ████████████████████ 100%  125.0 kB/s
+Installation complete.
