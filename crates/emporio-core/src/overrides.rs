@@ -44,12 +44,12 @@ pub enum Flag {
 impl Flag {
     pub const ALL: [Flag; 4] = [Flag::Shared, Flag::Sockets, Flag::Devices, Flag::Features];
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Flag::Shared => "Share",
-            Flag::Sockets => "Sockets",
-            Flag::Devices => "Devices",
-            Flag::Features => "Features",
+            Flag::Shared => crate::fl!("core-flag-shared"),
+            Flag::Sockets => crate::fl!("core-flag-sockets"),
+            Flag::Devices => crate::fl!("core-flag-devices"),
+            Flag::Features => crate::fl!("core-flag-features"),
         }
     }
 
@@ -63,41 +63,47 @@ impl Flag {
     }
 
     /// The names flatpak knows, with a description, in the order the editor lists them.
-    pub fn known(self) -> &'static [(&'static str, &'static str)] {
+    pub fn known(self) -> Vec<(&'static str, String)> {
         match self {
-            Flag::Shared => &[
-                ("network", "Network"),
-                ("ipc", "Inter-process communication"),
+            Flag::Shared => vec![
+                ("network", crate::fl!("core-known-shared-network")),
+                ("ipc", crate::fl!("core-known-shared-ipc")),
             ],
-            Flag::Sockets => &[
-                ("wayland", "Wayland windowing system"),
-                ("x11", "X11 windowing system"),
-                ("fallback-x11", "X11 when Wayland is not available"),
-                ("pulseaudio", "PulseAudio sound server"),
-                ("session-bus", "Whole D-Bus session bus"),
-                ("system-bus", "Whole D-Bus system bus"),
-                ("ssh-auth", "Secure Shell agent"),
-                ("gpg-agent", "GPG agent"),
-                ("pcsc", "Smart cards"),
-                ("cups", "Printing system"),
-                ("inherit-wayland-socket", "Inherit the Wayland socket"),
+            Flag::Sockets => vec![
+                ("wayland", crate::fl!("core-known-sockets-wayland")),
+                ("x11", crate::fl!("core-known-sockets-x11")),
+                (
+                    "fallback-x11",
+                    crate::fl!("core-known-sockets-fallback-x11"),
+                ),
+                ("pulseaudio", crate::fl!("core-known-sockets-pulseaudio")),
+                ("session-bus", crate::fl!("core-known-sockets-session-bus")),
+                ("system-bus", crate::fl!("core-known-sockets-system-bus")),
+                ("ssh-auth", crate::fl!("core-known-sockets-ssh-auth")),
+                ("gpg-agent", crate::fl!("core-known-sockets-gpg-agent")),
+                ("pcsc", crate::fl!("core-known-sockets-pcsc")),
+                ("cups", crate::fl!("core-known-sockets-cups")),
+                (
+                    "inherit-wayland-socket",
+                    crate::fl!("core-known-sockets-inherit-wayland-socket"),
+                ),
             ],
-            Flag::Devices => &[
-                ("dri", "GPU acceleration"),
-                ("input", "Input devices"),
-                ("usb", "USB devices"),
-                ("kvm", "Virtualization"),
-                ("shm", "Shared memory"),
-                ("all", "All devices, cameras included"),
+            Flag::Devices => vec![
+                ("dri", crate::fl!("core-known-devices-dri")),
+                ("input", crate::fl!("core-known-devices-input")),
+                ("usb", crate::fl!("core-known-devices-usb")),
+                ("kvm", crate::fl!("core-known-devices-kvm")),
+                ("shm", crate::fl!("core-known-devices-shm")),
+                ("all", crate::fl!("core-known-devices-all")),
             ],
-            Flag::Features => &[
-                ("devel", "Development system calls, such as ptrace"),
-                ("multiarch", "Programs for other architectures"),
-                ("bluetooth", "Bluetooth"),
-                ("canbus", "Controller Area Network bus"),
+            Flag::Features => vec![
+                ("devel", crate::fl!("core-known-features-devel")),
+                ("multiarch", crate::fl!("core-known-features-multiarch")),
+                ("bluetooth", crate::fl!("core-known-features-bluetooth")),
+                ("canbus", crate::fl!("core-known-features-canbus")),
                 (
                     "per-app-dev-shm",
-                    "Shared memory with the app's other instances",
+                    crate::fl!("core-known-features-per-app-dev-shm"),
                 ),
             ],
         }
@@ -112,10 +118,10 @@ pub enum Bus {
 }
 
 impl Bus {
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Bus::Session => "Session bus",
-            Bus::System => "System bus",
+            Bus::Session => crate::fl!("core-bus-session"),
+            Bus::System => crate::fl!("core-bus-system"),
         }
     }
 
@@ -354,7 +360,7 @@ impl Context {
 pub struct FlagRow {
     pub name: String,
     /// Description of a name flatpak documents.
-    pub label: Option<&'static str>,
+    pub label: Option<String>,
     /// Granted without the user's file.
     pub default: bool,
     /// Granted with it.
@@ -470,10 +476,10 @@ impl Editor {
 
     pub fn flag_rows(&self, flag: Flag) -> Vec<FlagRow> {
         let merged = self.merged();
-        let mut names: Vec<(String, Option<&'static str>)> = flag
+        let mut names: Vec<(String, Option<String>)> = flag
             .known()
             .iter()
-            .map(|(name, label)| (name.to_string(), Some(*label)))
+            .map(|(name, label)| (name.to_string(), Some(label.clone())))
             .collect();
         let extra: std::collections::BTreeSet<&String> = self
             .base
@@ -683,20 +689,20 @@ fn no_parent_dirs(path: &str) -> bool {
 
 /// A filesystem entry as typed (`~/Games`, `/mnt/data:ro`, `xdg-download/x:create`),
 /// normalized like flatpak stores it. Without a mode the path is read and write.
-pub fn parse_path(text: &str) -> std::result::Result<(String, FsMode), &'static str> {
+pub fn parse_path(text: &str) -> std::result::Result<(String, FsMode), String> {
     let text = text.trim();
     let (path, mode) = match text.rsplit_once(':') {
         Some((path, mode)) => (
             path,
-            permissions::parse_mode(mode).ok_or("the mode after ':' must be ro, rw or create")?,
+            permissions::parse_mode(mode).ok_or_else(|| crate::fl!("core-parse-mode"))?,
         ),
         None => (text, FsMode::ReadWrite),
     };
     if !clean_text(path) || path.contains(':') {
-        return Err("a path cannot be empty or contain ';', ':' or control characters");
+        return Err(crate::fl!("core-parse-path-chars"));
     }
     if !no_parent_dirs(path) {
-        return Err("a path cannot contain '..'");
+        return Err(crate::fl!("core-parse-path-parent"));
     }
     let head = path.split('/').next().unwrap_or_default();
     let valid = path.starts_with('/')
@@ -705,13 +711,13 @@ pub fn parse_path(text: &str) -> std::result::Result<(String, FsMode), &'static 
         || ["host", "host-os", "host-etc"].contains(&path)
         || XDG_DIRS.contains(&head);
     if !valid {
-        return Err("use an absolute path, ~/…, home, host, host-os, host-etc or xdg-…");
+        return Err(crate::fl!("core-parse-path-form"));
     }
     Ok((normalize_path(path), mode))
 }
 
 /// A D-Bus name, or a prefix ending in `.*`.
-pub fn parse_bus_name(text: &str) -> std::result::Result<String, &'static str> {
+pub fn parse_bus_name(text: &str) -> std::result::Result<String, String> {
     let name = text.trim();
     let elements: Vec<&str> = name.split('.').collect();
     let last = elements.len() - 1;
@@ -727,33 +733,33 @@ pub fn parse_bus_name(text: &str) -> std::result::Result<String, &'static str> {
     if valid {
         Ok(name.to_string())
     } else {
-        Err("a bus name looks like org.example.Name, or org.example.* for a prefix")
+        Err(crate::fl!("core-parse-bus-name"))
     }
 }
 
 /// `NAME=value` (an empty value is allowed).
-pub fn parse_env(text: &str) -> std::result::Result<(String, String), &'static str> {
+pub fn parse_env(text: &str) -> std::result::Result<(String, String), String> {
     let (name, value) = text
         .trim()
         .split_once('=')
-        .ok_or("write the variable as NAME=value")?;
+        .ok_or_else(|| crate::fl!("core-parse-env-form"))?;
     let valid_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !valid_name {
-        return Err("a variable name has letters, digits and '_', and no leading digit");
+        return Err(crate::fl!("core-parse-env-name"));
     }
     if value.chars().any(char::is_control) {
-        return Err("a value cannot contain control characters");
+        return Err(crate::fl!("core-parse-env-value"));
     }
     Ok((name.to_string(), value.to_string()))
 }
 
 /// A path relative to the sandbox's home (`.mozilla`, `Games/saves`).
-pub fn parse_persistent(text: &str) -> std::result::Result<String, &'static str> {
+pub fn parse_persistent(text: &str) -> std::result::Result<String, String> {
     let path = text.trim().trim_end_matches('/');
     if !clean_text(path) || path.starts_with('/') || path.starts_with('~') || !no_parent_dirs(path)
     {
-        return Err("a persistent path is relative to the home folder, without '..' or ';'");
+        return Err(crate::fl!("core-parse-persistent"));
     }
     Ok(path.to_string())
 }
@@ -785,28 +791,41 @@ impl Grant {
     pub fn label(&self) -> String {
         match self {
             Grant::Flag { flag, name } => {
-                match flag.known().iter().find(|(known, _)| known == name) {
-                    Some((_, label)) => format!("{label} ({name})"),
-                    None => format!("{}: {name}", flag.title()),
+                match flag.known().into_iter().find(|(known, _)| known == name) {
+                    Some((_, label)) => {
+                        crate::fl!("core-grant-named", label = label, name = name.as_str())
+                    }
+                    None => crate::fl!(
+                        "core-grant-flag-other",
+                        group = flag.title(),
+                        name = name.as_str()
+                    ),
                 }
             }
             Grant::Path { path, old, new } => {
-                let access = match new {
-                    FsMode::ReadOnly => "read",
-                    _ => "read and write",
-                };
-                match old {
-                    Some(_) => format!("{}: write access", path_label(path)),
-                    None => format!("{}: {access}", path_label(path)),
+                let path = path_label(path);
+                match (old, new) {
+                    (Some(_), _) => crate::fl!("core-grant-path-write", path = path),
+                    (None, FsMode::ReadOnly) => crate::fl!("core-grant-path-read", path = path),
+                    (None, _) => crate::fl!("core-grant-path-read-write", path = path),
                 }
             }
-            Grant::Bus { bus, name, new, .. } => {
-                format!(
-                    "{name} on the {} ({})",
-                    bus.title().to_lowercase(),
-                    new.as_str()
-                )
-            }
+            Grant::Bus { bus, name, new, .. } => match bus {
+                Bus::Session => {
+                    crate::fl!(
+                        "core-grant-bus-session",
+                        name = name.as_str(),
+                        policy = new.as_str()
+                    )
+                }
+                Bus::System => {
+                    crate::fl!(
+                        "core-grant-bus-system",
+                        name = name.as_str(),
+                        policy = new.as_str()
+                    )
+                }
+            },
         }
     }
 }

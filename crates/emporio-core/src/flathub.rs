@@ -367,7 +367,7 @@ impl From<AppJson> for App {
             eol: a.is_eol.unwrap_or(false).then(|| {
                 a.eol_reason
                     .filter(|r| !r.is_empty())
-                    .unwrap_or_else(|| "No longer maintained".to_string())
+                    .unwrap_or_else(|| crate::fl!("core-eol-default"))
             }),
         }
     }

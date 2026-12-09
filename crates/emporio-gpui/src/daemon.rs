@@ -67,24 +67,6 @@ pub enum Parsed {
     Version,
 }
 
-pub const USAGE: &str = "\
-Usage: emporio [OPTION...] [PATH|URI...]
-
-A Flatpak app store.
-
-Arguments:
-  PATH|URI        a .flatpakref or .flatpak file, a .flatpakref URL (https://, flatpak+https://),
-                  or appstream:ID
-
-Options:
-  --no-window     run in the background without opening a window
-  --search QUERY  open the window on the results for QUERY
-  -h, --help      show this help
-  --version       show the version
-
-An already running instance receives the arguments and the new process exits.
-";
-
 impl Cli {
     /// Relative paths are resolved against `cwd`, since the instance that gets them
     /// runs elsewhere.
@@ -99,10 +81,20 @@ impl Cli {
                     "-h" | "--help" => return Ok(Parsed::Help),
                     "--version" => return Ok(Parsed::Version),
                     "--no-window" => cli.no_window = true,
-                    "--search" => cli.search = Some(args.next().ok_or("--search needs a query")?),
+                    "--search" => {
+                        cli.search = Some(
+                            args.next()
+                                .ok_or_else(|| emporio_core::fl!("shell-cli-search-needs-query"))?,
+                        )
+                    }
                     _ => match arg.strip_prefix("--search=") {
                         Some(query) => cli.search = Some(query.to_string()),
-                        None => return Err(format!("unknown option {arg}")),
+                        None => {
+                            return Err(emporio_core::fl!(
+                                "shell-cli-unknown-option",
+                                option = arg.clone()
+                            ));
+                        }
                     },
                 }
             } else {
@@ -358,24 +350,11 @@ pub struct Notifier {
 
 /// Title and body of the "updates available" notification.
 pub fn updates_message(new: usize, total: usize) -> (String, String) {
-    let plural = |n: usize, one: &str, many: &str| {
-        if n == 1 {
-            one.to_string()
-        } else {
-            format!("{n} {many}")
-        }
-    };
-    let summary = "Updates available".to_string();
+    let summary = emporio_core::fl!("shell-notify-title");
     let body = if new == total {
-        format!(
-            "{} can be updated.",
-            plural(total, "One application", "applications")
-        )
+        emporio_core::fl!("shell-notify-all-new", count = total)
     } else {
-        format!(
-            "{} new, {total} in total can be updated.",
-            plural(new, "One update is", "updates are")
-        )
+        emporio_core::fl!("shell-notify-some-new", new = new, total = total)
     };
     (summary, body)
 }

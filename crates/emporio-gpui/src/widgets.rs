@@ -14,7 +14,9 @@ use gpui::{
 use crate::theme::{FONT, FiguresExt, Theme, clear, metric, text, weight};
 
 /// Shown on every action while the `flatpak` binary is missing.
-pub const NO_FLATPAK: &str = "flatpak not found";
+pub fn no_flatpak() -> String {
+    emporio_core::fl!("shell-no-flatpak")
+}
 
 /// `c` with its alpha replaced.
 pub fn alpha(mut c: Rgba, a: f32) -> Rgba {
@@ -240,40 +242,31 @@ pub enum TagState {
     Failed,
 }
 
-fn ordinal(n: usize) -> String {
-    let suffix = match (n % 10, n % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{n}{suffix}")
-}
-
 impl TagState {
     /// Short forms at `Sm`, long forms above; never more than three words.
     pub fn label(self, size: TagSize) -> String {
         match self {
-            Self::Get { .. } => "Get".into(),
-            Self::Install { .. } => "Install".into(),
-            Self::Open => "Open".into(),
-            Self::Update { .. } => "Update".into(),
+            Self::Get { .. } => emporio_core::fl!("shell-tag-get"),
+            Self::Install { .. } => emporio_core::fl!("shell-tag-install"),
+            Self::Open => emporio_core::fl!("shell-tag-open"),
+            Self::Update { .. } => emporio_core::fl!("shell-tag-update"),
             Self::Installing { percent, updating } => {
                 if matches!(size, TagSize::Sm | TagSize::Md) {
                     format!("{percent}%")
                 } else if updating {
-                    format!("Updating {percent}%")
+                    emporio_core::fl!("shell-tag-updating", percent = percent)
                 } else {
-                    format!("Installing {percent}%")
+                    emporio_core::fl!("shell-tag-installing", percent = percent)
                 }
             }
-            Self::Removing => "Removing…".into(),
+            Self::Removing => emporio_core::fl!("shell-tag-removing"),
             Self::Queued { position } => match position {
-                Some(n) if size == TagSize::Xl => format!("Queued · {}", ordinal(n)),
-                _ => "Queued".into(),
+                Some(n) if size == TagSize::Xl => {
+                    emporio_core::fl!("shell-tag-queued-position", position = n)
+                }
+                _ => emporio_core::fl!("shell-tag-queued"),
             },
-            Self::Failed => "Retry".into(),
+            Self::Failed => emporio_core::fl!("shell-tag-retry"),
         }
     }
 
@@ -896,7 +889,7 @@ pub fn see_all(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
             .text_color(t.fg_2)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .child("See all")
+            .child(emporio_core::fl!("shell-see-all"))
             .child(icon("chevron-right", 14., t.muted)),
         t,
     )
@@ -1086,7 +1079,9 @@ pub fn bytes(n: u64) -> String {
     if unit == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", UNITS[unit])
+        format!("{v:.1}", v = v).replace('.', &emporio_core::fl!("shell-decimal-separator"))
+            + " "
+            + UNITS[unit]
     }
 }
 
@@ -1109,14 +1104,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordinals() {
-        let got: Vec<_> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 103].map(ordinal).into();
-        assert_eq!(
-            got,
-            [
-                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd"
-            ]
-        );
+    fn queue_position_shows_on_the_largest_tag_only() {
+        let queued = TagState::Queued { position: Some(3) };
+        assert_eq!(queued.label(TagSize::Xl), "Queued · #3");
+        assert_eq!(queued.label(TagSize::Lg), "Queued");
     }
 
     #[test]
@@ -1128,10 +1119,6 @@ mod tests {
         assert_eq!(s.label(TagSize::Sm), "42%");
         assert_eq!(s.label(TagSize::Md), "42%");
         assert_eq!(s.label(TagSize::Lg), "Updating 42%");
-        assert_eq!(
-            TagState::Queued { position: Some(3) }.label(TagSize::Xl),
-            "Queued · 3rd"
-        );
         assert_eq!(
             TagState::Queued { position: Some(3) }.label(TagSize::Sm),
             "Queued"

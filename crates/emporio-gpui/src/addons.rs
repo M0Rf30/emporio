@@ -142,7 +142,7 @@ impl Emporio {
                         addon.id.clone(),
                         r.branch.clone(),
                         r.scope,
-                        format!("Removing {}", addon.name),
+                        emporio_core::fl!("page-job-removing", name = addon.name.as_str()),
                     );
                     div()
                         .flex()
@@ -157,12 +157,12 @@ impl Emporio {
                                 .font_weight(weight::MEDIUM)
                                 .text_color(t.success)
                                 .child(widgets::icon("check", 14., t.success))
-                                .child("Installed"),
+                                .child(emporio_core::fl!("page-addons-installed")),
                         )
                         .child(
                             widgets::button(
                                 ("addon-remove", ix),
-                                "Remove",
+                                &emporio_core::fl!("page-addons-remove"),
                                 Kind::Ghost,
                                 blocked.clone(),
                                 t,
@@ -186,9 +186,9 @@ impl Emporio {
                 (None, None) => {
                     let disabled = blocked.clone().or_else(|| {
                         dest.is_none().then(|| {
-                            SharedString::from(format!(
-                                "The remote “{}” is not configured",
-                                addon.remote
+                            SharedString::from(emporio_core::fl!(
+                                "page-remote-missing",
+                                remote = addon.remote.as_str()
                             ))
                         })
                     });
@@ -205,21 +205,30 @@ impl Emporio {
                             let (id, branch, title) = (
                                 addon.id.clone(),
                                 addon.branch().to_string(),
-                                format!("Installing {}", addon.name),
+                                emporio_core::fl!(
+                                    "page-job-installing",
+                                    name = addon.name.as_str()
+                                ),
                             );
                             let arch = addon.arch().unwrap_or(arch).to_string();
-                            widgets::with_tooltip(tag, format!("Install {}", addon.name))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let op = Op::InstallRuntime {
-                                        remote: remote.clone(),
-                                        id: id.clone(),
-                                        arch: arch.clone(),
-                                        branch: branch.clone(),
-                                        scope,
-                                    };
-                                    this.enqueue(op, title.clone(), cx);
-                                }))
-                                .into_any_element()
+                            widgets::with_tooltip(
+                                tag,
+                                emporio_core::fl!(
+                                    "page-addons-install",
+                                    name = addon.name.as_str()
+                                ),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let op = Op::InstallRuntime {
+                                    remote: remote.clone(),
+                                    id: id.clone(),
+                                    arch: arch.clone(),
+                                    branch: branch.clone(),
+                                    scope,
+                                };
+                                this.enqueue(op, title.clone(), cx);
+                            }))
+                            .into_any_element()
                         }
                         None => tag.into_any_element(),
                     }
@@ -270,9 +279,9 @@ impl Emporio {
         let mut section = div().flex().flex_col().gap_2().child(list);
         if hidden > 0 || all {
             let label = if all {
-                "Show fewer".to_string()
+                emporio_core::fl!("page-addons-show-fewer")
             } else {
-                format!("Show all {} add-ons", chosen.len())
+                emporio_core::fl!("page-addons-show-all", count = (chosen.len() as u64))
             };
             section = section.child(div().flex().child(
                 widgets::button("addons-toggle", &label, Kind::Ghost, None, t).on_click(
@@ -285,6 +294,9 @@ impl Emporio {
                 ),
             ));
         }
-        Some(self.block("Add-ons", section, t).into_any_element())
+        Some(
+            self.block(&emporio_core::fl!("page-addons"), section, t)
+                .into_any_element(),
+        )
     }
 }

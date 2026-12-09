@@ -286,7 +286,10 @@ impl Emporio {
                 Ok(Err(e)) => {
                     this.update(cx, |this, cx| {
                         this.store.update(cx, |s, cx| {
-                            s.notice = Some(format!("Could not open the file chooser: {e}"));
+                            s.notice = Some(emporio_core::fl!(
+                                "shell-file-chooser-failed",
+                                error = e.to_string()
+                            ));
                             cx.notify();
                         })
                     })
@@ -313,7 +316,7 @@ impl Emporio {
         match file {
             Some(path) => self.open_flatpakref(Source::Path(path.clone()), cx),
             None => self.store.update(cx, |s, cx| {
-                s.notice = Some("Drop a .flatpakref or .flatpak file to install it.".into());
+                s.notice = Some(emporio_core::fl!("shell-drop-file"));
                 cx.notify();
             }),
         }
@@ -357,7 +360,7 @@ impl Emporio {
     /// Why actions are unavailable, if they are.
     pub fn blocked(&self, cx: &App) -> Option<gpui::SharedString> {
         let s = self.store.read(cx);
-        (s.ready && !s.flatpak).then(|| widgets::NO_FLATPAK.into())
+        (s.ready && !s.flatpak).then(|| widgets::no_flatpak().into())
     }
 
     /// Card columns and card width for the current window width.

@@ -94,16 +94,15 @@ impl Callback {
             Some((head, query)) => (head, query),
             None if input.contains('=') => ("", input),
             None => {
-                return Err(Error::Auth(
-                    "Paste the whole address of the page the browser ended on.".into(),
-                ));
+                return Err(Error::Auth(crate::fl!("core-auth-paste-address")));
             }
         };
         if let Some((_, rest)) = head.split_once("://") {
             let host = rest.split(['/', ':']).next().unwrap_or_default();
             if host != REDIRECT_HOST && !host.ends_with(&format!(".{REDIRECT_HOST}")) {
-                return Err(Error::Auth(format!(
-                    "That address is not on {REDIRECT_HOST}."
+                return Err(Error::Auth(crate::fl!(
+                    "core-auth-wrong-host",
+                    host = REDIRECT_HOST
                 )));
             }
         }
@@ -119,13 +118,17 @@ impl Callback {
             *slot = Some(percent_decode(value));
         }
         if let Some(error) = error.filter(|e| !e.is_empty()) {
-            return Err(Error::Auth(format!(
-                "The provider refused the sign-in ({error})."
+            return Err(Error::Auth(crate::fl!(
+                "core-auth-refused",
+                error = error.as_str()
             )));
         }
-        match (code.filter(|c| !c.is_empty()), state.filter(|s| !s.is_empty())) {
+        match (
+            code.filter(|c| !c.is_empty()),
+            state.filter(|s| !s.is_empty()),
+        ) {
             (Some(code), Some(state)) => Ok(Callback { code, state }),
-            _ => Err(Error::Auth("That address has no sign-in code. Paste the one the browser shows after you allowed access.".into())),
+            _ => Err(Error::Auth(crate::fl!("core-auth-no-code"))),
         }
     }
 }
@@ -323,7 +326,7 @@ fn parse_user(body: &str) -> Result<User> {
         .displayname
         .filter(|n| !n.is_empty())
         .or_else(|| login.clone())
-        .unwrap_or_else(|| "Flathub user".to_string());
+        .unwrap_or_else(|| crate::fl!("core-auth-default-name"));
     Ok(User {
         name,
         login,
@@ -338,14 +341,12 @@ fn parse_redirect(body: &str) -> Result<(String, String)> {
     let url = json
         .get("redirect")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Auth("Flathub sent no provider address.".into()))?;
+        .ok_or_else(|| Error::Auth(crate::fl!("core-auth-no-provider")))?;
     if !url.starts_with("https://") {
-        return Err(Error::Auth(
-            "Flathub sent an unexpected provider address.".into(),
-        ));
+        return Err(Error::Auth(crate::fl!("core-auth-bad-provider")));
     }
-    let state = query_param(url, "state")
-        .ok_or_else(|| Error::Auth("Flathub's provider address has no state.".into()))?;
+    let state =
+        query_param(url, "state").ok_or_else(|| Error::Auth(crate::fl!("core-auth-no-state")))?;
     Ok((url.to_string(), state))
 }
 
@@ -563,7 +564,7 @@ impl Account {
             // Written by an interrupted sign-in; verify() fills the user in.
             *self.lock() = Some(saved);
             return Restored::SignedIn(User {
-                name: "Flathub user".into(),
+                name: crate::fl!("core-auth-default-name"),
                 login: None,
                 avatar: None,
             });
@@ -651,7 +652,10 @@ impl Account {
         if reply.ok() {
             Ok(reply)
         } else {
-            Err(Error::Http(format!("Flathub: {}", reply.message())))
+            Err(Error::Http(crate::fl!(
+                "core-http-flathub",
+                detail = reply.message()
+            )))
         }
     }
 
@@ -666,7 +670,10 @@ impl Account {
             json: None,
         })?;
         if !reply.ok() {
-            return Err(Error::Http(format!("Flathub: {}", reply.message())));
+            return Err(Error::Http(crate::fl!(
+                "core-http-flathub",
+                detail = reply.message()
+            )));
         }
         reply.json()
     }
@@ -675,9 +682,9 @@ impl Account {
     /// open in the browser.
     pub fn begin(&self, provider: &Provider) -> Result<Pending> {
         if !valid_id(&provider.method) {
-            return Err(Error::Auth(format!(
-                "Unknown sign-in method “{}”.",
-                provider.method
+            return Err(Error::Auth(crate::fl!(
+                "core-auth-unknown-method",
+                method = provider.method.as_str()
             )));
         }
         let reply = self.client.send(&Call {
@@ -687,15 +694,13 @@ impl Account {
             json: None,
         })?;
         if !reply.ok() {
-            return Err(Error::Auth(format!(
-                "Flathub could not start the sign-in: {}",
-                reply.message()
+            return Err(Error::Auth(crate::fl!(
+                "core-auth-start-failed",
+                detail = reply.message()
             )));
         }
         let Some(CookieChange::Set(cookie, _)) = reply.cookie else {
-            return Err(Error::Auth(
-                "Flathub did not start a session for the sign-in.".into(),
-            ));
+            return Err(Error::Auth(crate::fl!("core-auth-no-session-start")));
         };
         let (url, state) = parse_redirect(&reply.body)?;
         Ok(Pending {
@@ -711,10 +716,7 @@ impl Account {
     pub fn complete(&self, pending: &Pending, pasted: &str) -> Result<User> {
         let callback = Callback::parse(pasted)?;
         if callback.state != pending.state {
-            return Err(Error::Auth(
-                "That address belongs to another sign-in. Start again and use the page that opens."
-                    .into(),
-            ));
+            return Err(Error::Auth(crate::fl!("core-auth-other-signin")));
         }
         let call = Call {
             method: "POST",
@@ -724,13 +726,13 @@ impl Account {
         };
         let reply = self.client.send(&call)?;
         if !reply.ok() {
-            return Err(Error::Auth(format!(
-                "Flathub refused the sign-in: {}",
-                reply.message()
+            return Err(Error::Auth(crate::fl!(
+                "core-auth-refused-detail",
+                detail = reply.message()
             )));
         }
         let Some(CookieChange::Set(session, max_age)) = reply.cookie else {
-            return Err(Error::Auth("Flathub did not return a session.".into()));
+            return Err(Error::Auth(crate::fl!("core-auth-no-session")));
         };
         let expires = max_age.map(|age| now() + age as i64);
         *self.lock() = Some(Saved {
@@ -740,9 +742,9 @@ impl Account {
         });
         match self.verify() {
             Ok(Some(user)) => Ok(user),
-            Ok(None) | Err(Error::Unauthorized) => Err(Error::Auth(
-                "Flathub did not accept the new session. Try again.".into(),
-            )),
+            Ok(None) | Err(Error::Unauthorized) => {
+                Err(Error::Auth(crate::fl!("core-auth-not-accepted")))
+            }
             Err(e) => {
                 self.forget();
                 Err(e)
@@ -770,7 +772,10 @@ impl Account {
     /// Bookmarks or un-bookmarks `app_id` (`POST …/add`, `DELETE …/remove`).
     pub fn set_favorite(&self, app_id: &str, bookmarked: bool) -> Result<()> {
         if !valid_id(app_id) {
-            return Err(Error::Parse(format!("invalid application id “{app_id}”")));
+            return Err(Error::Parse(crate::fl!(
+                "core-invalid-app-id",
+                app_id = app_id
+            )));
         }
         let (method, verb) = if bookmarked {
             ("POST", "add")

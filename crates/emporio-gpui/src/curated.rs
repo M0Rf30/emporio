@@ -77,8 +77,8 @@ impl Emporio {
         if !any && dist.curated.errors.is_empty() {
             body = body.child(widgets::empty_state(
                 "curated",
-                "Nothing is curated here yet.",
-                "Your distributor has not added any shelves to this page.",
+                &emporio_core::fl!("system-curated-empty"),
+                &emporio_core::fl!("system-curated-empty-hint"),
                 None,
                 t,
             ));
@@ -86,7 +86,10 @@ impl Emporio {
         let errors = dist.curated.errors.iter().map(|(path, error)| {
             widgets::banner(
                 Tone::Warn,
-                &format!("Couldn't read {}.", path.display()),
+                &emporio_core::fl!(
+                    "system-curated-read-failed",
+                    path = path.display().to_string()
+                ),
                 error,
                 Vec::new(),
                 PAGE_PAD,
@@ -98,7 +101,12 @@ impl Emporio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header("Curated", Vec::new(), t, cx))
+            .child(self.header(
+                &emporio_core::fl!("system-curated-title"),
+                Vec::new(),
+                t,
+                cx,
+            ))
             .children(errors)
             .child(
                 div()
@@ -225,8 +233,10 @@ impl Emporio {
                 let (scope, remote) = store
                     .install_target(app)
                     .map(|(scope, remote)| (scope, remote.to_string()))?;
-                let (branch, title) =
-                    (app.branch().to_string(), format!("Installing {}", app.name));
+                let (branch, title) = (
+                    app.branch().to_string(),
+                    emporio_core::fl!("system-curated-installing", name = app.name.clone()),
+                );
                 Some(
                     widgets::tag(key, state, size, behind, blocked, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -256,7 +266,7 @@ impl Emporio {
             }
             TagState::Update { .. } => {
                 let scope = store.update_for(&app.id)?.scope;
-                let title = format!("Updating {}", app.name);
+                let title = emporio_core::fl!("system-curated-updating", name = app.name.clone());
                 Some(
                     widgets::tag(key, state, size, behind, blocked, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -374,30 +384,38 @@ impl Emporio {
             let targets: Vec<Arc<App>> = apps.iter().take(shown).flatten().cloned().collect();
             let blocked = self.blocked(cx);
             bulk = Some(
-                widgets::button(("bulk", ix), "Install all", Kind::Default, blocked, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        for app in &targets {
-                            let target = {
-                                let s = this.store.read(cx);
-                                match (s.installed_app(&app.id), s.install_target(app)) {
-                                    (None, Some((scope, remote))) => {
-                                        Some((scope, remote.to_string()))
-                                    }
-                                    _ => None,
-                                }
-                            };
-                            if let Some((scope, remote)) = target {
-                                let op = Op::Install {
-                                    remote,
-                                    id: app.id.clone(),
-                                    branch: app.branch().to_string(),
-                                    scope,
-                                };
-                                this.enqueue(op, format!("Installing {}", app.name), cx);
+                widgets::button(
+                    ("bulk", ix),
+                    &emporio_core::fl!("system-curated-install-all"),
+                    Kind::Default,
+                    blocked,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    for app in &targets {
+                        let target = {
+                            let s = this.store.read(cx);
+                            match (s.installed_app(&app.id), s.install_target(app)) {
+                                (None, Some((scope, remote))) => Some((scope, remote.to_string())),
+                                _ => None,
                             }
+                        };
+                        if let Some((scope, remote)) = target {
+                            let op = Op::Install {
+                                remote,
+                                id: app.id.clone(),
+                                branch: app.branch().to_string(),
+                                scope,
+                            };
+                            let title = emporio_core::fl!(
+                                "system-curated-installing",
+                                name = app.name.clone()
+                            );
+                            this.enqueue(op, title, cx);
                         }
-                    }))
-                    .into_any_element(),
+                    }
+                }))
+                .into_any_element(),
             );
         }
         let mut column = div().flex().flex_col().gap_3();
@@ -448,7 +466,8 @@ impl Emporio {
         }
         column = column.child(rows);
         if more {
-            let label = format!("Show {} more", apps.len() - shown);
+            let hidden: usize = apps.len() - shown;
+            let label = emporio_core::fl!("system-curated-show-more", count = hidden);
             column = column.child(div().flex().child(
                 widgets::chip(("more", ix), &label, None, false, t).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -667,7 +686,7 @@ impl Emporio {
                 .into_any_element(),
             Load::Failed(e) => widgets::banner(
                 Tone::Danger,
-                "This article couldn't be loaded.",
+                &emporio_core::fl!("system-curated-article-failed"),
                 &e,
                 Vec::new(),
                 16.0,

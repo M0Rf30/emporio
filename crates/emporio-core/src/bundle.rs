@@ -136,12 +136,12 @@ fn parse(path: &Path) -> Result<(Bundle, Option<Vec<u8>>)> {
     let len = file.metadata()?.len();
     let mut entries = read_dictionary(&mut file, len)?;
     if matches!(entries.remove("ostree.endianness"), Some(Value::Byte(b'B'))) {
-        return Err(not_a_bundle("big-endian bundles are not supported"));
+        return Err(not_a_bundle(crate::fl!("core-bundle-big-endian")));
     }
     let full_ref = entries
         .remove("ref")
         .and_then(Value::text)
-        .ok_or_else(|| not_a_bundle("no ref in its metadata"))?;
+        .ok_or_else(|| not_a_bundle(crate::fl!("core-bundle-no-ref")))?;
     let (kind, id, arch, branch) = split_ref(&full_ref)?;
     let mut text = |key: &str| {
         entries
@@ -216,7 +216,7 @@ fn split_ref(full: &str) -> Result<(RefKind, String, String, String)> {
     let kind = match parts.next() {
         Some("app") => RefKind::App,
         Some("runtime") => RefKind::Runtime,
-        _ => return Err(not_a_bundle(&format!("unexpected ref “{full}”"))),
+        _ => return Err(not_a_bundle(crate::fl!("core-bundle-bad-ref", full = full))),
     };
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(id), Some(arch), Some(branch), None)
@@ -224,12 +224,12 @@ fn split_ref(full: &str) -> Result<(RefKind, String, String, String)> {
         {
             Ok((kind, id.into(), arch.into(), branch.into()))
         }
-        _ => Err(not_a_bundle(&format!("unexpected ref “{full}”"))),
+        _ => Err(not_a_bundle(crate::fl!("core-bundle-bad-ref", full = full))),
     }
 }
 
-fn not_a_bundle(why: &str) -> Error {
-    Error::Parse(format!("not a flatpak bundle: {why}"))
+fn not_a_bundle(why: String) -> Error {
+    Error::Parse(crate::fl!("core-bundle-prefix", why = why))
 }
 
 /// The smallest GVariant offset size (bytes) for a container of `size` bytes.
@@ -267,12 +267,12 @@ fn read_dictionary(file: &mut File, len: u64) -> Result<HashMap<String, Value>> 
     // ends.
     let top = offset_size(len);
     if len < top {
-        return Err(not_a_bundle("too short"));
+        return Err(not_a_bundle(crate::fl!("core-bundle-too-short")));
     }
     let dict_end = read_word(file, len - top, top)?;
     let size = offset_size(dict_end);
     if dict_end > len - top || dict_end < size {
-        return Err(not_a_bundle("no metadata dictionary"));
+        return Err(not_a_bundle(crate::fl!("core-bundle-no-metadata")));
     }
     // An array of variable-size items ends with the end offset of each item.
     let table_start = read_word(file, dict_end - size, size)?;
@@ -282,7 +282,7 @@ fn read_dictionary(file: &mut File, len: u64) -> Result<HashMap<String, Value>> 
         || table_len / size > MAX_ENTRIES
         || table_start < table_len / size
     {
-        return Err(not_a_bundle("malformed metadata dictionary"));
+        return Err(not_a_bundle(crate::fl!("core-bundle-bad-dict")));
     }
     let table = read_at(file, table_start, table_len)?;
     let mut entries = HashMap::new();
@@ -291,7 +291,7 @@ fn read_dictionary(file: &mut File, len: u64) -> Result<HashMap<String, Value>> 
         let start = previous.next_multiple_of(8);
         previous = end;
         if end > table_start {
-            return Err(not_a_bundle("malformed metadata entry"));
+            return Err(not_a_bundle(crate::fl!("core-bundle-bad-entry")));
         }
         if let Some((key, value)) = read_entry(file, start, end)? {
             entries.insert(key, value);
@@ -302,7 +302,7 @@ fn read_dictionary(file: &mut File, len: u64) -> Result<HashMap<String, Value>> 
 
 /// One `{sv}` entry spanning `start..end`; `None` for keys and types that are not wanted.
 fn read_entry(file: &mut File, start: u64, end: u64) -> Result<Option<(String, Value)>> {
-    let bad = || not_a_bundle("malformed metadata entry");
+    let bad = || not_a_bundle(crate::fl!("core-bundle-bad-entry"));
     let size = end.checked_sub(start).ok_or_else(bad)?;
     let osz = offset_size(size);
     if size < osz {

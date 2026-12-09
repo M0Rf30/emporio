@@ -319,7 +319,7 @@ impl Emporio {
                         .into_any_element(),
                     None => widgets::note(
                         if alt.is_empty() {
-                            "Loading image…".to_string()
+                            emporio_core::fl!("shell-loading-image")
                         } else {
                             alt.clone()
                         },

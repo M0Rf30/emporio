@@ -57,22 +57,26 @@ impl FlatpakRef {
     pub fn parse(text: &str) -> Result<FlatpakRef> {
         let kf = KeyFile::parse(text);
         if !kf.groups.iter().any(|(name, _)| name == GROUP) {
-            return Err(Error::Parse(format!(
-                "not a flatpakref: no [{GROUP}] group"
-            )));
+            return Err(Error::Parse(crate::fl!("core-ref-no-group", group = GROUP)));
         }
         let get = |key: &str| {
             kf.get(GROUP, key)
                 .filter(|v| !v.is_empty())
                 .map(str::to_string)
         };
-        let name = get("Name").ok_or_else(|| Error::Parse("flatpakref without a Name".into()))?;
+        let name = get("Name").ok_or_else(|| Error::Parse(crate::fl!("core-ref-no-name")))?;
         if !valid_id(&name) {
-            return Err(Error::Parse(format!("invalid application name “{name}”")));
+            return Err(Error::Parse(crate::fl!(
+                "core-ref-bad-name",
+                name = name.as_str()
+            )));
         }
         let branch = get("Branch").unwrap_or_else(|| "stable".to_string());
         if !valid_id(&branch) {
-            return Err(Error::Parse(format!("invalid branch “{branch}”")));
+            return Err(Error::Parse(crate::fl!(
+                "core-ref-bad-branch",
+                branch = branch.as_str()
+            )));
         }
         Ok(FlatpakRef {
             name,
@@ -183,7 +187,7 @@ fn absolute(path: &str, cwd: &Path) -> String {
 pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
     let arg = arg.trim();
     if arg.is_empty() {
-        return Err(Error::Parse("empty reference".into()));
+        return Err(Error::Parse(crate::fl!("core-ref-empty")));
     }
     let lower = arg.to_ascii_lowercase();
     // Schemes are case-insensitive; the rest of a URL is not.
@@ -206,7 +210,7 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
         return if valid_id(id) {
             Ok(format!("appstream:{id}"))
         } else {
-            Err(Error::Parse(format!("invalid appstream id in “{arg}”")))
+            Err(Error::Parse(crate::fl!("core-ref-bad-id", arg = arg)))
         };
     }
     if lower.starts_with("file://") {
@@ -215,12 +219,15 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
         let path = rest
             .find('/')
             .map(|i| &rest[i..])
-            .ok_or_else(|| Error::Parse(format!("invalid file URI “{arg}”")))?;
+            .ok_or_else(|| Error::Parse(crate::fl!("core-ref-bad-uri", arg = arg)))?;
         return Ok(absolute(&percent_decode(path), cwd));
     }
     if arg.contains("://") {
         let scheme = arg.split("://").next().unwrap_or_default();
-        return Err(Error::Parse(format!("unsupported URI scheme “{scheme}”")));
+        return Err(Error::Parse(crate::fl!(
+            "core-ref-bad-scheme",
+            scheme = scheme
+        )));
     }
     Ok(absolute(arg, cwd))
 }

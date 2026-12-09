@@ -23,11 +23,11 @@ pub enum Rating {
 }
 
 impl Rating {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Rating::Safe => "Safe",
-            Rating::PotentiallyUnsafe => "Potentially unsafe",
-            Rating::Unsafe => "Unsafe",
+            Rating::Safe => crate::fl!("core-rating-safe"),
+            Rating::PotentiallyUnsafe => crate::fl!("core-rating-potentially-unsafe"),
+            Rating::Unsafe => crate::fl!("core-rating-unsafe"),
         }
     }
 }
@@ -77,7 +77,7 @@ pub struct Entry {
 /// A heading of the full permission list (`Sockets`, `File system`, ...).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
-    pub title: &'static str,
+    pub title: String,
     pub entries: Vec<Entry>,
 }
 
@@ -93,16 +93,12 @@ pub struct Safety {
 
 impl Safety {
     /// One sentence under the rating.
-    pub fn summary(&self) -> &'static str {
+    pub fn summary(&self) -> String {
         match (self.rating, self.findings.is_empty()) {
-            (Rating::Safe, true) => {
-                "Runs in a sandbox with no access to your files, devices or other apps."
-            }
-            (Rating::Safe, false) => "Runs in a sandbox with limited access.",
-            (Rating::PotentiallyUnsafe, _) => "Has access that goes beyond a regular sandbox.",
-            (Rating::Unsafe, _) => {
-                "Can reach your files or system services and may leave the sandbox."
-            }
+            (Rating::Safe, true) => crate::fl!("core-safety-summary-isolated"),
+            (Rating::Safe, false) => crate::fl!("core-safety-summary-limited"),
+            (Rating::PotentiallyUnsafe, _) => crate::fl!("core-safety-summary-beyond"),
+            (Rating::Unsafe, _) => crate::fl!("core-safety-summary-escape"),
         }
     }
 }
@@ -179,36 +175,36 @@ fn reach(path: &str) -> Reach {
     }
 }
 
-fn mode_note(mode: FsMode) -> &'static str {
+fn mode_note(mode: FsMode) -> String {
     match mode {
-        FsMode::ReadOnly => "read-only",
-        FsMode::ReadWrite => "read and write",
-        FsMode::Create => "read and write, created if missing",
+        FsMode::ReadOnly => crate::fl!("core-mode-read-only"),
+        FsMode::ReadWrite => crate::fl!("core-mode-read-write"),
+        FsMode::Create => crate::fl!("core-mode-create"),
     }
 }
 
 /// `xdg-download` as `Downloads`, `home/Docs` as `~/Docs`; other paths unchanged.
 pub fn path_label(path: &str) -> String {
     let named = match path {
-        "host" => "All files",
-        "host-os" => "Host operating system",
-        "host-etc" => "Host /etc",
-        "home" => "Home folder",
-        "xdg-desktop" => "Desktop",
-        "xdg-documents" => "Documents",
-        "xdg-download" => "Downloads",
-        "xdg-music" => "Music",
-        "xdg-pictures" => "Pictures",
-        "xdg-public-share" => "Public",
-        "xdg-templates" => "Templates",
-        "xdg-videos" => "Videos",
-        "xdg-config" => "Config folder",
-        "xdg-data" => "Data folder",
-        "xdg-cache" => "Cache folder",
-        _ => "",
+        "host" => crate::fl!("core-path-all-files"),
+        "host-os" => crate::fl!("core-path-host-os"),
+        "host-etc" => crate::fl!("core-path-host-etc"),
+        "home" => crate::fl!("core-path-home"),
+        "xdg-desktop" => crate::fl!("core-path-desktop"),
+        "xdg-documents" => crate::fl!("core-path-documents"),
+        "xdg-download" => crate::fl!("core-path-downloads"),
+        "xdg-music" => crate::fl!("core-path-music"),
+        "xdg-pictures" => crate::fl!("core-path-pictures"),
+        "xdg-public-share" => crate::fl!("core-path-public"),
+        "xdg-templates" => crate::fl!("core-path-templates"),
+        "xdg-videos" => crate::fl!("core-path-videos"),
+        "xdg-config" => crate::fl!("core-path-config"),
+        "xdg-data" => crate::fl!("core-path-data"),
+        "xdg-cache" => crate::fl!("core-path-cache"),
+        _ => String::new(),
     };
     if !named.is_empty() {
-        named.to_string()
+        named
     } else if let Some(rest) = path.strip_prefix("home/") {
         format!("~/{rest}")
     } else if let Some((dir, rest)) = [
@@ -242,15 +238,15 @@ fn bus_item(entry: &BusName) -> String {
 fn finding(
     kind: Kind,
     severity: Severity,
-    title: &str,
-    description: &str,
+    title: String,
+    description: String,
     items: Vec<String>,
 ) -> Finding {
     Finding {
         kind,
         severity,
-        title: title.to_string(),
-        description: description.to_string(),
+        title,
+        description,
         items,
     }
 }
@@ -270,8 +266,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::SandboxEscape,
             Severity::High,
-            "Can leave the sandbox",
-            "Can run any command on your system through the Flatpak service, so the sandbox does not protect you from it.",
+            crate::fl!("core-finding-escape-title"),
+            crate::fl!("core-finding-escape-text"),
             escape,
         ));
     }
@@ -284,8 +280,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::FullBus,
             Severity::High,
-            "Unrestricted access to system services",
-            "Can talk to every service on the session or system bus, without the filtering sandboxed apps get.",
+            crate::fl!("core-finding-bus-title"),
+            crate::fl!("core-finding-bus-text"),
             buses.iter().map(|b| token_label("sockets", b)).collect(),
         ));
     }
@@ -296,9 +292,9 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Devices,
             Severity::Medium,
-            "Can access all devices",
-            "Can use every device on your system, including webcams, microphones and storage.",
-            vec!["All devices".into()],
+            crate::fl!("core-finding-all-devices-title"),
+            crate::fl!("core-finding-all-devices-text"),
+            vec![token_label("devices", "all")],
         ));
     } else {
         let risky: Vec<&str> = ["usb", "input"]
@@ -310,8 +306,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             findings.push(finding(
                 Kind::Devices,
                 Severity::Medium,
-                "Can access devices",
-                "Can use some devices directly, such as USB hardware or raw input.",
+                crate::fl!("core-finding-devices-title"),
+                crate::fl!("core-finding-devices-text"),
                 risky
                     .iter()
                     .chain(&minor)
@@ -322,8 +318,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             findings.push(finding(
                 Kind::Devices,
                 Severity::Low,
-                "Can use virtualization",
-                "Can run virtual machines with hardware acceleration.",
+                crate::fl!("core-finding-virtualization-title"),
+                crate::fl!("core-finding-virtualization-text"),
                 minor.iter().map(|d| token_label("devices", d)).collect(),
             ));
         }
@@ -333,8 +329,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::X11,
             Severity::Medium,
-            "Uses the legacy windowing system",
-            "Can see and control other windows and read the keyboard while it is open.",
+            crate::fl!("core-finding-x11-title"),
+            crate::fl!("core-finding-x11-text"),
             vec![token_label(
                 "sockets",
                 if p.has_socket("x11") {
@@ -349,8 +345,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::SshAgent,
             Severity::Medium,
-            "Can use your SSH keys",
-            "Can sign in to servers with the keys in your SSH agent.",
+            crate::fl!("core-finding-ssh-title"),
+            crate::fl!("core-finding-ssh-text"),
             vec![token_label("sockets", "ssh-auth")],
         ));
     }
@@ -358,8 +354,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::GpgAgent,
             Severity::Medium,
-            "Can use your GPG keys",
-            "Can sign and decrypt with the keys in your GPG agent.",
+            crate::fl!("core-finding-gpg-title"),
+            crate::fl!("core-finding-gpg-text"),
             vec![token_label("sockets", "gpg-agent")],
         ));
     }
@@ -367,8 +363,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Debugging,
             Severity::Medium,
-            "Can use debugging system calls",
-            "Allowed the system calls of tools such as perf, strace and gdb, which weaken the sandbox.",
+            crate::fl!("core-finding-debug-title"),
+            crate::fl!("core-finding-debug-text"),
             vec![token_label("features", "devel")],
         ));
     }
@@ -384,8 +380,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::SessionServices,
             Severity::Low,
-            "Can talk to session services",
-            "Can talk to other programs in your session.",
+            crate::fl!("core-finding-session-title"),
+            crate::fl!("core-finding-session-text"),
             session,
         ));
     }
@@ -400,8 +396,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::SystemServices,
             Severity::Medium,
-            "Can talk to system services",
-            "Can talk to services that run with system privileges.",
+            crate::fl!("core-finding-system-title"),
+            crate::fl!("core-finding-system-text"),
             system,
         ));
     }
@@ -410,8 +406,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Audio,
             Severity::Low,
-            "Can play and record audio",
-            "Can use your speakers and microphone.",
+            crate::fl!("core-finding-audio-title"),
+            crate::fl!("core-finding-audio-text"),
             vec![token_label("sockets", "pulseaudio")],
         ));
     }
@@ -419,8 +415,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Smartcards,
             Severity::Low,
-            "Can use smartcards",
-            "Can talk to smartcard readers.",
+            crate::fl!("core-finding-smartcards-title"),
+            crate::fl!("core-finding-smartcards-text"),
             vec![token_label("sockets", "pcsc")],
         ));
     }
@@ -428,8 +424,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Bluetooth,
             Severity::Low,
-            "Can use Bluetooth",
-            "Can talk to Bluetooth devices.",
+            crate::fl!("core-finding-bluetooth-title"),
+            crate::fl!("core-finding-bluetooth-text"),
             vec![token_label("features", "bluetooth")],
         ));
     }
@@ -437,8 +433,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::CanBus,
             Severity::Low,
-            "Can use the CAN bus",
-            "Can talk to vehicle and industrial networks.",
+            crate::fl!("core-finding-canbus-title"),
+            crate::fl!("core-finding-canbus-text"),
             vec![token_label("features", "canbus")],
         ));
     }
@@ -446,8 +442,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         findings.push(finding(
             Kind::Network,
             Severity::Low,
-            "Can access the internet",
-            "Can send and receive data over the network.",
+            crate::fl!("core-finding-network-title"),
+            crate::fl!("core-finding-network-text"),
             vec![token_label("shared", "network")],
         ));
     }
@@ -498,16 +494,16 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
             out.push(finding(
                 Kind::AllFiles,
                 Severity::High,
-                "Can read and change all your files",
-                "Has access to every file on your system, as you do.",
+                crate::fl!("core-finding-all-files-rw-title"),
+                crate::fl!("core-finding-all-files-rw-text"),
                 items(&all),
             ));
         } else {
             out.push(finding(
                 Kind::AllFiles,
                 Severity::Medium,
-                "Can read all your files",
-                "Can read every file on your system, but not change them.",
+                crate::fl!("core-finding-all-files-ro-title"),
+                crate::fl!("core-finding-all-files-ro-text"),
                 items(&all),
             ));
         }
@@ -520,16 +516,16 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
             out.push(finding(
                 Kind::HomeFolder,
                 Severity::High,
-                "Can read and change your personal files",
-                "Has access to everything in your home folder.",
+                crate::fl!("core-finding-home-rw-title"),
+                crate::fl!("core-finding-home-rw-text"),
                 items(&home),
             ));
         } else {
             out.push(finding(
                 Kind::HomeFolder,
                 Severity::Medium,
-                "Can read your personal files",
-                "Can read everything in your home folder, but not change it.",
+                crate::fl!("core-finding-home-ro-title"),
+                crate::fl!("core-finding-home-ro-text"),
                 items(&home),
             ));
         }
@@ -542,14 +538,14 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
             Severity::Medium
         };
         let description = if severity == Severity::High {
-            "Can change system files or the Flatpak installation."
+            crate::fl!("core-finding-system-files-rw-text")
         } else {
-            "Can read system files and the Flatpak installation."
+            crate::fl!("core-finding-system-files-ro-text")
         };
         out.push(finding(
             Kind::SystemFiles,
             severity,
-            "Can access system files",
+            crate::fl!("core-finding-system-files-title"),
             description,
             items(&system),
         ));
@@ -560,8 +556,8 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
         out.push(finding(
             Kind::Folders,
             Severity::Low,
-            "Can access specific folders",
-            "Can read or change files in the folders listed.",
+            crate::fl!("core-finding-folders-title"),
+            crate::fl!("core-finding-folders-text"),
             items(&folders),
         ));
     }
@@ -569,39 +565,40 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
 
 /// A readable name for one `sockets`, `devices`, `shared` or `features` token.
 fn token_label(group: &str, token: &str) -> String {
-    let named = match (group, token) {
-        ("shared", "network") => "Network",
-        ("shared", "ipc") => "Inter-process communication",
-        ("sockets", "x11") => "X11 windowing system",
-        ("sockets", "fallback-x11") => "X11, when Wayland is unavailable",
-        ("sockets", "wayland") => "Wayland windowing system",
-        ("sockets", "inherit-wayland-socket") => "Wayland, from the parent app",
-        ("sockets", "pulseaudio") => "Audio",
-        ("sockets", "session-bus") => "Whole session bus",
-        ("sockets", "system-bus") => "Whole system bus",
-        ("sockets", "ssh-auth") => "SSH agent",
-        ("sockets", "gpg-agent") => "GPG agent",
-        ("sockets", "pcsc") => "Smartcards",
-        ("sockets", "cups") => "Printing",
-        ("sockets", "pipewire") => "PipeWire",
-        ("devices", "all") => "All devices",
-        ("devices", "dri") => "Graphics acceleration",
-        ("devices", "kvm") => "Virtualization (KVM)",
-        ("devices", "shm") => "Shared memory",
-        ("devices", "usb") => "USB devices",
-        ("devices", "input") => "Input devices",
-        ("features", "devel") => "Development tools (ptrace, perf)",
-        ("features", "multiarch") => "32-bit libraries",
-        ("features", "bluetooth") => "Bluetooth",
-        ("features", "canbus") => "CAN bus",
-        ("features", "per-app-dev-shm") => "Private shared memory",
-        _ => return token.to_string(),
-    };
-    named.to_string()
+    match (group, token) {
+        ("shared", "network") => crate::fl!("core-token-shared-network"),
+        ("shared", "ipc") => crate::fl!("core-token-shared-ipc"),
+        ("sockets", "x11") => crate::fl!("core-token-sockets-x11"),
+        ("sockets", "fallback-x11") => crate::fl!("core-token-sockets-fallback-x11"),
+        ("sockets", "wayland") => crate::fl!("core-token-sockets-wayland"),
+        ("sockets", "inherit-wayland-socket") => {
+            crate::fl!("core-token-sockets-inherit-wayland-socket")
+        }
+        ("sockets", "pulseaudio") => crate::fl!("core-token-sockets-pulseaudio"),
+        ("sockets", "session-bus") => crate::fl!("core-token-sockets-session-bus"),
+        ("sockets", "system-bus") => crate::fl!("core-token-sockets-system-bus"),
+        ("sockets", "ssh-auth") => crate::fl!("core-token-sockets-ssh-auth"),
+        ("sockets", "gpg-agent") => crate::fl!("core-token-sockets-gpg-agent"),
+        ("sockets", "pcsc") => crate::fl!("core-token-sockets-pcsc"),
+        ("sockets", "cups") => crate::fl!("core-token-sockets-cups"),
+        ("sockets", "pipewire") => crate::fl!("core-token-sockets-pipewire"),
+        ("devices", "all") => crate::fl!("core-token-devices-all"),
+        ("devices", "dri") => crate::fl!("core-token-devices-dri"),
+        ("devices", "kvm") => crate::fl!("core-token-devices-kvm"),
+        ("devices", "shm") => crate::fl!("core-token-devices-shm"),
+        ("devices", "usb") => crate::fl!("core-token-devices-usb"),
+        ("devices", "input") => crate::fl!("core-token-devices-input"),
+        ("features", "devel") => crate::fl!("core-token-features-devel"),
+        ("features", "multiarch") => crate::fl!("core-token-features-multiarch"),
+        ("features", "bluetooth") => crate::fl!("core-token-features-bluetooth"),
+        ("features", "canbus") => crate::fl!("core-token-features-canbus"),
+        ("features", "per-app-dev-shm") => crate::fl!("core-token-features-per-app-dev-shm"),
+        _ => token.to_string(),
+    }
 }
 
 fn groups(p: &Permissions) -> Vec<Group> {
-    let tokens = |title: &'static str, group: &str, list: &[String]| Group {
+    let tokens = |title: String, group: &str, list: &[String]| Group {
         title,
         entries: list
             .iter()
@@ -614,7 +611,7 @@ fn groups(p: &Permissions) -> Vec<Group> {
             })
             .collect(),
     };
-    let bus = |title: &'static str, list: &[BusName]| Group {
+    let bus = |title: String, list: &[BusName]| Group {
         title,
         entries: list
             .iter()
@@ -625,25 +622,25 @@ fn groups(p: &Permissions) -> Vec<Group> {
             .collect(),
     };
     let mut groups = vec![
-        tokens("Shared", "shared", &p.shared),
-        tokens("Sockets", "sockets", &p.sockets),
-        tokens("Devices", "devices", &p.devices),
+        tokens(crate::fl!("core-group-shared"), "shared", &p.shared),
+        tokens(crate::fl!("core-group-sockets"), "sockets", &p.sockets),
+        tokens(crate::fl!("core-group-devices"), "devices", &p.devices),
         Group {
-            title: "File system",
+            title: crate::fl!("core-group-filesystem"),
             entries: p
                 .filesystems
                 .iter()
                 .map(|f| Entry {
                     label: path_label(&f.path),
-                    note: Some(mode_note(f.mode).to_string()),
+                    note: Some(mode_note(f.mode)),
                 })
                 .collect(),
         },
-        bus("Session bus", &p.session_bus),
-        bus("System bus", &p.system_bus),
-        tokens("Features", "features", &p.features),
+        bus(crate::fl!("core-group-session-bus"), &p.session_bus),
+        bus(crate::fl!("core-group-system-bus"), &p.system_bus),
+        tokens(crate::fl!("core-group-features"), "features", &p.features),
         Group {
-            title: "Persistent folders",
+            title: crate::fl!("core-group-persistent"),
             entries: p
                 .persistent
                 .iter()

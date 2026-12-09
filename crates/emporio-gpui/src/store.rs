@@ -56,7 +56,6 @@ enum Opened {
 }
 
 pub struct Section {
-    pub title: &'static str,
     pub collection: Collection,
     pub hits: Load<Vec<Hit>>,
 }
@@ -216,13 +215,12 @@ pub struct Store {
 impl Store {
     pub fn new(daemon: Option<Handle>, cx: &mut Context<Self>) -> Self {
         let sections = [
-            ("Top charts", Collection::Popular),
-            ("Trending now", Collection::Trending),
-            ("New and updated", Collection::RecentlyUpdated),
+            Collection::Popular,
+            Collection::Trending,
+            Collection::RecentlyUpdated,
         ]
         .into_iter()
-        .map(|(title, collection)| Section {
-            title,
+        .map(|collection| Section {
             collection,
             hits: Load::Loading,
         })
@@ -1071,7 +1069,11 @@ impl Store {
         match self.tag_state(id) {
             TagState::Get { .. } => {
                 if let Some(op) = self.install_op(id) {
-                    self.enqueue(op, format!("Installing {name}"), cx);
+                    self.enqueue(
+                        op,
+                        emporio_core::fl!("shell-job-installing", name = name.to_string()),
+                        cx,
+                    );
                 }
             }
             TagState::Open => {
@@ -1086,7 +1088,7 @@ impl Store {
                             ids: vec![id.to_string()],
                             scope,
                         },
-                        format!("Updating {name}"),
+                        emporio_core::fl!("shell-job-updating", name = name.to_string()),
                         cx,
                     );
                 }
@@ -1137,12 +1139,10 @@ impl Store {
     pub fn origin_notice(&self, r: &InstalledRef) -> Option<String> {
         match self.origin_of(r) {
             install::Origin::Remote => None,
-            install::Origin::File => {
-                Some("Installed from a file. It won’t receive updates.".to_string())
-            }
-            install::Origin::Disabled => Some(format!(
-                "Its remote “{}” is disabled. It won’t receive updates.",
-                r.origin
+            install::Origin::File => Some(emporio_core::fl!("shell-origin-file")),
+            install::Origin::Disabled => Some(emporio_core::fl!(
+                "shell-origin-disabled",
+                remote = r.origin.to_string()
             )),
         }
     }
@@ -1215,7 +1215,7 @@ impl Store {
                     ids: Vec::new(),
                     scope,
                 },
-                "Updating all applications".into(),
+                emporio_core::fl!("shell-job-updating-all"),
                 cx,
             );
         }

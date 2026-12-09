@@ -83,7 +83,7 @@ impl Store {
             Target::Global => None,
             Target::App(id) => match self.installed_app(id) {
                 Some(r) => Some(r.clone()),
-                None => return Load::Failed("The app is not installed.".into()),
+                None => return Load::Failed(emporio_core::fl!("system-perms-not-installed")),
             },
         };
         let commit = installed
@@ -105,7 +105,7 @@ impl Store {
                 .background_executor()
                 .spawn(async move {
                     let user_dir = install::user_dir()
-                        .ok_or("The user installation could not be found: HOME is not set.")?;
+                        .ok_or_else(|| emporio_core::fl!("system-perms-no-user-install"))?;
                     match &installed {
                         None => Editor::global(&installations, &user_dir),
                         Some(r) => Editor::app(&installations, &user_dir, r),
@@ -158,7 +158,12 @@ impl Store {
         let mut next = (**editor).clone();
         match next.reset() {
             Ok(()) => self.editor_saved(next),
-            Err(e) => self.notice = Some(format!("The permissions could not be reset: {e}")),
+            Err(e) => {
+                self.notice = Some(emporio_core::fl!(
+                    "system-perms-reset-failed",
+                    error = e.to_string()
+                ))
+            }
         }
         cx.notify();
     }
@@ -166,7 +171,12 @@ impl Store {
     fn save_editor(&mut self, mut editor: Editor, cx: &mut Context<Self>) {
         match editor.save() {
             Ok(()) => self.editor_saved(editor),
-            Err(e) => self.notice = Some(format!("The permissions could not be saved: {e}")),
+            Err(e) => {
+                self.notice = Some(emporio_core::fl!(
+                    "system-perms-save-failed",
+                    error = e.to_string()
+                ))
+            }
         }
         cx.notify();
     }
@@ -242,7 +252,10 @@ impl Store {
                 .await;
             if let Err(e) = written {
                 this.update(cx, |s, cx| {
-                    s.notice = Some(format!("The portal permission could not be saved: {e}"));
+                    s.notice = Some(emporio_core::fl!(
+                        "system-perms-portal-save-failed",
+                        error = e.to_string()
+                    ));
                     s.perms.portal.remove(&key);
                     cx.notify();
                 })
@@ -310,7 +323,7 @@ impl Store {
             return;
         };
         let restricted = install::user_dir()
-            .ok_or_else(|| "HOME is not set".to_string())
+            .ok_or_else(|| emporio_core::fl!("system-perms-no-home"))
             .and_then(|dir| {
                 let mut editor = Editor::app(&self.installations, &dir, &installed)
                     .map_err(|e| e.to_string())?;
@@ -323,7 +336,8 @@ impl Store {
                 let target = editor.target.clone();
                 self.perms.editors.remove(&target);
                 self.editor_saved(editor);
-                let title = format!("Updating {}", self.name_of(&update.id));
+                let title =
+                    emporio_core::fl!("system-perms-updating", name = self.name_of(&update.id));
                 self.enqueue(
                     Op::Update {
                         ids: vec![update.id.clone()],
@@ -334,19 +348,19 @@ impl Store {
                 );
             }
             Err(e) => {
-                self.notice = Some(format!("The new permissions could not be restricted: {e}"));
+                self.notice = Some(emporio_core::fl!("system-perms-restrict-failed", error = e));
                 cx.notify();
             }
         }
     }
 }
 
-fn fs_mode_label(mode: Option<FsMode>) -> &'static str {
+fn fs_mode_label(mode: Option<FsMode>) -> String {
     match mode {
-        None => "Off",
-        Some(FsMode::ReadOnly) => "Read-only",
-        Some(FsMode::ReadWrite) => "Read & write",
-        Some(FsMode::Create) => "Create",
+        None => emporio_core::fl!("system-perms-mode-off"),
+        Some(FsMode::ReadOnly) => emporio_core::fl!("system-perms-mode-read-only"),
+        Some(FsMode::ReadWrite) => emporio_core::fl!("system-perms-mode-read-write"),
+        Some(FsMode::Create) => emporio_core::fl!("system-perms-mode-create"),
     }
 }
 
@@ -364,12 +378,12 @@ const BUS_POLICIES: [BusPolicy; 4] = [
     BusPolicy::Own,
 ];
 
-fn bus_label(policy: BusPolicy) -> &'static str {
+fn bus_label(policy: BusPolicy) -> String {
     match policy {
-        BusPolicy::None => "None",
-        BusPolicy::See => "See",
-        BusPolicy::Talk => "Talk",
-        BusPolicy::Own => "Own",
+        BusPolicy::None => emporio_core::fl!("system-perms-bus-none"),
+        BusPolicy::See => emporio_core::fl!("system-perms-bus-see"),
+        BusPolicy::Talk => emporio_core::fl!("system-perms-bus-talk"),
+        BusPolicy::Own => emporio_core::fl!("system-perms-bus-own"),
     }
 }
 
@@ -442,7 +456,7 @@ pub(crate) fn setting_row(
                         .text_size(px(text::MICRO))
                         .font_weight(weight::STRONG)
                         .text_color(t.accent_fg)
-                        .child("Changed")
+                        .child(emporio_core::fl!("system-perms-changed"))
                 })),
         );
     if let Some(hint) = hint {
@@ -547,14 +561,14 @@ pub(crate) fn settings_skeleton(title: &str, key: usize, n: usize, t: &Theme) ->
 /// Segmented choice: one segment per option, the current one selected.
 fn segments<T: Copy + PartialEq + 'static>(
     id: &str,
-    options: &[(T, &'static str)],
+    options: &[(T, String)],
     current: T,
     on_pick: impl Fn(T, &mut Emporio, &mut Context<Emporio>) + 'static,
     t: &Theme,
     cx: &mut Context<Emporio>,
 ) -> AnyElement {
     let values: Vec<T> = options.iter().map(|(v, _)| *v).collect();
-    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
     let selected = values.iter().position(|v| *v == current).unwrap_or(0);
     let this = cx.entity();
     // The parent's id scopes the segments' ids: every row can use the same ones.
@@ -615,7 +629,7 @@ fn add_row(
         .child(
             widgets::button(
                 SharedString::from(format!("{id}-add")),
-                "Add",
+                &emporio_core::fl!("system-perms-add"),
                 Kind::Default,
                 None,
                 t,
@@ -654,16 +668,20 @@ impl Emporio {
     ) -> AnyElement {
         let state = self.store.update(cx, |s, cx| s.editor(target, cx));
         let title = match target {
-            Target::Global => "Permissions of all apps".to_string(),
-            Target::App(id) => format!("Permissions of {}", self.store.read(cx).name_of(id)),
+            Target::Global => emporio_core::fl!("system-perms-title-all"),
+            Target::App(id) => emporio_core::fl!(
+                "system-perms-title-app",
+                name = self.store.read(cx).name_of(id)
+            ),
         };
         let changed = matches!(&state, Load::Ready(e) if e.changed());
         let reset_target = target.clone();
         let reset = widgets::button(
             "reset-permissions",
-            "Reset to defaults",
+            &emporio_core::fl!("system-perms-reset"),
             Kind::Default,
-            (!changed).then(|| SharedString::from("Nothing was changed")),
+            (!changed)
+                .then(|| SharedString::from(emporio_core::fl!("system-perms-nothing-changed"))),
             t,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -679,22 +697,37 @@ impl Emporio {
                 .flex()
                 .flex_col()
                 .gap(px(28.0))
-                .child(settings_skeleton("Network", 1, 3, t))
-                .child(settings_skeleton("Sockets", 2, 4, t))
+                .child(settings_skeleton(
+                    &emporio_core::fl!("system-perms-network"),
+                    1,
+                    3,
+                    t,
+                ))
+                .child(settings_skeleton(
+                    &emporio_core::fl!("system-perms-sockets"),
+                    2,
+                    4,
+                    t,
+                ))
                 .into_any_element(),
             Load::Failed(e) => {
                 let retry_target = target.clone();
-                let retry =
-                    widgets::button("retry-permissions", "Try again", Kind::Default, None, t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| {
-                                s.reload_permissions(&retry_target);
-                                cx.notify();
-                            });
-                        }));
+                let retry = widgets::button(
+                    "retry-permissions",
+                    &emporio_core::fl!("system-try-again"),
+                    Kind::Default,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.reload_permissions(&retry_target);
+                        cx.notify();
+                    });
+                }));
                 banner = Some(widgets::banner(
                     Tone::Danger,
-                    "Couldn't read the permissions.",
+                    &emporio_core::fl!("system-perms-read-failed"),
                     &e,
                     vec![retry.into_any_element()],
                     PAGE_PAD,
@@ -724,12 +757,8 @@ impl Emporio {
     ) -> AnyElement {
         let target = editor.target.clone();
         let intro = match &target {
-            Target::Global => {
-                "Changes here apply to every app, below each app's own changes. They take effect the next time an app starts."
-            }
-            Target::App(_) => {
-                "Changes are saved as your overrides and take effect the next time the app starts. “Reset to defaults” goes back to what the app asks for."
-            }
+            Target::Global => emporio_core::fl!("system-perms-intro-global"),
+            Target::App(_) => emporio_core::fl!("system-perms-intro-app"),
         };
         let mut page = div()
             .flex()
@@ -777,11 +806,15 @@ impl Emporio {
             return div()
                 .flex()
                 .flex_col()
-                .child(widgets::section_header("Permissions per app", None, t))
+                .child(widgets::section_header(
+                    &emporio_core::fl!("system-perms-per-app"),
+                    None,
+                    t,
+                ))
                 .child(widgets::empty_state(
                     "shield-check",
-                    "No apps installed yet.",
-                    "Install an app and its permissions will be listed here.",
+                    &emporio_core::fl!("system-perms-no-apps"),
+                    &emporio_core::fl!("system-perms-no-apps-hint"),
                     None,
                     t,
                 ))
@@ -840,8 +873,8 @@ impl Emporio {
             })
             .collect();
         settings_group(
-            "Permissions per app",
-            Some("Pick an app to change what only that app may do."),
+            &emporio_core::fl!("system-perms-per-app"),
+            Some(&emporio_core::fl!("system-perms-per-app-hint")),
             rows,
             t,
         )
@@ -875,7 +908,7 @@ impl Emporio {
                     .into_any_element()
             })
             .collect();
-        settings_group(flag.title(), None, rows, t)
+        settings_group(&flag.title(), None, rows, t)
     }
 
     fn path_card(
@@ -885,7 +918,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let options: Vec<(Option<FsMode>, &'static str)> =
+        let options: Vec<(Option<FsMode>, String)> =
             FS_MODES.iter().map(|m| (*m, fs_mode_label(*m))).collect();
         let mut rows: Vec<AnyElement> = editor
             .path_rows()
@@ -916,15 +949,15 @@ impl Emporio {
             "~/Games, /mnt/data:ro, xdg-download/x:create",
             move |text, this, cx| match overrides::parse_path(&text) {
                 Ok((path, mode)) => this.edit(&target, |e| e.set_path(&path, Some(mode)), cx),
-                Err(e) => reject(this, e, cx),
+                Err(e) => reject(this, &e, cx),
             },
             window,
             t,
             cx,
         ));
         settings_group(
-            "Filesystem",
-            Some("Folders outside the sandbox. “Create” also makes the folder when it is missing."),
+            &emporio_core::fl!("system-perms-filesystem"),
+            Some(&emporio_core::fl!("system-perms-filesystem-hint")),
             rows,
             t,
         )
@@ -942,12 +975,13 @@ impl Emporio {
             .into_iter()
             .map(|row| {
                 let control = if row.default {
-                    widgets::note("Set by the app", t).into_any_element()
+                    widgets::note(emporio_core::fl!("system-perms-set-by-app"), t)
+                        .into_any_element()
                 } else {
                     let (target, path) = (editor.target.clone(), row.path.clone());
                     widgets::button(
                         SharedString::from(format!("persist-{}", row.path)),
-                        "Remove",
+                        &emporio_core::fl!("system-perms-remove"),
                         Kind::Default,
                         None,
                         t,
@@ -976,15 +1010,15 @@ impl Emporio {
             ".mozilla",
             move |text, this, cx| match overrides::parse_persistent(&text) {
                 Ok(path) => this.edit(&target, |e| e.set_persistent(&path, true), cx),
-                Err(e) => reject(this, e, cx),
+                Err(e) => reject(this, &e, cx),
             },
             window,
             t,
             cx,
         ));
         settings_group(
-            "Persistent folders",
-            Some("Folders of the sandbox's home kept in the app's own data."),
+            &emporio_core::fl!("system-perms-persistent"),
+            Some(&emporio_core::fl!("system-perms-persistent-hint")),
             rows,
             t,
         )
@@ -1002,15 +1036,18 @@ impl Emporio {
             .into_iter()
             .map(|row| {
                 let (target, name) = (editor.target.clone(), row.name.clone());
-                let (label, value): (&str, Option<String>) = match (&row.default, &row.value) {
+                let (label, value): (String, Option<String>) = match (&row.default, &row.value) {
                     // Set by the app and unset by the user: bring it back.
-                    (Some(default), None) => ("Restore", Some(default.clone())),
-                    (Some(_), Some(_)) => ("Unset", None),
-                    (None, _) => ("Remove", None),
+                    (Some(default), None) => (
+                        emporio_core::fl!("system-perms-restore"),
+                        Some(default.clone()),
+                    ),
+                    (Some(_), Some(_)) => (emporio_core::fl!("system-perms-unset"), None),
+                    (None, _) => (emporio_core::fl!("system-perms-remove"), None),
                 };
                 let control = widgets::button(
                     SharedString::from(format!("env-{}", row.name)),
-                    label,
+                    &label,
                     Kind::Default,
                     None,
                     t,
@@ -1022,7 +1059,7 @@ impl Emporio {
                 .into_any_element();
                 let hint = Some(match &row.value {
                     Some(value) => format!("= {value}"),
-                    None => "unset".to_string(),
+                    None => emporio_core::fl!("system-perms-env-unset"),
                 });
                 setting_row(row.name, hint, true, row.changed, control, t).into_any_element()
             })
@@ -1035,13 +1072,18 @@ impl Emporio {
             "NAME=value",
             move |text, this, cx| match overrides::parse_env(&text) {
                 Ok((name, value)) => this.edit(&target, |e| e.set_env(&name, Some(value)), cx),
-                Err(e) => reject(this, e, cx),
+                Err(e) => reject(this, &e, cx),
             },
             window,
             t,
             cx,
         ));
-        settings_group("Environment", None, rows, t)
+        settings_group(
+            &emporio_core::fl!("system-perms-environment"),
+            None,
+            rows,
+            t,
+        )
     }
 
     fn bus_card(
@@ -1052,7 +1094,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let options: Vec<(BusPolicy, &'static str)> =
+        let options: Vec<(BusPolicy, String)> =
             BUS_POLICIES.iter().map(|p| (*p, bus_label(*p))).collect();
         let mut rows: Vec<AnyElement> = editor
             .bus_rows(bus)
@@ -1084,15 +1126,15 @@ impl Emporio {
             "org.example.Service",
             move |text, this, cx| match overrides::parse_bus_name(&text) {
                 Ok(name) => this.edit(&target, |e| e.set_bus(bus, &name, BusPolicy::Talk), cx),
-                Err(e) => reject(this, e, cx),
+                Err(e) => reject(this, &e, cx),
             },
             window,
             t,
             cx,
         ));
         settings_group(
-            bus.title(),
-            Some("D-Bus names the app may see, talk to or own. New names are added with Talk."),
+            &bus.title(),
+            Some(&emporio_core::fl!("system-perms-bus-hint")),
             rows,
             t,
         )
@@ -1102,25 +1144,37 @@ impl Emporio {
         let state = self.store.update(cx, |s, cx| s.portal(id, cx));
         let states = match state {
             Load::Ready(states) => states,
-            Load::Loading => return settings_skeleton("Portals", 3, 4, t),
+            Load::Loading => {
+                return settings_skeleton(&emporio_core::fl!("system-perms-portals"), 3, 4, t);
+            }
             Load::Failed(e) => {
                 let app = id.to_string();
-                let retry = widgets::button("retry-portal", "Try again", Kind::Default, None, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| {
-                            s.perms.portal.remove(&app);
-                            cx.notify();
-                        });
-                    }));
+                let retry = widgets::button(
+                    "retry-portal",
+                    &emporio_core::fl!("system-try-again"),
+                    Kind::Default,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.perms.portal.remove(&app);
+                        cx.notify();
+                    });
+                }));
                 return div()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(widgets::section_header("Portals", None, t))
+                    .child(widgets::section_header(
+                        &emporio_core::fl!("system-perms-portals"),
+                        None,
+                        t,
+                    ))
                     .child(
                         widgets::banner(
                             Tone::Warn,
-                            "The permission store is not available.",
+                            &emporio_core::fl!("system-perms-portals-unavailable"),
                             &e,
                             vec![retry.into_any_element()],
                             16.0,
@@ -1132,9 +1186,18 @@ impl Emporio {
             }
         };
         let options = [
-            (PortalState::Unset, "Ask"),
-            (PortalState::Allowed, "Allow"),
-            (PortalState::Denied, "Deny"),
+            (
+                PortalState::Unset,
+                emporio_core::fl!("system-perms-portal-ask"),
+            ),
+            (
+                PortalState::Allowed,
+                emporio_core::fl!("system-perms-portal-allow"),
+            ),
+            (
+                PortalState::Denied,
+                emporio_core::fl!("system-perms-portal-deny"),
+            ),
         ];
         let rows = PERMISSIONS
             .iter()
@@ -1159,8 +1222,8 @@ impl Emporio {
                     cx,
                 );
                 setting_row(
-                    permission.label.to_string(),
-                    Some(permission.description.to_string()),
+                    permission.label(),
+                    Some(permission.description()),
                     false,
                     false,
                     control,
@@ -1170,10 +1233,8 @@ impl Emporio {
             })
             .collect();
         settings_group(
-            "Portals",
-            Some(
-                "Answers to the questions apps ask through the desktop. “Ask” lets the app ask again.",
-            ),
+            &emporio_core::fl!("system-perms-portals"),
+            Some(&emporio_core::fl!("system-perms-portals-hint")),
             rows,
             t,
         )
@@ -1198,7 +1259,7 @@ impl Emporio {
         let (update, restricted) = (update.clone(), grants.clone());
         let restrict = widgets::button(
             ("update-restricted", ix),
-            "Update, keep restricted",
+            &emporio_core::fl!("system-perms-update-restricted"),
             Kind::Default,
             blocked,
             t,
@@ -1233,7 +1294,7 @@ impl Emporio {
                                 .text_size(px(text::SM))
                                 .font_weight(weight::STRONG)
                                 .text_color(t.fg)
-                                .child("This update asks for new permissions."),
+                                .child(emporio_core::fl!("system-perms-update-new-grants")),
                         )
                         .children(grants.iter().map(|g| {
                             div()

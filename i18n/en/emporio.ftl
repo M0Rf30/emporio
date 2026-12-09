@@ -1,19 +1,748 @@
 ## emporio: English messages. Ids are `<area>-<what>`; add new ones at the end of their area.
 
 ## core: safety, permissions, sizes, transactions and other text built in emporio-core
+core-rating-safe = Safe
+core-rating-potentially-unsafe = Potentially unsafe
+core-rating-unsafe = Unsafe
+core-safety-summary-isolated = Runs in a sandbox with no access to your files, devices or other apps.
+core-safety-summary-limited = Runs in a sandbox with limited access.
+core-safety-summary-beyond = Has access that goes beyond a regular sandbox.
+core-safety-summary-escape = Can reach your files or system services and may leave the sandbox.
+core-mode-read-only = read-only
+core-mode-read-write = read and write
+core-mode-create = read and write, created if missing
+core-path-all-files = All files
+core-path-host-os = Host operating system
+core-path-host-etc = Host /etc
+core-path-home = Home folder
+core-path-desktop = Desktop
+core-path-documents = Documents
+core-path-downloads = Downloads
+core-path-music = Music
+core-path-pictures = Pictures
+core-path-public = Public
+core-path-templates = Templates
+core-path-videos = Videos
+core-path-config = Config folder
+core-path-data = Data folder
+core-path-cache = Cache folder
+core-finding-escape-title = Can leave the sandbox
+core-finding-escape-text = Can run any command on your system through the Flatpak service, so the sandbox does not protect you from it.
+core-finding-bus-title = Unrestricted access to system services
+core-finding-bus-text = Can talk to every service on the session or system bus, without the filtering sandboxed apps get.
+core-finding-all-devices-title = Can access all devices
+core-finding-all-devices-text = Can use every device on your system, including webcams, microphones and storage.
+core-finding-devices-title = Can access devices
+core-finding-devices-text = Can use some devices directly, such as USB hardware or raw input.
+core-finding-virtualization-title = Can use virtualization
+core-finding-virtualization-text = Can run virtual machines with hardware acceleration.
+core-finding-x11-title = Uses the legacy windowing system
+core-finding-x11-text = Can see and control other windows and read the keyboard while it is open.
+core-finding-ssh-title = Can use your SSH keys
+core-finding-ssh-text = Can sign in to servers with the keys in your SSH agent.
+core-finding-gpg-title = Can use your GPG keys
+core-finding-gpg-text = Can sign and decrypt with the keys in your GPG agent.
+core-finding-debug-title = Can use debugging system calls
+core-finding-debug-text = Allowed the system calls of tools such as perf, strace and gdb, which weaken the sandbox.
+core-finding-session-title = Can talk to session services
+core-finding-session-text = Can talk to other programs in your session.
+core-finding-system-title = Can talk to system services
+core-finding-system-text = Can talk to services that run with system privileges.
+core-finding-audio-title = Can play and record audio
+core-finding-audio-text = Can use your speakers and microphone.
+core-finding-smartcards-title = Can use smartcards
+core-finding-smartcards-text = Can talk to smartcard readers.
+core-finding-bluetooth-title = Can use Bluetooth
+core-finding-bluetooth-text = Can talk to Bluetooth devices.
+core-finding-canbus-title = Can use the CAN bus
+core-finding-canbus-text = Can talk to vehicle and industrial networks.
+core-finding-network-title = Can access the internet
+core-finding-network-text = Can send and receive data over the network.
+core-finding-all-files-rw-title = Can read and change all your files
+core-finding-all-files-rw-text = Has access to every file on your system, as you do.
+core-finding-all-files-ro-title = Can read all your files
+core-finding-all-files-ro-text = Can read every file on your system, but not change them.
+core-finding-home-rw-title = Can read and change your personal files
+core-finding-home-rw-text = Has access to everything in your home folder.
+core-finding-home-ro-title = Can read your personal files
+core-finding-home-ro-text = Can read everything in your home folder, but not change it.
+core-finding-system-files-title = Can access system files
+core-finding-system-files-rw-text = Can change system files or the Flatpak installation.
+core-finding-system-files-ro-text = Can read system files and the Flatpak installation.
+core-finding-folders-title = Can access specific folders
+core-finding-folders-text = Can read or change files in the folders listed.
+core-token-shared-network = Network
+core-token-shared-ipc = Inter-process communication
+core-token-sockets-x11 = X11 windowing system
+core-token-sockets-fallback-x11 = X11, when Wayland is unavailable
+core-token-sockets-wayland = Wayland windowing system
+core-token-sockets-inherit-wayland-socket = Wayland, from the parent app
+core-token-sockets-pulseaudio = Audio
+core-token-sockets-session-bus = Whole session bus
+core-token-sockets-system-bus = Whole system bus
+core-token-sockets-ssh-auth = SSH agent
+core-token-sockets-gpg-agent = GPG agent
+core-token-sockets-pcsc = Smartcards
+core-token-sockets-cups = Printing
+core-token-sockets-pipewire = PipeWire
+core-token-devices-all = All devices
+core-token-devices-dri = Graphics acceleration
+core-token-devices-kvm = Virtualization (KVM)
+core-token-devices-shm = Shared memory
+core-token-devices-usb = USB devices
+core-token-devices-input = Input devices
+core-token-features-devel = Development tools (ptrace, perf)
+core-token-features-multiarch = 32-bit libraries
+core-token-features-bluetooth = Bluetooth
+core-token-features-canbus = CAN bus
+core-token-features-per-app-dev-shm = Private shared memory
+core-group-shared = Shared
+core-group-sockets = Sockets
+core-group-devices = Devices
+core-group-filesystem = File system
+core-group-session-bus = Session bus
+core-group-system-bus = System bus
+core-group-features = Features
+core-group-persistent = Persistent folders
+core-flag-shared = Share
+core-flag-sockets = Sockets
+core-flag-devices = Devices
+core-flag-features = Features
+core-known-shared-network = Network
+core-known-shared-ipc = Inter-process communication
+core-known-sockets-wayland = Wayland windowing system
+core-known-sockets-x11 = X11 windowing system
+core-known-sockets-fallback-x11 = X11 when Wayland is not available
+core-known-sockets-pulseaudio = PulseAudio sound server
+core-known-sockets-session-bus = Whole D-Bus session bus
+core-known-sockets-system-bus = Whole D-Bus system bus
+core-known-sockets-ssh-auth = Secure Shell agent
+core-known-sockets-gpg-agent = GPG agent
+core-known-sockets-pcsc = Smart cards
+core-known-sockets-cups = Printing system
+core-known-sockets-inherit-wayland-socket = Inherit the Wayland socket
+core-known-devices-dri = GPU acceleration
+core-known-devices-input = Input devices
+core-known-devices-usb = USB devices
+core-known-devices-kvm = Virtualization
+core-known-devices-shm = Shared memory
+core-known-devices-all = All devices, cameras included
+core-known-features-devel = Development system calls, such as ptrace
+core-known-features-multiarch = Programs for other architectures
+core-known-features-bluetooth = Bluetooth
+core-known-features-canbus = Controller Area Network bus
+core-known-features-per-app-dev-shm = Shared memory with the app's other instances
+core-bus-session = Session bus
+core-bus-system = System bus
+core-grant-named = { $label } ({ $name })
+core-grant-flag-other = { $group }: { $name }
+core-grant-path-write = { $path }: write access
+core-grant-path-read = { $path }: read
+core-grant-path-read-write = { $path }: read and write
+core-grant-bus-session = { $name } on the session bus ({ $policy })
+core-grant-bus-system = { $name } on the system bus ({ $policy })
+core-parse-mode = the mode after ':' must be ro, rw or create
+core-parse-path-chars = a path cannot be empty or contain ';', ':' or control characters
+core-parse-path-parent = a path cannot contain '..'
+core-parse-path-form = use an absolute path, ~/…, home, host, host-os, host-etc or xdg-…
+core-parse-bus-name = a bus name looks like org.example.Name, or org.example.* for a prefix
+core-parse-env-form = write the variable as NAME=value
+core-parse-env-name = a variable name has letters, digits and '_', and no leading digit
+core-parse-env-value = a value cannot contain control characters
+core-parse-persistent = a persistent path is relative to the home folder, without '..' or ';'
+core-portal-background-label = Run in the background
+core-portal-background-text = Keep running without a window, and start at login
+core-portal-notifications-label = Notifications
+core-portal-notifications-text = Show notifications
+core-portal-camera-label = Camera
+core-portal-camera-text = Use the camera
+core-portal-microphone-label = Microphone
+core-portal-microphone-text = Record audio
+core-portal-speakers-label = Speakers
+core-portal-speakers-text = Play audio
+core-portal-location-label = Location
+core-portal-location-text = Find out where you are
+core-portal-screenshot-label = Screenshots
+core-portal-screenshot-text = Take screenshots without asking
+core-error-parse = parse error: { $detail }
+core-error-network = network error: { $detail }
+core-error-flatpak = flatpak: { $detail }
+core-error-unauthorized = not signed in to Flathub, or the session expired
+core-flatpak-exit-status = flatpak exited with status { $code }
+core-flatpak-signal = flatpak was terminated by a signal
+core-flatpak-not-found = the flatpak command was not found
+core-eol-default = No longer maintained
+core-ref-no-group = not a flatpakref: no [{ $group }] group
+core-ref-no-name = flatpakref without a Name
+core-ref-bad-name = invalid application name “{ $name }”
+core-ref-bad-branch = invalid branch “{ $branch }”
+core-ref-empty = empty reference
+core-ref-bad-id = invalid appstream id in “{ $arg }”
+core-ref-bad-uri = invalid file URI “{ $arg }”
+core-ref-bad-scheme = unsupported URI scheme “{ $scheme }”
+core-bundle-prefix = not a flatpak bundle: { $why }
+core-bundle-big-endian = big-endian bundles are not supported
+core-bundle-no-ref = no ref in its metadata
+core-bundle-bad-ref = unexpected ref “{ $full }”
+core-bundle-too-short = too short
+core-bundle-no-metadata = no metadata dictionary
+core-bundle-bad-dict = malformed metadata dictionary
+core-bundle-bad-entry = malformed metadata entry
+core-auth-paste-address = Paste the whole address of the page the browser ended on.
+core-auth-wrong-host = That address is not on { $host }.
+core-auth-refused = The provider refused the sign-in ({ $error }).
+core-auth-no-code = That address has no sign-in code. Paste the one the browser shows after you allowed access.
+core-auth-default-name = Flathub user
+core-auth-no-provider = Flathub sent no provider address.
+core-auth-bad-provider = Flathub sent an unexpected provider address.
+core-auth-no-state = Flathub's provider address has no state.
+core-auth-unknown-method = Unknown sign-in method “{ $method }”.
+core-auth-start-failed = Flathub could not start the sign-in: { $detail }
+core-auth-no-session-start = Flathub did not start a session for the sign-in.
+core-auth-other-signin = That address belongs to another sign-in. Start again and use the page that opens.
+core-auth-refused-detail = Flathub refused the sign-in: { $detail }
+core-auth-no-session = Flathub did not return a session.
+core-auth-not-accepted = Flathub did not accept the new session. Try again.
+core-http-flathub = Flathub: { $detail }
+core-invalid-app-id = invalid application id “{ $app_id }”
 ## end core
 
 ## shell: sidebar, top bar, tab bar, banners, shortcuts, notifications, CLI
+shell-nav-explore = Explore
+shell-nav-curated = Curated
+shell-nav-bookmarks = Bookmarks
+shell-nav-installed = Installed
+shell-nav-updates = Updates
+shell-nav-activity = Activity
+shell-nav-permissions = Permissions
+shell-nav-repositories = Repositories
+shell-nav-account = Account
+shell-nav-group-discover = Discover
+shell-nav-group-computer = This computer
+shell-nav-group-manage = Manage
+shell-more = More
+shell-search-placeholder = Search apps, developers and categories
+shell-back = Back
+shell-install-file = Install from file
+shell-refresh = Refresh
+shell-flatpak-check = Check again
+shell-dismiss = Dismiss
+shell-flatpak-missing = Flatpak isn't installed.
+shell-flatpak-missing-body = You can browse the catalog, but installing and updating are off until it is.
+shell-no-flatpak = flatpak not found
+shell-tag-get = Get
+shell-tag-install = Install
+shell-tag-open = Open
+shell-tag-update = Update
+shell-tag-updating = Updating { $percent }%
+shell-tag-installing = Installing { $percent }%
+shell-tag-removing = Removing…
+shell-tag-queued = Queued
+shell-tag-queued-position = Queued · #{ $position }
+shell-tag-retry = Retry
+shell-see-all = See all
+shell-decimal-separator = .
+shell-file-chooser-failed = Could not open the file chooser: { $error }
+shell-drop-file = Drop a .flatpakref or .flatpak file to install it.
+shell-loading-image = Loading image…
+shell-installation-not-found = installation not found
+shell-job-installing = Installing { $name }
+shell-job-updating = Updating { $name }
+shell-job-updating-all = Updating all applications
+shell-origin-file = Installed from a file. It won’t receive updates.
+shell-origin-disabled = Its remote “{ $remote }” is disabled. It won’t receive updates.
+shell-notify-title = Updates available
+shell-notify-all-new = { $count ->
+    [one] One application can be updated.
+   *[other] { $count } applications can be updated.
+  }
+shell-notify-some-new = { $new ->
+    [one] One update is new, { $total } in total can be updated.
+   *[other] { $new } updates are new, { $total } in total can be updated.
+  }
+shell-cli-search-needs-query = --search needs a query
+shell-cli-unknown-option = unknown option { $option }
+shell-cli-error = emporio: { $message }
+    Try “emporio --help”.
+shell-cli-forward-failed = emporio: could not reach the running instance: { $error }
+shell-cli-usage =
+    Usage: emporio [OPTION...] [PATH|URI...]
+
+    A Flatpak app store.
+
+    Arguments:
+      PATH|URI        a .flatpakref or .flatpak file, a .flatpakref URL (https://, flatpak+https://),
+                      or appstream:ID
+
+    Options:
+      --no-window     run in the background without opening a window
+      --search QUERY  open the window on the results for QUERY
+      -h, --help      show this help
+      --version       show the version
+
+    An already running instance receives the arguments and the new process exits.
 ## end shell
 
 ## explore: Explore, categories, collections, search
+explore-category-audio-video = Audio & Video
+explore-category-audio = Audio
+explore-category-video = Video
+explore-category-development = Development
+explore-category-education = Education
+explore-category-game = Games
+explore-category-graphics = Graphics
+explore-category-network = Internet
+explore-category-office = Office
+explore-category-science = Science
+explore-category-settings = Settings
+explore-category-system = System
+explore-category-utility = Utilities
+explore-top-charts = Top charts
+explore-trending-now = Trending now
+explore-new-updated = New and updated
+explore-apps = Apps
+explore-thousands-sep = ,
+explore-decimal-sep = .
+explore-apps-count = { $count ->
+    [one] { $shown } app
+   *[other] { $shown } apps
+}
+explore-apps-count-more = { $shown }+ apps
+explore-categories-count = { $count ->
+    [one] { $count } category
+   *[other] { $count } categories
+}
+explore-month-short = { $month ->
+    [1] Jan
+    [2] Feb
+    [3] Mar
+    [4] Apr
+    [5] May
+    [6] Jun
+    [7] Jul
+    [8] Aug
+    [9] Sep
+    [10] Oct
+    [11] Nov
+   *[12] Dec
+}
+explore-month-long = { $month ->
+    [1] January
+    [2] February
+    [3] March
+    [4] April
+    [5] May
+    [6] June
+    [7] July
+    [8] August
+    [9] September
+    [10] October
+    [11] November
+   *[12] December
+}
+explore-date-short = { $day } { $month }
+explore-date-short-year = { $day } { $month } { $year }
+explore-date-long = { $day } { $month }
+explore-flathub-missing = The remote “flathub” is not set up on this computer
+explore-tip-install = Install { $name }
+explore-tip-open = Open { $name }
+explore-tip-update = Update { $name }
+explore-tip-retry = Try { $name } again
+explore-tip-progress = Show progress in Activity
+explore-retry = Retry
+explore-offline-title = Couldn’t reach Flathub.
+explore-offline-body = Showing the apps on this computer.
+explore-latest-release = Latest release
+explore-app-of-day-dated = App of the day · { $day }
+explore-app-of-day = App of the day
+explore-app-of-week = App of the week
+explore-scroll-left = Scroll left
+explore-scroll-right = Scroll right
+explore-installs-month = { $count } installs / month
+explore-fewer-categories = Fewer categories
+explore-all-categories = All categories
+explore-browse-by-category = Browse by category
+explore-category-empty-title = No apps in this category
+explore-category-empty-body = The catalog lists nothing here yet. Refresh it, or look through the other categories.
+explore-browse-categories = Browse categories
+explore-collection-offline-title = Couldn’t reach Flathub
+explore-collection-offline-body = This list comes from Flathub. Check the connection and try again.
+explore-collection-empty-title = Nothing here right now
+explore-collection-empty-body = Flathub returned no apps for this list.
+explore-back-to-explore = Back to Explore
+explore-results-for = Results for “{ $query }”
+explore-no-match-title = No apps match “{ $query }”
+explore-no-match-body = Check the spelling, or look through the categories.
+explore-best-match = Best match
 ## end explore
 
 ## page: app page, safety card, add-ons, details, file install confirmation
+page-url-homepage = Website
+page-url-bug-tracker = Report an issue
+page-url-donation = Donate
+page-url-help = Help
+page-url-translate = Translate
+page-url-source = Source code
+page-url-contact = Contact
+page-url-other = More information
+page-scope-user = User
+page-scope-system = System
+page-month = { $month ->
+    [1] Jan
+    [2] Feb
+    [3] Mar
+    [4] Apr
+    [5] May
+    [6] Jun
+    [7] Jul
+    [8] Aug
+    [9] Sep
+    [10] Oct
+    [11] Nov
+   *[12] Dec
+}
+page-date = { $day } { $month } { $year }
+page-license-proprietary = Proprietary
+page-license-and = and { $rest }
+page-retry = Retry
+page-open-repositories = Open Repositories
+page-load-failed = Couldn’t load { $id }.
+page-unavailable-title = This app isn’t available right now
+page-unavailable-body = Check your connection and the repositories, then try again.
+page-eol = This app is no longer maintained.
+page-file-banner-title = From a file on this computer.
+page-file-exported = Exported from { $origin }. Check what it can access, then install it.
+page-file-check = Check what it can access, then install it.
+page-file-url = It installs from { $url }. Check what it can access first.
+page-reinstall-title = Reinstalling { $name }
+page-reinstall-button = Get updates from { $title }
+page-verified = Verified by Flathub
+page-install-line = { $scope ->
+    [system] System install
+   *[user] User install
+ } · from { $source }
+page-source-file-short = a file
+page-source-file = A file on this computer
+page-waiting = Waiting for other jobs
+page-job-installing = Installing { $name }
+page-job-updating = Updating { $name }
+page-job-removing = Removing { $name }
+page-tip-install-file = Install { $name } from the file
+page-tip-install-from = Install { $name } from { $source }
+page-tip-install-from-size = Install { $name } from { $source }, { $size }
+page-tip-update = Update { $name }
+page-tip-open = Open { $name }
+page-tip-retry = Try again: { $name }
+page-remote-missing = The remote “{ $remote }” is not configured
+page-open = Open
+page-cancel = Cancel
+page-more = More
+page-menu-permissions = Permissions
+page-menu-copied = Copied
+page-menu-copy-command = Copy install command
+page-menu-copy-id = Copy app ID
+page-menu-flathub = Open on flathub.org
+page-menu-uninstall = Uninstall…
+page-uninstall-title = Uninstall { $name }?
+page-uninstall-body = It is removed from this computer. Its settings and data stay in ~/.var/app/{ $id }.
+page-uninstall-confirm = Uninstall
+page-strip-safety = Safety
+page-strip-no-access = No access beyond the sandbox
+page-strip-size-on-disk = Size on disk
+page-strip-download-size = Download size
+page-strip-on-disk = { $size } on disk
+page-strip-license = License
+page-strip-updated = Updated
+page-strip-version = Version
+page-strip-version-sub = version { $version }
+page-strip-downloads = Downloads
+page-strip-all-time = all time
+page-strip-age = Age rating
+page-strip-flags = { $count ->
+    [0] no content flags
+    [one] { $count } content flag
+   *[other] { $count } content flags
+}
+page-shot-prev = Previous screenshot
+page-shot-next = Next screenshot
+page-about = About
+page-show-more = Show more
+page-show-less = Show less
+page-whats-new = What’s new
+page-latest-only = Latest only
+page-all-versions = All versions
+page-details = Details
+page-detail-developer = Developer
+page-detail-version = Version
+page-detail-license = License
+page-detail-source = Source
+page-detail-installation = Installation
+page-detail-runtime = Runtime
+page-detail-ref = Ref
+page-detail-app-id = App ID
+page-safety = Safety
+page-safety-not-installed = Permissions are listed once the app is installed.
+page-safety-load-failed = Permissions could not be loaded: { $error }
+page-safety-edit = Edit permissions
+page-safety-hide-details = Hide details
+page-safety-show-details = Details
+page-safety-all = All permissions
+page-safety-overridden = Includes changes from Flatpak overrides.
+page-safety-none = No access beyond the sandbox is granted.
+page-addons = Add-ons
+page-addons-installed = Installed
+page-addons-remove = Remove
+page-addons-install = Install { $name }
+page-addons-show-fewer = Show fewer
+page-addons-show-all = { $count ->
+    [one] Show { $count } add-on
+   *[other] Show all { $count } add-ons
+}
 ## end page
 
 ## lists: Installed, Updates, Activity
+lists-scope-user = User
+lists-scope-system = System
+lists-from-file = From file
+lists-today = Today
+lists-yesterday = Yesterday
+lists-verb-updated = Updated
+lists-verb-updating = Updating
+lists-verb-removed = Removed
+lists-verb-removing = Removing
+lists-verb-added = Added
+lists-verb-adding = Adding
+lists-verb-changed = Changed
+lists-verb-changing = Changing
+lists-verb-installed = Installed
+lists-verb-installing = Installing
+lists-err-disk = Not enough disk space.
+lists-err-auth = Authorization was cancelled. System installs ask for your password.
+lists-err-network = Couldn’t reach the network.
+lists-err-checksum = The download did not match its checksum.
+lists-err-repo = The repository could not be reached.
+lists-installed = Installed
+lists-apps-count = { $count } { $count ->
+    [one] app
+   *[other] apps
+}
+lists-runtimes-count = { $count } { $count ->
+    [one] runtime
+   *[other] runtimes
+}
+lists-apps-count-of = { $shown } of { $count } { $count ->
+    [one] app
+   *[other] apps
+}
+lists-runtimes-count-of = { $shown } of { $count } { $count ->
+    [one] runtime
+   *[other] runtimes
+}
+lists-on-disk = { $size } on disk
+lists-filter-apps = Filter installed apps
+lists-filter-runtimes = Filter installed runtimes
+lists-tab-apps = Apps
+lists-tab-runtimes = Runtimes
+lists-empty-runtimes-title = No runtimes installed
+lists-empty-runtimes-hint = Runtimes arrive with the apps that need them.
+lists-empty-apps-title = Nothing installed yet
+lists-empty-apps-hint = Apps you install from Explore show up here.
+lists-browse = Browse apps
+lists-clear-filter = Clear filter
+lists-no-match-apps = No apps match “{ $query }”
+lists-no-match-runtimes = No runtimes match “{ $query }”
+lists-col-name = Name
+lists-col-version = Version
+lists-col-size = Size
+lists-col-source = Source
+lists-col-update-size = Update size
+lists-runtime-sub = Runtime · { $arch }
+lists-updating-title = Updating { $name }
+lists-removing-title = Removing { $name }
+lists-more = More
+lists-menu-open = Open
+lists-menu-details = Details
+lists-menu-permissions = Permissions
+lists-menu-copy-id = Copy app ID
+lists-menu-remove = Remove
+lists-updates = Updates
+lists-checking = Checking…
+lists-check-now = Check now
+lists-already-checking = Already checking
+lists-update-all = Update all
+lists-updates-count = { $count } { $count ->
+    [one] update
+   *[other] updates
+}
+lists-check-failed = Could not check for updates.
+lists-cannot-check = Cannot check for updates
+lists-unknown-title = Updates are unknown
+lists-unknown-hint = Your apps are unchanged. Try again in a moment.
+lists-last-checked-today = Last checked at { $time }.
+lists-last-checked-yesterday = Last checked yesterday at { $time }.
+lists-last-checked-date = Last checked { $day } at { $time }.
+lists-file-no-updates-hint = Apps installed from a file don’t receive updates.
+lists-up-to-date = Everything is up to date
+lists-file-no-updates = No updates are available for apps installed from a file.
+lists-hide-notes = Hide release notes
+lists-show-notes = Show release notes
+lists-whats-new = What’s new in { $version }
+lists-waiting = Waiting for the current operation · { $scope }
+lists-running-count = { $count } running
+lists-queued-count = { $count } queued
+lists-activity = Activity
+lists-activity-empty-title = Nothing has happened yet
+lists-activity-empty-hint = Installs, updates and removals appear here, with their results.
+lists-cancel = Cancel
+lists-running = Running
+lists-history = History
+lists-clear-history = Clear history
+lists-failed = Failed
+lists-cancelled = Cancelled
+lists-cancelled-detail = Cancelled before it finished.
 ## end lists
 
 ## system: Permissions, Repositories, Account, Bookmarks, Curated
+system-try-again = Try again
+system-perms-not-installed = The app is not installed.
+system-perms-no-user-install = The user installation could not be found: HOME is not set.
+system-perms-no-home = HOME is not set
+system-perms-reset-failed = The permissions could not be reset: { $error }
+system-perms-save-failed = The permissions could not be saved: { $error }
+system-perms-portal-save-failed = The portal permission could not be saved: { $error }
+system-perms-restrict-failed = The new permissions could not be restricted: { $error }
+system-perms-updating = Updating { $name }
+system-perms-mode-off = Off
+system-perms-mode-read-only = Read-only
+system-perms-mode-read-write = Read & write
+system-perms-mode-create = Create
+system-perms-bus-none = None
+system-perms-bus-see = See
+system-perms-bus-talk = Talk
+system-perms-bus-own = Own
+system-perms-changed = Changed
+system-perms-add = Add
+system-perms-title-all = Permissions of all apps
+system-perms-title-app = Permissions of { $name }
+system-perms-reset = Reset to defaults
+system-perms-nothing-changed = Nothing was changed
+system-perms-network = Network
+system-perms-sockets = Sockets
+system-perms-read-failed = Couldn't read the permissions.
+system-perms-intro-global = Changes here apply to every app, below each app's own changes. They take effect the next time an app starts.
+system-perms-intro-app = Changes are saved as your overrides and take effect the next time the app starts. “Reset to defaults” goes back to what the app asks for.
+system-perms-per-app = Permissions per app
+system-perms-per-app-hint = Pick an app to change what only that app may do.
+system-perms-no-apps = No apps installed yet.
+system-perms-no-apps-hint = Install an app and its permissions will be listed here.
+system-perms-filesystem = Filesystem
+system-perms-filesystem-hint = Folders outside the sandbox. “Create” also makes the folder when it is missing.
+system-perms-set-by-app = Set by the app
+system-perms-remove = Remove
+system-perms-persistent = Persistent folders
+system-perms-persistent-hint = Folders of the sandbox's home kept in the app's own data.
+system-perms-restore = Restore
+system-perms-unset = Unset
+system-perms-env-unset = unset
+system-perms-environment = Environment
+system-perms-bus-hint = D-Bus names the app may see, talk to or own. New names are added with Talk.
+system-perms-portals = Portals
+system-perms-portals-unavailable = The permission store is not available.
+system-perms-portals-hint = Answers to the questions apps ask through the desktop. “Ask” lets the app ask again.
+system-perms-portal-ask = Ask
+system-perms-portal-allow = Allow
+system-perms-portal-deny = Deny
+system-perms-update-restricted = Update, keep restricted
+system-perms-update-new-grants = This update asks for new permissions.
+system-remotes-user-installation = User installation
+system-remotes-system-installation = System installation
+system-remotes-add-flathub = Add Flathub
+system-remotes-adding-flathub = Adding Flathub
+system-remotes-title = Repositories
+system-remotes-intro = Apps come from these repositories. A switched-off repository stays configured, but its apps are hidden and not updated.
+system-remotes-working = Working…
+system-remotes-switching-off = Switching off { $name }
+system-remotes-switching-on = Switching on { $name }
+system-remotes-remove = Remove
+system-remotes-uninstall-and-remove = Uninstall { $count } and remove
+system-remotes-removing = Removing the repository { $name }
+system-remotes-cancel = Cancel
+system-remotes-badge-user = User
+system-remotes-badge-system = System
+system-remotes-installed-count = { $count } installed
+system-remotes-off = Off
+system-remotes-for-me = For me
+system-remotes-for-everyone = For everyone
+system-remotes-name-invalid = Give the repository a name: letters, digits, '-', '_' and '.'
+system-remotes-adding = Adding the repository { $name }
+system-remotes-add = Add
+system-remotes-address = Address
+system-remotes-address-placeholder = https://example.org/repo.flatpakrepo, or a file path
+system-remotes-name = Name (optional, taken from the file name)
+system-remotes-add-title = Add a repository
+system-remotes-add-hint = From a .flatpakrepo address or file. “For everyone” asks for your password.
+system-remotes-none-user = No repositories are set up for you yet. Add one below.
+system-remotes-none-system = No repositories are set up for everyone on this computer.
+system-account-expired = Your Flathub session expired. Sign in again to use your bookmarks.
+system-account-sign-out-failed = Signed out here, but Flathub could not be told: { $error }
+system-account-bookmark-failed = Could not change the bookmark: { $error }
+system-account-signed-in = Signed in to Flathub
+system-account-signed-in-as = Signed in to Flathub · @{ $login }
+system-account-sign-in = Sign in to Flathub
+system-account-title = Flathub account
+system-account-bookmarked-count = { $count ->
+    [one] 1 bookmarked app
+   *[other] { $count } bookmarked apps
+}
+system-account-bookmarks-loading = Loading your bookmarks…
+system-account-bookmarks-failed = Your bookmarks could not be loaded: { $error }
+system-account-sign-out = Sign out
+system-account-open-bookmarks = Open bookmarks
+system-account-bookmarks = Bookmarks
+system-account-bookmarks-hint = They are the favorites of your flathub.org account, kept in sync. The session is stored in the system keyring (or a private file when there is none) and renewed whenever you use it.
+system-account-your-bookmarks = Your bookmarks
+system-account-sign-in-hint = Bookmark apps and keep them in sync with flathub.org.
+system-account-sign-in-with = Sign in with
+system-account-unreachable = Couldn't reach Flathub.
+system-account-providers-unavailable = Sign-in methods are not available right now.
+system-account-providers-unavailable-hint = Check your connection, then try again.
+system-account-no-providers = Flathub offers no sign-in methods right now.
+system-account-no-providers-hint = Try again a little later.
+system-account-continue = Continue
+system-account-opens-browser = Opens your browser
+system-account-contacting = Contacting Flathub for { $name }…
+system-account-signing-in = Signing in…
+system-account-open-browser = Open the browser
+system-account-sign-in-failed = Sign-in didn't work.
+system-account-step-1 = Your browser opened { $name }. Sign in there and allow Flathub access.
+system-account-step-2 = The browser then lands on a flathub.org page. It may say the login failed; that is expected. Copy that page’s address from the address bar.
+system-account-step-3 = Paste it here (an empty box uses the clipboard) and finish.
+system-account-finish = Finish sign-in
+system-account-open-browser-again = Open the browser again
+system-account-cancel = Cancel
+system-account-finish-title = Finish signing in with { $name }
+system-account-bookmarks-load-failed = Couldn't load your bookmarks.
+system-account-apps-count = { $count ->
+    [one] 1 app
+   *[other] { $count } apps
+}
+system-account-refresh = Refresh bookmarks
+system-account-no-bookmarks = No bookmarks yet.
+system-account-no-bookmarks-hint = Bookmark an app from its page and it will wait here.
+system-account-unavailable = Not available on Flathub
+system-account-remove-bookmark = Remove bookmark
+system-account-bookmarked = Bookmarked
+system-account-bookmark = Bookmark
+system-account-bookmark-remove-tip = Remove from your Flathub bookmarks
+system-account-bookmark-add-tip = Add to your Flathub bookmarks
+system-account-waiting = Waiting for Flathub
+system-curated-empty = Nothing is curated here yet.
+system-curated-empty-hint = Your distributor has not added any shelves to this page.
+system-curated-read-failed = Couldn't read { $path }.
+system-curated-title = Curated
+system-curated-installing = Installing { $name }
+system-curated-updating = Updating { $name }
+system-curated-install-all = Install all
+system-curated-show-more = Show { $count } more
+system-curated-article-failed = This article couldn't be loaded.
 ## end system

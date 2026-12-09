@@ -29,9 +29,9 @@ pub mod bundle;
 pub mod config;
 pub mod flathub;
 pub mod flatpakref;
+pub mod i18n;
 pub mod images;
 pub mod install;
-pub mod i18n;
 pub mod keyfile;
 pub mod model;
 pub mod overrides;
@@ -67,11 +67,19 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Io(e) => write!(f, "{e}"),
-            Error::Parse(e) => write!(f, "parse error: {e}"),
-            Error::Http(e) => write!(f, "network error: {e}"),
-            Error::Flatpak(e) => write!(f, "flatpak: {e}"),
+            Error::Parse(e) => write!(f, "{}", crate::fl!("core-error-parse", detail = e.as_str())),
+            Error::Http(e) => write!(
+                f,
+                "{}",
+                crate::fl!("core-error-network", detail = e.as_str())
+            ),
+            Error::Flatpak(e) => write!(
+                f,
+                "{}",
+                crate::fl!("core-error-flatpak", detail = e.as_str())
+            ),
             Error::Auth(e) => write!(f, "{e}"),
-            Error::Unauthorized => write!(f, "not signed in to Flathub, or the session expired"),
+            Error::Unauthorized => write!(f, "{}", crate::fl!("core-error-unauthorized")),
         }
     }
 }

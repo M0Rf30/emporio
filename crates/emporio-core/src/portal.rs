@@ -6,8 +6,6 @@
 /// One question a portal asks, as it is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortalPermission {
-    pub label: &'static str,
-    pub description: &'static str,
     pub table: &'static str,
     pub id: &'static str,
     allow: &'static [&'static str],
@@ -29,48 +27,36 @@ const NO: &[&str] = &["no"];
 /// The portal permissions the editor offers, in display order.
 pub const PERMISSIONS: [PortalPermission; 7] = [
     PortalPermission {
-        label: "Run in the background",
-        description: "Keep running without a window, and start at login",
         table: "background",
         id: "background",
         allow: YES,
         deny: NO,
     },
     PortalPermission {
-        label: "Notifications",
-        description: "Show notifications",
         table: "notifications",
         id: "notification",
         allow: YES,
         deny: NO,
     },
     PortalPermission {
-        label: "Camera",
-        description: "Use the camera",
         table: "devices",
         id: "camera",
         allow: YES,
         deny: NO,
     },
     PortalPermission {
-        label: "Microphone",
-        description: "Record audio",
         table: "devices",
         id: "microphone",
         allow: YES,
         deny: NO,
     },
     PortalPermission {
-        label: "Speakers",
-        description: "Play audio",
         table: "devices",
         id: "speakers",
         allow: YES,
         deny: NO,
     },
     PortalPermission {
-        label: "Location",
-        description: "Find out where you are",
         table: "location",
         id: "location",
         // Accuracy, then the time of last use in seconds.
@@ -78,8 +64,6 @@ pub const PERMISSIONS: [PortalPermission; 7] = [
         deny: &["NONE", "0"],
     },
     PortalPermission {
-        label: "Screenshots",
-        description: "Take screenshots without asking",
         table: "screenshot",
         id: "screenshot",
         allow: YES,
@@ -88,6 +72,32 @@ pub const PERMISSIONS: [PortalPermission; 7] = [
 ];
 
 impl PortalPermission {
+    /// The name of the permission.
+    pub fn label(&self) -> String {
+        match self.id {
+            "background" => crate::fl!("core-portal-background-label"),
+            "notification" => crate::fl!("core-portal-notifications-label"),
+            "camera" => crate::fl!("core-portal-camera-label"),
+            "microphone" => crate::fl!("core-portal-microphone-label"),
+            "speakers" => crate::fl!("core-portal-speakers-label"),
+            "location" => crate::fl!("core-portal-location-label"),
+            _ => crate::fl!("core-portal-screenshot-label"),
+        }
+    }
+
+    /// What allowing it does.
+    pub fn description(&self) -> String {
+        match self.id {
+            "background" => crate::fl!("core-portal-background-text"),
+            "notification" => crate::fl!("core-portal-notifications-text"),
+            "camera" => crate::fl!("core-portal-camera-text"),
+            "microphone" => crate::fl!("core-portal-microphone-text"),
+            "speakers" => crate::fl!("core-portal-speakers-text"),
+            "location" => crate::fl!("core-portal-location-text"),
+            _ => crate::fl!("core-portal-screenshot-text"),
+        }
+    }
+
     /// The state behind the stored strings of one app (`None`: no entry).
     pub fn state(&self, stored: Option<&[String]>) -> PortalState {
         match stored.and_then(|values| values.first()) {

@@ -85,15 +85,32 @@ impl Card {
 }
 
 /// Display name of a freedesktop main category.
-pub fn category_label(category: &str) -> &str {
+pub fn category_label(category: &str) -> String {
     match category {
-        "AudioVideo" => "Audio & Video",
-        "Audio" => "Audio",
-        "Video" => "Video",
-        "Game" => "Games",
-        "Network" => "Internet",
-        "Utility" => "Utilities",
-        other => other,
+        "AudioVideo" => emporio_core::fl!("explore-category-audio-video"),
+        "Audio" => emporio_core::fl!("explore-category-audio"),
+        "Video" => emporio_core::fl!("explore-category-video"),
+        "Development" => emporio_core::fl!("explore-category-development"),
+        "Education" => emporio_core::fl!("explore-category-education"),
+        "Game" => emporio_core::fl!("explore-category-game"),
+        "Graphics" => emporio_core::fl!("explore-category-graphics"),
+        "Network" => emporio_core::fl!("explore-category-network"),
+        "Office" => emporio_core::fl!("explore-category-office"),
+        "Science" => emporio_core::fl!("explore-category-science"),
+        "Settings" => emporio_core::fl!("explore-category-settings"),
+        "System" => emporio_core::fl!("explore-category-system"),
+        "Utility" => emporio_core::fl!("explore-category-utility"),
+        other => other.to_string(),
+    }
+}
+
+/// Title of a Flathub collection.
+fn collection_title(collection: Collection) -> String {
+    match collection {
+        Collection::Popular => emporio_core::fl!("explore-top-charts"),
+        Collection::Trending => emporio_core::fl!("explore-trending-now"),
+        Collection::RecentlyUpdated => emporio_core::fl!("explore-new-updated"),
+        _ => emporio_core::fl!("explore-apps"),
     }
 }
 
@@ -116,10 +133,11 @@ fn category_icon(category: &str) -> &'static str {
 /// `1,025`.
 fn thousands(n: usize) -> String {
     let digits = n.to_string();
+    let sep = emporio_core::fl!("explore-thousands-sep");
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push_str(&sep);
         }
         out.push(c);
     }
@@ -128,7 +146,10 @@ fn thousands(n: usize) -> String {
 
 /// `8.2k`, `1.2M`.
 fn compact_count(n: u64) -> String {
-    let trim = |s: String| s.replace(".0", "");
+    let trim = |s: String| {
+        s.replace(".0", "")
+            .replace('.', &emporio_core::fl!("explore-decimal-sep"))
+    };
     if n >= 999_950 {
         trim(format!("{:.1}M", n as f64 / 1e6))
     } else if n >= 1000 {
@@ -138,27 +159,14 @@ fn compact_count(n: u64) -> String {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", thousands(n), if n == 1 { one } else { many })
+/// `1,025 apps`.
+fn apps_count(n: usize) -> String {
+    emporio_core::fl!(
+        "explore-apps-count",
+        count = (n as i64),
+        shown = thousands(n)
+    )
 }
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-const MONTHS_LONG: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 /// `(year, month, day)` of a `YYYY-MM-DD` date.
 fn ymd(date: &str) -> Option<(i32, usize, u32)> {
@@ -174,16 +182,29 @@ fn short_date(unix: i64, now: i64) -> Option<String> {
     let (year, month, day) = ymd(&widgets::date(unix))?;
     let (this_year, ..) = ymd(&widgets::date(now))?;
     Some(if year == this_year {
-        format!("{day} {}", MONTHS[month - 1])
+        emporio_core::fl!(
+            "explore-date-short",
+            day = day,
+            month = emporio_core::fl!("explore-month-short", month = (month as i64))
+        )
     } else {
-        format!("{day} {} {year}", MONTHS[month - 1])
+        emporio_core::fl!(
+            "explore-date-short-year",
+            day = day,
+            month = emporio_core::fl!("explore-month-short", month = (month as i64)),
+            year = year
+        )
     })
 }
 
 /// `9 December`.
 fn long_day(date: &str) -> Option<String> {
     let (_, month, day) = ymd(date)?;
-    Some(format!("{day} {}", MONTHS_LONG[month - 1]))
+    Some(emporio_core::fl!(
+        "explore-date-long",
+        day = day,
+        month = emporio_core::fl!("explore-month-long", month = (month as i64))
+    ))
 }
 
 fn now() -> i64 {
@@ -242,7 +263,7 @@ impl RowStyle {
 /// One thing in a list that mixes group headings with apps.
 #[derive(Clone)]
 enum Item {
-    Heading(&'static str),
+    Heading(String),
     App(Card, Option<usize>),
 }
 
@@ -357,9 +378,9 @@ impl Emporio {
         } else if let Some(reason) = self.blocked(cx) {
             Some(reason)
         } else if no_remote {
-            Some(SharedString::from(
-                "The remote “flathub” is not set up on this computer",
-            ))
+            Some(SharedString::from(emporio_core::fl!(
+                "explore-flathub-missing"
+            )))
         } else {
             None
         };
@@ -368,11 +389,11 @@ impl Emporio {
             return tag.into_any_element();
         }
         let tip = match state {
-            TagState::Get { .. } => format!("Install {name}"),
-            TagState::Open => format!("Open {name}"),
-            TagState::Update { .. } => format!("Update {name}"),
-            TagState::Failed => format!("Try {name} again"),
-            _ => "Show progress in Activity".to_string(),
+            TagState::Get { .. } => emporio_core::fl!("explore-tip-install", name = name),
+            TagState::Open => emporio_core::fl!("explore-tip-open", name = name),
+            TagState::Update { .. } => emporio_core::fl!("explore-tip-update", name = name),
+            TagState::Failed => emporio_core::fl!("explore-tip-retry", name = name),
+            _ => emporio_core::fl!("explore-tip-progress"),
         };
         let id = id.to_string();
         widgets::with_tooltip(tag, tip)
@@ -591,13 +612,20 @@ impl Emporio {
 
     /// "Couldn't reach Flathub", with Retry.
     fn offline_banner(&mut self, pad: f32, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let retry = widgets::button("explore-retry", "Retry", Kind::Default, None, t).on_click(
+        let retry = widgets::button(
+            "explore-retry",
+            &emporio_core::fl!("explore-retry"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(
             cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_explore(cx))),
         );
         widgets::banner(
             Tone::Warn,
-            "Couldn’t reach Flathub.",
-            "Showing the apps on this computer.",
+            &emporio_core::fl!("explore-offline-title"),
+            &emporio_core::fl!("explore-offline-body"),
             vec![retry.into_any_element()],
             pad,
             t,
@@ -701,7 +729,7 @@ impl Emporio {
     ) -> Option<AnyElement> {
         let (ids, day, date, loading, kicker) = {
             let store = self.store.read(cx);
-            let mut kicker: Option<&str> = None;
+            let mut kicker: Option<String> = None;
             let (mut ids, day, date): (Vec<String>, Option<String>, String) = match &store.picks {
                 Load::Ready(picks) => (
                     picks
@@ -733,7 +761,7 @@ impl Emporio {
                     });
                 if let Some((card, _)) = fallback {
                     ids.push(card.id);
-                    kicker = Some("Trending now");
+                    kicker = Some(emporio_core::fl!("explore-trending-now"));
                 } else if !store
                     .sections
                     .iter()
@@ -749,7 +777,7 @@ impl Emporio {
                         .max_by_key(|(ts, _)| *ts);
                     if let Some((_, app)) = newest {
                         ids.push(app.id.clone());
-                        kicker = Some("Latest release");
+                        kicker = Some(emporio_core::fl!("explore-latest-release"));
                     }
                 }
             }
@@ -778,14 +806,14 @@ impl Emporio {
         let app = apps[ix].clone();
 
         let overline = if let Some(kicker) = kicker {
-            kicker.to_string()
+            kicker
         } else if day.as_deref() == Some(app.id.as_str()) {
             match long_day(&date) {
-                Some(day) => format!("App of the day · {day}"),
-                None => "App of the day".to_string(),
+                Some(day) => emporio_core::fl!("explore-app-of-day-dated", day = day),
+                None => emporio_core::fl!("explore-app-of-day"),
             }
         } else {
-            "App of the week".to_string()
+            emporio_core::fl!("explore-app-of-week")
         };
 
         // Where it comes from and what it costs in disk, when Flathub says so.
@@ -1072,7 +1100,13 @@ impl Emporio {
                 }
             }
         }
-        let head = self.section_head("Top charts", Collection::Popular, Vec::new(), t, cx);
+        let head = self.section_head(
+            &collection_title(Collection::Popular),
+            Collection::Popular,
+            Vec::new(),
+            t,
+            cx,
+        );
         Some(
             div()
                 .flex()
@@ -1196,9 +1230,9 @@ impl Emporio {
 
         let handle = self.explore.shelf.clone();
         let step = (card_w + space::S3) * 2.;
-        let scroll = |id: &'static str, icon: &'static str, tip: &'static str, dir: f32| {
+        let scroll = |id: &'static str, icon: &'static str, tip: String, dir: f32| {
             let handle = handle.clone();
-            widgets::icon_button(id, icon, tip, None, t).on_click(cx.listener(
+            widgets::icon_button(id, icon, &tip, None, t).on_click(cx.listener(
                 move |_, _, _, cx| {
                     let offset = handle.offset();
                     let max = f32::from(handle.max_offset().x);
@@ -1209,10 +1243,28 @@ impl Emporio {
             ))
         };
         let arrows = vec![
-            scroll("shelf-prev", "chevron-left", "Scroll left", 1.).into_any_element(),
-            scroll("shelf-next", "chevron-right", "Scroll right", -1.).into_any_element(),
+            scroll(
+                "shelf-prev",
+                "chevron-left",
+                emporio_core::fl!("explore-scroll-left"),
+                1.,
+            )
+            .into_any_element(),
+            scroll(
+                "shelf-next",
+                "chevron-right",
+                emporio_core::fl!("explore-scroll-right"),
+                -1.,
+            )
+            .into_any_element(),
         ];
-        let head = self.section_head("Trending now", Collection::Trending, arrows, t, cx);
+        let head = self.section_head(
+            &collection_title(Collection::Trending),
+            Collection::Trending,
+            arrows,
+            t,
+            cx,
+        );
         Some(
             div()
                 .flex()
@@ -1300,7 +1352,12 @@ impl Emporio {
                     .num()
                     .child(
                         c.installs
-                            .map(|n| format!("{} installs / month", compact_count(n)))
+                            .map(|n| {
+                                emporio_core::fl!(
+                                    "explore-installs-month",
+                                    count = compact_count(n)
+                                )
+                            })
                             .unwrap_or_default(),
                     ),
             )
@@ -1418,10 +1475,11 @@ impl Emporio {
             }
         }
         let head = if offline {
-            widgets::section_header("New and updated", None, t).into_any_element()
+            widgets::section_header(&collection_title(Collection::RecentlyUpdated), None, t)
+                .into_any_element()
         } else {
             self.section_head(
-                "New and updated",
+                &collection_title(Collection::RecentlyUpdated),
                 Collection::RecentlyUpdated,
                 Vec::new(),
                 t,
@@ -1490,7 +1548,7 @@ impl Emporio {
                         ("category", ix),
                         category_icon(&name),
                         category_label(&name).to_string(),
-                        plural(count, "app", "apps"),
+                        apps_count(count),
                         t,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1501,9 +1559,12 @@ impl Emporio {
             }
             if total > TILES + 1 {
                 let (label, sub) = if expanded {
-                    ("Fewer categories".to_string(), String::new())
+                    (emporio_core::fl!("explore-fewer-categories"), String::new())
                 } else {
-                    ("All categories".to_string(), format!("{total} categories"))
+                    (
+                        emporio_core::fl!("explore-all-categories"),
+                        emporio_core::fl!("explore-categories-count", count = (total as i64)),
+                    )
                 };
                 tiles.push(
                     tile("category-all", "grid", label, sub, t)
@@ -1535,7 +1596,11 @@ impl Emporio {
                 .flex()
                 .flex_col()
                 .gap(px(space::S4))
-                .child(widgets::section_header("Browse by category", None, t))
+                .child(widgets::section_header(
+                    &emporio_core::fl!("explore-browse-by-category"),
+                    None,
+                    t,
+                ))
                 .child(grid)
                 .into_any_element(),
         )
@@ -1621,7 +1686,9 @@ impl Emporio {
                         let t = Theme::get(cx);
                         range
                             .map(|ix| match &items[ix] {
-                                Item::Heading(label) => heading(label, &t).into_any_element(),
+                                Item::Heading(label) => {
+                                    heading(label.clone(), &t).into_any_element()
+                                }
                                 Item::App(card, rank) => {
                                     this.app_row(id, ix, card, RowStyle::app(*rank), &t, cx)
                                 }
@@ -1669,8 +1736,8 @@ impl Emporio {
             )
         };
         let title = self.list_title(
-            category_label(category),
-            (!loading).then(|| plural(items.len(), "app", "apps")),
+            &category_label(category),
+            (!loading).then(|| apps_count(items.len())),
             pad,
             t,
         );
@@ -1679,9 +1746,14 @@ impl Emporio {
         } else if items.is_empty() {
             widgets::empty_state(
                 "grid",
-                "No apps in this category",
-                "The catalog lists nothing here yet. Refresh it, or look through the other categories.",
-                Some(self.explore_button("category-back", "Browse categories", t, cx)),
+                &emporio_core::fl!("explore-category-empty-title"),
+                &emporio_core::fl!("explore-category-empty-body"),
+                Some(self.explore_button(
+                    "category-back",
+                    &emporio_core::fl!("explore-browse-categories"),
+                    t,
+                    cx,
+                )),
                 t,
             )
             .into_any_element()
@@ -1715,30 +1787,35 @@ impl Emporio {
         let pad = WidthClass::of(window).page_pad();
         let (title, cards) = {
             let store = self.store.read(cx);
-            let title = store
-                .sections
-                .iter()
-                .find(|s| s.collection == collection)
-                .map_or("Apps", |s| s.title);
-            (title, collection_cards(store, collection))
+            (
+                collection_title(collection),
+                collection_cards(store, collection),
+            )
         };
         let ranked = collection == Collection::Popular;
         match cards {
             Load::Loading => {
-                let title = self.list_title(title, None, pad, t);
+                let title = self.list_title(&title, None, pad, t);
                 Self::list_page(title, None, Self::skeleton_rows(pad, t))
             }
             Load::Failed(_) => {
-                let title = self.list_title(title, None, pad, t);
-                let retry = widgets::button("collection-retry", "Retry", Kind::Default, None, t)
+                let title = self.list_title(&title, None, pad, t);
+                let retry =
+                    widgets::button(
+                        "collection-retry",
+                        &emporio_core::fl!("explore-retry"),
+                        Kind::Default,
+                        None,
+                        t,
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.reload_explore(cx))
                     }))
                     .into_any_element();
                 let body = widgets::empty_state(
                     "globe",
-                    "Couldn’t reach Flathub",
-                    "This list comes from Flathub. Check the connection and try again.",
+                    &emporio_core::fl!("explore-collection-offline-title"),
+                    &emporio_core::fl!("explore-collection-offline-body"),
                     Some(retry),
                     t,
                 )
@@ -1746,8 +1823,7 @@ impl Emporio {
                 Self::list_page(title, None, body)
             }
             Load::Ready(cards) => {
-                let title =
-                    self.list_title(title, Some(plural(cards.len(), "app", "apps")), pad, t);
+                let title = self.list_title(&title, Some(apps_count(cards.len())), pad, t);
                 let items: Vec<Item> = cards
                     .into_iter()
                     .enumerate()
@@ -1756,9 +1832,14 @@ impl Emporio {
                 let body = if items.is_empty() {
                     widgets::empty_state(
                         "grid",
-                        "Nothing here right now",
-                        "Flathub returned no apps for this list.",
-                        Some(self.explore_button("collection-back", "Back to Explore", t, cx)),
+                        &emporio_core::fl!("explore-collection-empty-title"),
+                        &emporio_core::fl!("explore-collection-empty-body"),
+                        Some(self.explore_button(
+                            "collection-back",
+                            &emporio_core::fl!("explore-back-to-explore"),
+                            t,
+                            cx,
+                        )),
                         t,
                     )
                     .into_any_element()
@@ -1788,18 +1869,23 @@ impl Emporio {
                 .collect();
             (hits, store.catalog_loading)
         };
-        let title = format!("Results for “{query}”");
+        let title = emporio_core::fl!("explore-results-for", query = query.clone());
         if hits.is_empty() {
-            let count = (!loading).then(|| "0 apps".to_string());
+            let count = (!loading).then(|| apps_count(0));
             let title = self.list_title(&title, count, pad, t);
             let body = if loading {
                 Self::skeleton_rows(pad, t)
             } else {
-                let clear = self.explore_button("search-explore", "Browse categories", t, cx);
+                let clear = self.explore_button(
+                    "search-explore",
+                    &emporio_core::fl!("explore-browse-categories"),
+                    t,
+                    cx,
+                );
                 widgets::empty_state(
                     "search",
-                    &format!("No apps match “{query}”"),
-                    "Check the spelling, or look through the categories.",
+                    &emporio_core::fl!("explore-no-match-title", query = query),
+                    &emporio_core::fl!("explore-no-match-body"),
                     Some(clear),
                     t,
                 )
@@ -1809,9 +1895,9 @@ impl Emporio {
         }
         let total = hits.len();
         let count = if total >= SEARCH_LIMIT {
-            format!("{}+ apps", thousands(SEARCH_LIMIT))
+            emporio_core::fl!("explore-apps-count-more", shown = thousands(SEARCH_LIMIT))
         } else {
-            plural(total, "app", "apps")
+            apps_count(total)
         };
         let best = hits.iter().take_while(|(s, _)| *s >= BEST_MATCH).count();
         let mut items: Vec<Item> = Vec::with_capacity(total + 2);
@@ -1819,10 +1905,10 @@ impl Emporio {
         let grouped = best > 0 && best < total;
         for (i, (_, card)) in hits.into_iter().enumerate() {
             if grouped && i == 0 {
-                items.push(Item::Heading("Best match"));
+                items.push(Item::Heading(emporio_core::fl!("explore-best-match")));
             }
             if grouped && i == best {
-                items.push(Item::Heading("Apps"));
+                items.push(Item::Heading(emporio_core::fl!("explore-apps")));
             }
             items.push(Item::App(card, None));
         }
@@ -1833,7 +1919,7 @@ impl Emporio {
 }
 
 /// A heading between groups of a list, in a row of the list's height.
-fn heading(label: &'static str, t: &Theme) -> impl IntoElement {
+fn heading(label: String, t: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_none()

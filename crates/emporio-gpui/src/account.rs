@@ -25,7 +25,9 @@ use crate::{
 /// Flathub renews the session with every request and drops it after 24 hours without one;
 /// a running process asks this often.
 const KEEP_ALIVE: Duration = Duration::from_secs(6 * 60 * 60);
-const EXPIRED: &str = "Your Flathub session expired. Sign in again to use your bookmarks.";
+fn expired() -> String {
+    emporio_core::fl!("system-account-expired")
+}
 
 /// Where a sign-in is.
 #[derive(Clone)]
@@ -92,7 +94,7 @@ impl Store {
                     s.accounts.checked = true;
                     match restored {
                         Restored::SignedIn(user) => s.accounts.user = Some(user),
-                        Restored::Expired => s.notice = Some(EXPIRED.into()),
+                        Restored::Expired => s.notice = Some(expired()),
                         Restored::SignedOut => {}
                     }
                     cx.notify();
@@ -143,7 +145,7 @@ impl Store {
     /// Flathub does not accept the session any more.
     fn session_lost(&mut self, cx: &mut Context<Self>) {
         self.signed_out();
-        self.notice = Some(EXPIRED.into());
+        self.notice = Some(expired());
         cx.notify();
     }
 
@@ -279,8 +281,9 @@ impl Store {
                 .await;
             if let Err(e) = result {
                 this.update(cx, |s, cx| {
-                    s.notice = Some(format!(
-                        "Signed out here, but Flathub could not be told: {e}"
+                    s.notice = Some(emporio_core::fl!(
+                        "system-account-sign-out-failed",
+                        error = e.to_string()
                     ));
                     cx.notify();
                 })
@@ -358,7 +361,10 @@ impl Store {
                         if let Load::Ready(list) = &mut s.accounts.favorites {
                             set_listed(list, &key, !wanted);
                         }
-                        s.notice = Some(format!("Could not change the bookmark: {e}"));
+                        s.notice = Some(emporio_core::fl!(
+                            "system-account-bookmark-failed",
+                            error = e.to_string()
+                        ));
                     }
                 }
                 cx.notify();
@@ -401,7 +407,7 @@ impl Emporio {
                 (
                     widgets::avatar(avatar, &user.name, 24.0, t),
                     user.name.clone(),
-                    Some("Signed in to Flathub".to_string()),
+                    Some(emporio_core::fl!("system-account-signed-in")),
                 )
             }
             None => (
@@ -413,11 +419,10 @@ impl Emporio {
                     .child(widgets::icon("user", 16.0, t.muted))
                     .into_any_element(),
                 if checked {
-                    "Sign in to Flathub"
+                    emporio_core::fl!("system-account-sign-in")
                 } else {
-                    "Flathub account"
-                }
-                .to_string(),
+                    emporio_core::fl!("system-account-title")
+                },
                 None,
             ),
         };
@@ -496,7 +501,12 @@ impl Emporio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header("Flathub account", Vec::new(), t, cx))
+            .child(self.header(
+                &emporio_core::fl!("system-account-title"),
+                Vec::new(),
+                t,
+                cx,
+            ))
             .children(banner)
             .child(settings_scroll("account-page", body))
             .into_any_element()
@@ -508,10 +518,13 @@ impl Emporio {
         });
         let favorites = self.store.read(cx).accounts.favorites.clone();
         let summary = match &favorites {
-            Load::Ready(list) if list.len() == 1 => "1 bookmarked app".to_string(),
-            Load::Ready(list) => format!("{} bookmarked apps", list.len()),
-            Load::Loading => "Loading your bookmarks…".to_string(),
-            Load::Failed(e) => format!("Your bookmarks could not be loaded: {e}"),
+            Load::Ready(list) => {
+                emporio_core::fl!("system-account-bookmarked-count", count = list.len())
+            }
+            Load::Loading => emporio_core::fl!("system-account-bookmarks-loading"),
+            Load::Failed(e) => {
+                emporio_core::fl!("system-account-bookmarks-failed", error = e.clone())
+            }
         };
         let who = div()
             .flex()
@@ -544,33 +557,45 @@ impl Emporio {
                             .text_size(px(text::SM))
                             .text_color(t.muted)
                             .child(match &user.login {
-                                Some(login) => format!("Signed in to Flathub · @{login}"),
-                                None => "Signed in to Flathub".to_string(),
+                                Some(login) => emporio_core::fl!(
+                                    "system-account-signed-in-as",
+                                    login = login.clone()
+                                ),
+                                None => emporio_core::fl!("system-account-signed-in"),
                             }),
                     ),
             )
             .child(
-                widgets::button("sign-out", "Sign out", Kind::Danger, None, t).on_click(
+                widgets::button(
+                    "sign-out",
+                    &emporio_core::fl!("system-account-sign-out"),
+                    Kind::Danger,
+                    None,
+                    t,
+                )
+                .on_click(
                     cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.sign_out(cx))),
                 ),
             );
-        let open = widgets::button("open-bookmarks", "Open bookmarks", Kind::Default, None, t)
-            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Bookmarks, cx)));
+        let open = widgets::button(
+            "open-bookmarks",
+            &emporio_core::fl!("system-account-open-bookmarks"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Bookmarks, cx)));
         div()
             .flex()
             .flex_col()
             .gap(px(28.0))
             .child(who)
             .child(settings_group(
-                "Bookmarks",
-                Some(
-                    "They are the favorites of your flathub.org account, kept in sync. The session \
-                     is stored in the system keyring (or a private file when there is none) and \
-                     renewed whenever you use it.",
-                ),
+                &emporio_core::fl!("system-account-bookmarks"),
+                Some(&emporio_core::fl!("system-account-bookmarks-hint")),
                 vec![
                     setting_row(
-                        "Your bookmarks",
+                        emporio_core::fl!("system-account-your-bookmarks"),
                         Some(summary),
                         false,
                         false,
@@ -601,25 +626,39 @@ impl Emporio {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(widgets::section_header("Sign in to Flathub", None, t))
+                .child(widgets::section_header(
+                    &emporio_core::fl!("system-account-sign-in"),
+                    None,
+                    t,
+                ))
                 .child(widgets::note(
-                    "Bookmark apps and keep them in sync with flathub.org.",
+                    emporio_core::fl!("system-account-sign-in-hint"),
                     t,
                 )),
         );
         match flow {
             Flow::Idle => {
                 body = body.child(match providers {
-                    Load::Loading => settings_skeleton("Sign in with", 6, 3, t),
+                    Load::Loading => settings_skeleton(
+                        &emporio_core::fl!("system-account-sign-in-with"),
+                        6,
+                        3,
+                        t,
+                    ),
                     Load::Failed(e) => {
-                        let retry =
-                            widgets::button("retry-providers", "Try again", Kind::Default, None, t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.retry_providers(cx))
-                                }));
+                        let retry = widgets::button(
+                            "retry-providers",
+                            &emporio_core::fl!("system-try-again"),
+                            Kind::Default,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.retry_providers(cx))
+                        }));
                         banner = Some(widgets::banner(
                             Tone::Danger,
-                            "Couldn't reach Flathub.",
+                            &emporio_core::fl!("system-account-unreachable"),
                             &e,
                             vec![retry.into_any_element()],
                             PAGE_PAD,
@@ -627,8 +666,8 @@ impl Emporio {
                         ));
                         widgets::empty_state(
                             "user",
-                            "Sign-in methods are not available right now.",
-                            "Check your connection, then try again.",
+                            &emporio_core::fl!("system-account-providers-unavailable"),
+                            &emporio_core::fl!("system-account-providers-unavailable-hint"),
                             None,
                             t,
                         )
@@ -636,8 +675,8 @@ impl Emporio {
                     }
                     Load::Ready(list) if list.is_empty() => widgets::empty_state(
                         "user",
-                        "Flathub offers no sign-in methods right now.",
-                        "Try again a little later.",
+                        &emporio_core::fl!("system-account-no-providers"),
+                        &emporio_core::fl!("system-account-no-providers-hint"),
                         None,
                         t,
                     )
@@ -650,7 +689,7 @@ impl Emporio {
                                 let name = provider.name.clone();
                                 let button = widgets::button(
                                     ("provider", ix),
-                                    "Continue",
+                                    &emporio_core::fl!("system-account-continue"),
                                     Kind::Default,
                                     None,
                                     t,
@@ -661,7 +700,7 @@ impl Emporio {
                                 }));
                                 setting_row(
                                     name,
-                                    Some("Opens your browser".to_string()),
+                                    Some(emporio_core::fl!("system-account-opens-browser")),
                                     false,
                                     false,
                                     button.into_any_element(),
@@ -670,17 +709,22 @@ impl Emporio {
                                 .into_any_element()
                             })
                             .collect();
-                        settings_group("Sign in with", None, rows, t)
+                        settings_group(
+                            &emporio_core::fl!("system-account-sign-in-with"),
+                            None,
+                            rows,
+                            t,
+                        )
                     }
                 });
             }
             Flow::Starting(name) => {
                 body = body.child(settings_group(
-                    "Sign in with",
+                    &emporio_core::fl!("system-account-sign-in-with"),
                     None,
                     vec![
                         setting_row(
-                            format!("Contacting Flathub for {name}…"),
+                            emporio_core::fl!("system-account-contacting", name = name),
                             None,
                             false,
                             false,
@@ -694,11 +738,11 @@ impl Emporio {
             }
             Flow::Completing(_) => {
                 body = body.child(settings_group(
-                    "Sign in with",
+                    &emporio_core::fl!("system-account-sign-in-with"),
                     None,
                     vec![
                         setting_row(
-                            "Signing in…",
+                            emporio_core::fl!("system-account-signing-in"),
                             None,
                             false,
                             false,
@@ -718,7 +762,7 @@ impl Emporio {
                 vec![
                     widgets::button(
                         "reopen-browser-banner",
-                        "Open the browser",
+                        &emporio_core::fl!("system-account-open-browser"),
                         Kind::Default,
                         None,
                         t,
@@ -733,7 +777,7 @@ impl Emporio {
             };
             banner = Some(widgets::banner(
                 Tone::Danger,
-                "Sign-in didn't work.",
+                &emporio_core::fl!("system-account-sign-in-failed"),
                 &error,
                 actions,
                 PAGE_PAD,
@@ -798,19 +842,13 @@ impl Emporio {
             .on_action(cx.listener(move |this, _: &input::Enter, _, cx| finish(this, cx)))
             .child(step(
                 "1",
-                format!(
-                    "Your browser opened {}. Sign in there and allow Flathub access.",
-                    pending.provider.name
+                emporio_core::fl!(
+                    "system-account-step-1",
+                    name = pending.provider.name.clone()
                 ),
             ))
-            .child(step(
-                "2",
-                "The browser then lands on a flathub.org page. It may say the login failed; that is expected. Copy that page’s address from the address bar.".into(),
-            ))
-            .child(step(
-                "3",
-                "Paste it here (an empty box uses the clipboard) and finish.".into(),
-            ))
+            .child(step("2", emporio_core::fl!("system-account-step-2")))
+            .child(step("3", emporio_core::fl!("system-account-step-3")))
             .child(input::framed(
                 "signin-address",
                 &self.signin_input,
@@ -825,13 +863,19 @@ impl Emporio {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        widgets::button("finish-sign-in", "Finish sign-in", Kind::Primary, None, t)
-                            .on_click(cx.listener(move |this, _, _, cx| finish(this, cx))),
+                        widgets::button(
+                            "finish-sign-in",
+                            &emporio_core::fl!("system-account-finish"),
+                            Kind::Primary,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| finish(this, cx))),
                     )
                     .child(
                         widgets::button(
                             "reopen-browser",
-                            "Open the browser again",
+                            &emporio_core::fl!("system-account-open-browser-again"),
                             Kind::Default,
                             None,
                             t,
@@ -841,15 +885,24 @@ impl Emporio {
                         })),
                     )
                     .child(
-                        widgets::button("cancel-sign-in", "Cancel", Kind::Ghost, None, t)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.signin_input.update(cx, |s, cx| s.emplace("", cx));
-                                this.store.update(cx, |s, cx| s.cancel_sign_in(cx));
-                            })),
+                        widgets::button(
+                            "cancel-sign-in",
+                            &emporio_core::fl!("system-account-cancel"),
+                            Kind::Ghost,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.signin_input.update(cx, |s, cx| s.emplace("", cx));
+                            this.store.update(cx, |s, cx| s.cancel_sign_in(cx));
+                        })),
                     ),
             );
         settings_group(
-            &format!("Finish signing in with {}", pending.provider.name),
+            &emporio_core::fl!(
+                "system-account-finish-title",
+                name = pending.provider.name.clone()
+            ),
             None,
             vec![steps.into_any_element()],
             t,
@@ -873,13 +926,19 @@ impl Emporio {
                 .children((0..6).map(|ix| widgets::skeleton_row(ix, t.bg, t)))
                 .into_any_element(),
             Load::Failed(e) => {
-                let retry = widgets::button("retry-bookmarks", "Try again", Kind::Default, None, t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.reload_favorites(cx))
-                    }));
+                let retry = widgets::button(
+                    "retry-bookmarks",
+                    &emporio_core::fl!("system-try-again"),
+                    Kind::Default,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.reload_favorites(cx))
+                }));
                 banner = Some(widgets::banner(
                     Tone::Danger,
-                    "Couldn't load your bookmarks.",
+                    &emporio_core::fl!("system-account-bookmarks-load-failed"),
                     &e,
                     vec![retry.into_any_element()],
                     PAGE_PAD,
@@ -900,17 +959,17 @@ impl Emporio {
                         .text_size(px(text::SM))
                         .text_color(t.muted)
                         .num()
-                        .child(match ids.len() {
-                            1 => "1 app".to_string(),
-                            n => format!("{n} apps"),
-                        })
+                        .child(emporio_core::fl!(
+                            "system-account-apps-count",
+                            count = ids.len()
+                        ))
                         .into_any_element(),
                 );
                 actions.push(
                     widgets::icon_button(
                         "refresh-bookmarks",
                         "refresh",
-                        "Refresh bookmarks",
+                        &emporio_core::fl!("system-account-refresh"),
                         None,
                         t,
                     )
@@ -922,8 +981,8 @@ impl Emporio {
                 if ids.is_empty() {
                     widgets::empty_state(
                         "bookmark",
-                        "No bookmarks yet.",
-                        "Bookmark an app from its page and it will wait here.",
+                        &emporio_core::fl!("system-account-no-bookmarks"),
+                        &emporio_core::fl!("system-account-no-bookmarks-hint"),
                         None,
                         t,
                     )
@@ -951,7 +1010,12 @@ impl Emporio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header("Bookmarks", actions, t, cx))
+            .child(self.header(
+                &emporio_core::fl!("system-account-bookmarks"),
+                actions,
+                t,
+                cx,
+            ))
             .children(banner)
             .child(body)
             .into_any_element()
@@ -979,7 +1043,7 @@ impl Emporio {
                     ix,
                     id,
                     id.to_string(),
-                    "Not available on Flathub".into(),
+                    emporio_core::fl!("system-account-unavailable"),
                     None,
                     None,
                     t,
@@ -1063,7 +1127,7 @@ impl Emporio {
                 widgets::icon_button(
                     ("bm-remove", ix),
                     "bookmark-filled",
-                    "Remove bookmark",
+                    &emporio_core::fl!("system-account-remove-bookmark"),
                     None,
                     t,
                 )
@@ -1091,9 +1155,12 @@ impl Emporio {
         let busy = a.toggling.contains(&app.id);
         let hover = t.surface_2;
         let (icon, label) = if on {
-            ("bookmark-filled", "Bookmarked")
+            (
+                "bookmark-filled",
+                emporio_core::fl!("system-account-bookmarked"),
+            )
         } else {
-            ("bookmark", "Bookmark")
+            ("bookmark", emporio_core::fl!("system-account-bookmark"))
         };
         let button = div()
             .id("bookmark")
@@ -1121,9 +1188,9 @@ impl Emporio {
             widgets::with_tooltip(
                 button,
                 if on {
-                    "Remove from your Flathub bookmarks"
+                    emporio_core::fl!("system-account-bookmark-remove-tip")
                 } else {
-                    "Add to your Flathub bookmarks"
+                    emporio_core::fl!("system-account-bookmark-add-tip")
                 },
             )
             .cursor_pointer()
@@ -1133,7 +1200,11 @@ impl Emporio {
             }))
             .into_any_element()
         } else {
-            widgets::with_tooltip(button.opacity(0.5), "Waiting for Flathub").into_any_element()
+            widgets::with_tooltip(
+                button.opacity(0.5),
+                emporio_core::fl!("system-account-waiting"),
+            )
+            .into_any_element()
         })
     }
 }

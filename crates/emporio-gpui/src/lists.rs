@@ -261,10 +261,10 @@ impl Lists {
 
 // ───────────────────────────── helpers ─────────────────────────────
 
-fn scope_label(scope: Scope) -> &'static str {
+fn scope_label(scope: Scope) -> String {
     match scope {
-        Scope::User => "User",
-        Scope::System => "System",
+        Scope::User => emporio_core::fl!("lists-scope-user"),
+        Scope::System => emporio_core::fl!("lists-scope-system"),
     }
 }
 
@@ -280,7 +280,7 @@ fn version_of(r: &InstalledRef, shipped: Option<&str>) -> String {
 /// `Flathub · System`; a ref installed from a file has no remote worth naming.
 fn source_text(s: &Store, r: &InstalledRef) -> String {
     match s.origin_of(r) {
-        Origin::File => "From file".into(),
+        Origin::File => emporio_core::fl!("lists-from-file"),
         _ => {
             let remote = s
                 .remotes
@@ -289,7 +289,7 @@ fn source_text(s: &Store, r: &InstalledRef) -> String {
                 .and_then(|x| x.title.clone())
                 .unwrap_or_else(|| r.origin.clone());
             if remote.is_empty() {
-                scope_label(r.scope).to_string()
+                scope_label(r.scope)
             } else {
                 format!("{remote} · {}", scope_label(r.scope))
             }
@@ -379,15 +379,16 @@ fn clock(unix: i64) -> String {
     format!("{:02}:{:02}", day_secs / 3600, day_secs % 3600 / 60)
 }
 
+/// Whole local days between `unix` and `now`.
+fn days_ago(unix: i64, now: i64) -> i64 {
+    local(now).div_euclid(86_400) - local(unix).div_euclid(86_400)
+}
+
 /// `Today`, `Yesterday`, else the date.
 fn day_label(unix: i64, now: i64) -> String {
-    let (day, today) = (
-        local(unix).div_euclid(86_400),
-        local(now).div_euclid(86_400),
-    );
-    match today - day {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
+    match days_ago(unix, now) {
+        0 => emporio_core::fl!("lists-today"),
+        1 => emporio_core::fl!("lists-yesterday"),
         _ => widgets::date(local(unix)),
     }
 }
@@ -422,14 +423,28 @@ fn op_scope(op: &Op) -> Scope {
 }
 
 /// Past and progressive verb of an operation.
-fn op_verbs(op: &Op) -> (&'static str, &'static str) {
+fn op_verbs(op: &Op) -> (String, String) {
     match op {
-        Op::Update { .. } => ("Updated", "Updating"),
-        Op::Uninstall { .. } => ("Removed", "Removing"),
-        Op::RemoteAdd { .. } => ("Added", "Adding"),
-        Op::RemoteDelete { .. } => ("Removed", "Removing"),
-        Op::RemoteEnable { .. } => ("Changed", "Changing"),
-        _ => ("Installed", "Installing"),
+        Op::Update { .. } => (
+            emporio_core::fl!("lists-verb-updated"),
+            emporio_core::fl!("lists-verb-updating"),
+        ),
+        Op::Uninstall { .. } | Op::RemoteDelete { .. } => (
+            emporio_core::fl!("lists-verb-removed"),
+            emporio_core::fl!("lists-verb-removing"),
+        ),
+        Op::RemoteAdd { .. } => (
+            emporio_core::fl!("lists-verb-added"),
+            emporio_core::fl!("lists-verb-adding"),
+        ),
+        Op::RemoteEnable { .. } => (
+            emporio_core::fl!("lists-verb-changed"),
+            emporio_core::fl!("lists-verb-changing"),
+        ),
+        _ => (
+            emporio_core::fl!("lists-verb-installed"),
+            emporio_core::fl!("lists-verb-installing"),
+        ),
     }
 }
 
@@ -437,26 +452,26 @@ fn op_verbs(op: &Op) -> (&'static str, &'static str) {
 fn plain_error(raw: &str) -> String {
     let low = raw.to_lowercase();
     let known = if low.contains("no space left") || low.contains("not enough disk space") {
-        Some("Not enough disk space.")
+        Some(emporio_core::fl!("lists-err-disk"))
     } else if low.contains("not authorized")
         || low.contains("authorization")
         || low.contains("dismissed")
         || low.contains("polkit")
     {
-        Some("Authorization was cancelled. System installs ask for your password.")
+        Some(emporio_core::fl!("lists-err-auth"))
     } else if low.contains("could not resolve host")
         || low.contains("network is unreachable")
         || low.contains("temporary failure in name resolution")
     {
-        Some("Couldn’t reach the network.")
+        Some(emporio_core::fl!("lists-err-network"))
     } else if low.contains("checksum") {
-        Some("The download did not match its checksum.")
+        Some(emporio_core::fl!("lists-err-checksum"))
     } else if low.contains("failed to connect") || low.contains("connection refused") {
-        Some("The repository could not be reached.")
+        Some(emporio_core::fl!("lists-err-repo"))
     } else {
         None
     };
-    known.map_or_else(|| raw.trim().to_string(), str::to_string)
+    known.unwrap_or_else(|| raw.trim().to_string())
 }
 
 fn cols_for(window: &Window) -> Cols {
@@ -471,7 +486,7 @@ fn cols_for(window: &Window) -> Cols {
 
 /// Title, muted count line, and page actions on the right.
 fn title_row(
-    title: &str,
+    title: String,
     count: Option<String>,
     actions: Vec<AnyElement>,
     t: &Theme,
@@ -541,7 +556,7 @@ fn column_header(
         .child(div().flex_none().w(px(trailing)))
 }
 
-fn header_label(label: &'static str, t: &Theme) -> gpui::Div {
+fn header_label(label: &str, t: &Theme) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -549,12 +564,12 @@ fn header_label(label: &'static str, t: &Theme) -> gpui::Div {
         .text_size(px(text::MICRO))
         .font_weight(weight::STRONG)
         .text_color(t.muted)
-        .child(label)
+        .child(label.to_string())
 }
 
 /// A sortable column header; the arrow shows on the active one.
 fn sort_header(
-    label: &'static str,
+    label: &str,
     key: SortKey,
     lists: &Lists,
     right: bool,
@@ -639,7 +654,6 @@ impl Emporio {
             (s.ready, s.ref_meta_busy)
         };
         let lists = &self.lists;
-        let kind_word = if runtimes { "runtime" } else { "app" };
         let count = if !ready {
             None
         } else {
@@ -648,17 +662,22 @@ impl Emporio {
                 .iter()
                 .filter(|e| matches!(e, Entry::Row(_)))
                 .count();
-            let mut text = if query.is_empty() {
-                format!(
-                    "{} {kind_word}{}",
-                    lists.kind_count,
-                    if lists.kind_count == 1 { "" } else { "s" }
-                )
-            } else {
-                format!("{shown} of {} {kind_word}s", lists.kind_count)
+            let n = lists.kind_count;
+            let mut text = match (query.is_empty(), runtimes) {
+                (true, false) => emporio_core::fl!("lists-apps-count", count = n),
+                (true, true) => emporio_core::fl!("lists-runtimes-count", count = n),
+                (false, false) => {
+                    emporio_core::fl!("lists-apps-count-of", shown = shown, count = n)
+                }
+                (false, true) => {
+                    emporio_core::fl!("lists-runtimes-count-of", shown = shown, count = n)
+                }
             };
-            if lists.kind_count > 0 && lists.kind_size_known && !busy {
-                text.push_str(&format!(" · {} on disk", widgets::bytes(lists.kind_size)));
+            if n > 0 && lists.kind_size_known && !busy {
+                text.push_str(&format!(
+                    " · {}",
+                    emporio_core::fl!("lists-on-disk", size = widgets::bytes(lists.kind_size))
+                ));
             }
             Some(text)
         };
@@ -671,17 +690,20 @@ impl Emporio {
             .child(div().flex_1().min_w_0().child(input::field(
                 "installed-filter",
                 &lists.filter,
-                if runtimes {
-                    "Filter installed runtimes"
+                &if runtimes {
+                    emporio_core::fl!("lists-filter-runtimes")
                 } else {
-                    "Filter installed apps"
+                    emporio_core::fl!("lists-filter-apps")
                 },
                 t,
             )))
             .into_any_element();
         let kinds = widgets::segmented(
             "installed-kind",
-            &["Apps", "Runtimes"],
+            &[
+                &emporio_core::fl!("lists-tab-apps"),
+                &emporio_core::fl!("lists-tab-runtimes"),
+            ],
             usize::from(runtimes),
             t,
             {
@@ -695,7 +717,12 @@ impl Emporio {
             },
         )
         .into_any_element();
-        let title = title_row("Installed", count, vec![filter, kinds], t);
+        let title = title_row(
+            emporio_core::fl!("lists-installed"),
+            count,
+            vec![filter, kinds],
+            t,
+        );
 
         let body: AnyElement = if !ready {
             skeleton_rows(t)
@@ -703,31 +730,48 @@ impl Emporio {
             let (icon, title, hint) = if runtimes {
                 (
                     "package",
-                    "No runtimes installed",
-                    "Runtimes arrive with the apps that need them.",
+                    emporio_core::fl!("lists-empty-runtimes-title"),
+                    emporio_core::fl!("lists-empty-runtimes-hint"),
                 )
             } else {
                 (
                     "installed",
-                    "Nothing installed yet",
-                    "Apps you install from Explore show up here.",
+                    emporio_core::fl!("lists-empty-apps-title"),
+                    emporio_core::fl!("lists-empty-apps-hint"),
                 )
             };
             let action = (!runtimes).then(|| {
-                widgets::button("browse", "Browse apps", Kind::Default, None, t)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Explore, cx)))
-                    .into_any_element()
+                widgets::button(
+                    "browse",
+                    &emporio_core::fl!("lists-browse"),
+                    Kind::Default,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Explore, cx)))
+                .into_any_element()
             });
-            widgets::empty_state(icon, title, hint, action, t).into_any_element()
+            widgets::empty_state(icon, &title, &hint, action, t).into_any_element()
         } else if lists.entries.is_empty() {
-            let action = widgets::button("clear-filter", "Clear filter", Kind::Default, None, t)
+            let action =
+                widgets::button(
+                    "clear-filter",
+                    &emporio_core::fl!("lists-clear-filter"),
+                    Kind::Default,
+                    None,
+                    t,
+                )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.lists.filter.update(cx, |f, cx| f.emplace("", cx))
                 }))
                 .into_any_element();
             widgets::empty_state(
                 "search",
-                &format!("No {kind_word}s match “{query}”"),
+                &if runtimes {
+                    emporio_core::fl!("lists-no-match-runtimes", query = query.clone())
+                } else {
+                    emporio_core::fl!("lists-no-match-apps", query = query.clone())
+                },
                 "",
                 Some(action),
                 t,
@@ -745,34 +789,62 @@ impl Emporio {
 
         let header = (ready && lists.kind_count > 0).then(|| {
             let mut cells: Vec<AnyElement> = vec![
-                sort_header("Name", SortKey::Name, lists, false, t, cx)
-                    .flex_1()
-                    .min_w_0()
-                    .into_any_element(),
+                sort_header(
+                    &emporio_core::fl!("lists-col-name"),
+                    SortKey::Name,
+                    lists,
+                    false,
+                    t,
+                    cx,
+                )
+                .flex_1()
+                .min_w_0()
+                .into_any_element(),
             ];
             let c = lists.cols;
             if c.version {
                 cells.push(
-                    sort_header("Version", SortKey::Version, lists, false, t, cx)
-                        .w(px(W_VERSION))
-                        .flex_none()
-                        .into_any_element(),
+                    sort_header(
+                        &emporio_core::fl!("lists-col-version"),
+                        SortKey::Version,
+                        lists,
+                        false,
+                        t,
+                        cx,
+                    )
+                    .w(px(W_VERSION))
+                    .flex_none()
+                    .into_any_element(),
                 );
             }
             if c.size {
                 cells.push(
-                    sort_header("Size", SortKey::Size, lists, true, t, cx)
-                        .w(px(W_SIZE))
-                        .flex_none()
-                        .into_any_element(),
+                    sort_header(
+                        &emporio_core::fl!("lists-col-size"),
+                        SortKey::Size,
+                        lists,
+                        true,
+                        t,
+                        cx,
+                    )
+                    .w(px(W_SIZE))
+                    .flex_none()
+                    .into_any_element(),
                 );
             }
             if c.source {
                 cells.push(
-                    sort_header("Source", SortKey::Source, lists, false, t, cx)
-                        .w(px(W_SOURCE))
-                        .flex_none()
-                        .into_any_element(),
+                    sort_header(
+                        &emporio_core::fl!("lists-col-source"),
+                        SortKey::Source,
+                        lists,
+                        false,
+                        t,
+                        cx,
+                    )
+                    .w(px(W_SOURCE))
+                    .flex_none()
+                    .into_any_element(),
                 );
             }
             column_header(cells, &[], W_TAG + W_MORE + GAP, t)
@@ -835,7 +907,7 @@ impl Emporio {
             let app = s.known_app(&r.id);
             let sub = match r.kind {
                 RefKind::App => subtitle(app),
-                RefKind::Runtime => format!("Runtime · {}", r.arch),
+                RefKind::Runtime => emporio_core::fl!("lists-runtime-sub", arch = r.arch.clone()),
             };
             let meta = s.ref_meta.get(&r.commit);
             let shipped = meta.and_then(|m| m.version.clone());
@@ -914,7 +986,7 @@ impl Emporio {
                             ids: vec![id.clone()],
                             scope,
                         },
-                        format!("Updating {title_name}"),
+                        emporio_core::fl!("lists-updating-title", name = title_name.clone()),
                         cx,
                     ),
                     TagState::Failed => {
@@ -994,8 +1066,13 @@ impl Emporio {
         }
         if cols.source {
             inner = inner.child(fixed(W_SOURCE).flex().items_center().child(if from_file {
-                widgets::status_badge(Some("file-plus"), "From file", Tone::Info, t)
-                    .into_any_element()
+                widgets::status_badge(
+                    Some("file-plus"),
+                    &emporio_core::fl!("lists-from-file"),
+                    Tone::Info,
+                    t,
+                )
+                .into_any_element()
             } else {
                 div()
                     .truncate()
@@ -1057,7 +1134,14 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rid = RefId::of(r);
-        let button = widgets::icon_button(("more", ix), "dots", "More", None, t).on_click({
+        let button = widgets::icon_button(
+            ("more", ix),
+            "dots",
+            &emporio_core::fl!("lists-more"),
+            None,
+            t,
+        )
+        .on_click({
             let rid = rid.clone();
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -1107,52 +1191,76 @@ impl Emporio {
                 }));
             if r.kind == RefKind::App {
                 let id = id.clone();
-                menu = menu.child(item("m-open", "play", "Open", t.fg).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                menu = menu.child(
+                    item(
+                        "m-open",
+                        "play",
+                        &emporio_core::fl!("lists-menu-open"),
+                        t.fg,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
                         this.store.update(cx, |s, cx| s.launch(&id, scope, cx));
-                    },
-                )));
+                    })),
+                );
             }
             if has_page {
                 let id = id.clone();
-                menu = menu.child(item("m-details", "info", "Details", t.fg).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                menu = menu.child(
+                    item(
+                        "m-details",
+                        "info",
+                        &emporio_core::fl!("lists-menu-details"),
+                        t.fg,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
                         this.open_app(&id, cx);
-                    }),
-                ));
+                    })),
+                );
             }
             if r.kind == RefKind::App {
                 let id = id.clone();
-                menu = menu.child(item("m-perms", "lock", "Permissions", t.fg).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                menu = menu.child(
+                    item(
+                        "m-perms",
+                        "lock",
+                        &emporio_core::fl!("lists-menu-permissions"),
+                        t.fg,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
                         this.open_permissions(Target::App(id.clone()), cx);
-                    }),
-                ));
+                    })),
+                );
             }
             {
                 let id = id.clone();
-                menu = menu.child(item("m-copy", "copy", "Copy app ID", t.fg).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                menu = menu.child(
+                    item(
+                        "m-copy",
+                        "copy",
+                        &emporio_core::fl!("lists-menu-copy-id"),
+                        t.fg,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
                         cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                         cx.notify();
-                    }),
-                ));
+                    })),
+                );
             }
             let remove = item(
                 "m-remove",
                 "close",
-                "Remove",
+                &emporio_core::fl!("lists-menu-remove"),
                 if blocked.is_some() { t.meta } else { t.danger },
             );
-            let title = format!("Removing {name}");
+            let title = emporio_core::fl!("lists-removing-title", name = name);
             menu = menu.child(match blocked {
                 Some(reason) => widgets::with_tooltip(remove, reason),
                 None => remove.on_click(cx.listener(move |this, _, _, cx| {
@@ -1238,11 +1346,15 @@ impl Emporio {
 
         let recheck = widgets::button(
             "recheck",
-            if checking { "Checking…" } else { "Check now" },
+            &if checking {
+                emporio_core::fl!("lists-checking")
+            } else {
+                emporio_core::fl!("lists-check-now")
+            },
             Kind::Default,
             blocked
                 .clone()
-                .or(checking.then(|| "Already checking".into())),
+                .or(checking.then(|| emporio_core::fl!("lists-already-checking").into())),
             t,
         )
         .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_updates(cx))))
@@ -1264,7 +1376,7 @@ impl Emporio {
                 .into_any_element(),
                 None => widgets::button(
                     "update-all",
-                    "Update all",
+                    &emporio_core::fl!("lists-update-all"),
                     Kind::Primary,
                     blocked.clone(),
                     t,
@@ -1276,20 +1388,20 @@ impl Emporio {
             });
         }
         let summary = (count > 0).then(|| {
-            let mut text = format!("{count} update{}", if count == 1 { "" } else { "s" });
+            let mut text = emporio_core::fl!("lists-updates-count", count = count);
             if all_sized {
                 text.push_str(&format!(" · {}", widgets::bytes(total)));
             }
             text
         });
-        let title = title_row("Updates", summary, actions, t);
+        let title = title_row(emporio_core::fl!("lists-updates"), summary, actions, t);
 
         let mut banner = None;
         if let Some(e) = &error {
             banner = Some(
                 widgets::banner(
                     Tone::Danger,
-                    "Could not check for updates.",
+                    &emporio_core::fl!("lists-check-failed"),
                     e,
                     Vec::new(),
                     PAGE_PAD,
@@ -1303,8 +1415,8 @@ impl Emporio {
             if ready && !flatpak {
                 widgets::empty_state(
                     "updates",
-                    "Cannot check for updates",
-                    widgets::NO_FLATPAK,
+                    &emporio_core::fl!("lists-cannot-check"),
+                    &widgets::no_flatpak(),
                     None,
                     t,
                 )
@@ -1314,25 +1426,29 @@ impl Emporio {
             } else if error.is_some() {
                 widgets::empty_state(
                     "updates",
-                    "Updates are unknown",
-                    "Your apps are unchanged. Try again in a moment.",
+                    &emporio_core::fl!("lists-unknown-title"),
+                    &emporio_core::fl!("lists-unknown-hint"),
                     None,
                     t,
                 )
                 .into_any_element()
             } else {
-                let hint = checked.map_or(String::new(), |at| {
-                    format!("Last checked {}.", clock_or_day(at))
-                });
+                let hint = checked.map_or(String::new(), last_checked);
                 let hint = if any_file {
-                    format!("{hint} Apps installed from a file don’t receive updates.")
+                    format!("{hint} {}", emporio_core::fl!("lists-file-no-updates-hint"))
                         .trim()
                         .to_string()
                 } else {
                     hint
                 };
-                widgets::empty_state("check", "Everything is up to date", &hint, None, t)
-                    .into_any_element()
+                widgets::empty_state(
+                    "check",
+                    &emporio_core::fl!("lists-up-to-date"),
+                    &hint,
+                    None,
+                    t,
+                )
+                .into_any_element()
             }
         } else {
             list(
@@ -1347,14 +1463,14 @@ impl Emporio {
         let c = self.lists.cols;
         let header = (count > 0).then(|| {
             let mut cells: Vec<AnyElement> = vec![
-                header_label("Name", t)
+                header_label(&emporio_core::fl!("lists-col-name"), t)
                     .flex_1()
                     .min_w_0()
                     .into_any_element(),
             ];
             if c.version {
                 cells.push(
-                    header_label("Version", t)
+                    header_label(&emporio_core::fl!("lists-col-version"), t)
                         .w(px(W_VERSION))
                         .flex_none()
                         .into_any_element(),
@@ -1362,7 +1478,7 @@ impl Emporio {
             }
             if c.size {
                 cells.push(
-                    header_label("Update size", t)
+                    header_label(&emporio_core::fl!("lists-col-update-size"), t)
                         .w(px(W_SIZE + 16.))
                         .flex_none()
                         .justify_end()
@@ -1371,12 +1487,8 @@ impl Emporio {
             }
             column_header(cells, &[], W_TAG + W_MORE + GAP, t)
         });
-        let footer_note = (count > 0 && any_file).then(|| {
-            widgets::note(
-                "No updates are available for apps installed from a file.",
-                t,
-            )
-        });
+        let footer_note = (count > 0 && any_file)
+            .then(|| widgets::note(emporio_core::fl!("lists-file-no-updates"), t));
         let mut content = div().flex().flex_col().flex_1().min_h_0();
         content = content
             .child(title)
@@ -1421,7 +1533,7 @@ impl Emporio {
                 .map(|rel| (rel.version.clone(), rel.description.clone()));
             let sub = match u.kind {
                 RefKind::App => subtitle(app),
-                RefKind::Runtime => format!("Runtime · {}", u.arch),
+                RefKind::Runtime => emporio_core::fl!("lists-runtime-sub", arch = u.arch.clone()),
             };
             (
                 u.clone(),
@@ -1453,7 +1565,11 @@ impl Emporio {
             (None, None) => div(),
         };
 
-        let (id, scope, title) = (u.id.clone(), u.scope, format!("Updating {name}"));
+        let (id, scope, title) = (
+            u.id.clone(),
+            u.scope,
+            emporio_core::fl!("lists-updating-title", name = name.clone()),
+        );
         let tag = widgets::tag(
             ("utag", ix),
             if busy {
@@ -1489,10 +1605,10 @@ impl Emporio {
                 } else {
                     "chevron-down"
                 },
-                if expanded {
-                    "Hide release notes"
+                &if expanded {
+                    emporio_core::fl!("lists-hide-notes")
                 } else {
-                    "Show release notes"
+                    emporio_core::fl!("lists-show-notes")
                 },
                 None,
                 &t,
@@ -1656,7 +1772,7 @@ impl Emporio {
                         queued += 1;
                         position += 1;
                         (
-                            format!("Waiting for the current operation · {scope}"),
+                            emporio_core::fl!("lists-waiting", scope = scope),
                             TagState::Queued {
                                 position: Some(position),
                             },
@@ -1706,13 +1822,13 @@ impl Emporio {
 
         let mut count = Vec::new();
         if running > 0 {
-            count.push(format!("{running} running"));
+            count.push(emporio_core::fl!("lists-running-count", count = running));
         }
         if queued > 0 {
-            count.push(format!("{queued} queued"));
+            count.push(emporio_core::fl!("lists-queued-count", count = queued));
         }
         let title = title_row(
-            "Activity",
+            emporio_core::fl!("lists-activity"),
             (!count.is_empty()).then(|| count.join(" · ")),
             Vec::new(),
             t,
@@ -1737,8 +1853,8 @@ impl Emporio {
                 .child(title)
                 .child(widgets::empty_state(
                     "activity",
-                    "Nothing has happened yet",
-                    "Installs, updates and removals appear here, with their results.",
+                    &emporio_core::fl!("lists-activity-empty-title"),
+                    &emporio_core::fl!("lists-activity-empty-hint"),
                     None,
                     t,
                 ))
@@ -1797,11 +1913,16 @@ impl Emporio {
                         t,
                     ))
                     .child(
-                        widgets::button(("cancel", ix), "Cancel", Kind::Ghost, None, t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.cancel(id, cx))
-                            }),
-                        ),
+                        widgets::button(
+                            ("cancel", ix),
+                            &emporio_core::fl!("lists-cancel"),
+                            Kind::Ghost,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.cancel(id, cx))
+                        })),
                     );
                 if ix != last {
                     row = row.border_b_1().border_color(t.border_soft);
@@ -1809,19 +1930,28 @@ impl Emporio {
                 card = card.child(row);
             }
             body = body
-                .child(widgets::section_header("Running", None, t))
+                .child(widgets::section_header(
+                    &emporio_core::fl!("lists-running"),
+                    None,
+                    t,
+                ))
                 .child(card);
         }
 
         if !history.is_empty() {
-            let clear =
-                widgets::button("clear-history", "Clear history", Kind::Ghost, None, t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.clear_finished(cx))
-                    }))
-                    .into_any_element();
+            let clear = widgets::button(
+                "clear-history",
+                &emporio_core::fl!("lists-clear-history"),
+                Kind::Ghost,
+                None,
+                t,
+            )
+            .on_click(
+                cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.clear_finished(cx))),
+            )
+            .into_any_element();
             body = body.child(div().mt(px(24.)).child(widgets::section_header(
-                "History",
+                &emporio_core::fl!("lists-history"),
                 Some(clear),
                 t,
             )));
@@ -1867,16 +1997,16 @@ impl Emporio {
     ) -> AnyElement {
         let (past, _) = op_verbs(&f.op);
         let (status_icon, status, tone) = match &f.outcome {
-            Outcome::Done => ("check", past, t.success),
-            Outcome::Failed(_) => ("warning", "Failed", t.danger),
-            Outcome::Cancelled => ("close", "Cancelled", t.muted),
+            Outcome::Done => ("check", past.clone(), t.success),
+            Outcome::Failed(_) => ("warning", emporio_core::fl!("lists-failed"), t.danger),
+            Outcome::Cancelled => ("close", emporio_core::fl!("lists-cancelled"), t.muted),
         };
         let scope = op_scope(&f.op);
         let (detail, detail_color, raw) = match &f.outcome {
             Outcome::Failed(e) => (plain_error(e), t.fg_2, Some(e.clone())),
-            Outcome::Cancelled => ("Cancelled before it finished.".to_string(), t.muted, None),
+            Outcome::Cancelled => (emporio_core::fl!("lists-cancelled-detail"), t.muted, None),
             Outcome::Done => (
-                [remote, Some(scope_label(scope).to_string())]
+                [remote, Some(scope_label(scope))]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -2111,7 +2241,7 @@ impl Emporio {
                         ids: vec![id],
                         scope,
                     },
-                    format!("Updating {name}"),
+                    emporio_core::fl!("lists-updating-title", name = name.clone()),
                     cx,
                 ),
                 TagState::Open if kind == RefKind::App => {
@@ -2125,13 +2255,17 @@ impl Emporio {
     }
 }
 
-/// Today's `14:32`, else the date and time.
-fn clock_or_day(at: i64) -> String {
+/// `Last checked at 14:32.` today, else with the day.
+fn last_checked(at: i64) -> String {
     let now = unix_now();
-    match day_label(at, now).as_str() {
-        "Today" => format!("at {}", clock(at)),
-        "Yesterday" => format!("yesterday at {}", clock(at)),
-        other => format!("{other} at {}", clock(at)),
+    match days_ago(at, now) {
+        0 => emporio_core::fl!("lists-last-checked-today", time = clock(at)),
+        1 => emporio_core::fl!("lists-last-checked-yesterday", time = clock(at)),
+        _ => emporio_core::fl!(
+            "lists-last-checked-date",
+            day = widgets::date(local(at)),
+            time = clock(at)
+        ),
     }
 }
 
@@ -2153,7 +2287,7 @@ fn release_notes(version: &str, blocks: &[Block], t: &Theme) -> impl IntoElement
             div()
                 .font_weight(weight::STRONG)
                 .text_color(t.fg)
-                .child(format!("What’s new in {version}")),
+                .child(emporio_core::fl!("lists-whats-new", version = version)),
         );
     for block in blocks {
         col = col.child(match block {

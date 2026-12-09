@@ -185,8 +185,8 @@ impl Running {
 
 fn exit_message(status: ExitStatus) -> String {
     match status.code() {
-        Some(code) => format!("flatpak exited with status {code}"),
-        None => "flatpak was terminated by a signal".to_string(),
+        Some(code) => crate::fl!("core-flatpak-exit-status", code = code),
+        None => crate::fl!("core-flatpak-signal"),
     }
 }
 
@@ -370,7 +370,7 @@ fn argv(op: &Op) -> Vec<String> {
 
 fn spawn_error(e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound {
-        Error::Flatpak("the flatpak command was not found".to_string())
+        Error::Flatpak(crate::fl!("core-flatpak-not-found"))
     } else {
         Error::Io(e)
     }

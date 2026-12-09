@@ -59,11 +59,7 @@ impl Emporio {
     ) -> AnyElement {
         let body = match info {
             None => self
-                .quiet_card(
-                    "info",
-                    "Permissions are listed once the app is installed.",
-                    t,
-                )
+                .quiet_card("info", &emporio_core::fl!("page-safety-not-installed"), t)
                 .into_any_element(),
             Some(Load::Loading) => widgets::skeleton("safety-skeleton", px(640.), 132., 10., t)
                 .max_w_full()
@@ -71,7 +67,7 @@ impl Emporio {
             Some(Load::Failed(e)) => self
                 .quiet_card(
                     "warning",
-                    &format!("Permissions could not be loaded: {e}"),
+                    &emporio_core::fl!("page-safety-load-failed", error = e.as_str()),
                     t,
                 )
                 .into_any_element(),
@@ -83,7 +79,7 @@ impl Emporio {
                 let id = app.id.clone();
                 widgets::button(
                     "edit-permissions",
-                    "Edit permissions",
+                    &emporio_core::fl!("page-safety-edit"),
                     Kind::Default,
                     None,
                     t,
@@ -97,7 +93,11 @@ impl Emporio {
             .flex()
             .flex_col()
             .gap_3()
-            .child(widgets::section_header("Safety", edit, t))
+            .child(widgets::section_header(
+                &emporio_core::fl!("page-safety"),
+                edit,
+                t,
+            ))
             .child(body)
             .into_any_element()
     }
@@ -170,7 +170,11 @@ impl Emporio {
                         .text_size(px(text::SM))
                         .font_weight(weight::MEDIUM)
                         .text_color(t.fg_2)
-                        .child(if open { "Hide details" } else { "Details" })
+                        .child(if open {
+                            emporio_core::fl!("page-safety-hide-details")
+                        } else {
+                            emporio_core::fl!("page-safety-show-details")
+                        })
                         .child(widgets::icon(
                             if open { "chevron-up" } else { "chevron-down" },
                             14.,
@@ -261,7 +265,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
             .text_size(px(text::BASE))
             .font_weight(weight::STRONG)
             .text_color(t.fg)
-            .child("All permissions"),
+            .child(emporio_core::fl!("page-safety-all")),
     );
     if safety.overridden {
         list = list.child(
@@ -272,11 +276,11 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                 .text_size(px(text::XS))
                 .text_color(t.warn)
                 .child(widgets::icon("info", 12., t.warn))
-                .child("Includes changes from Flatpak overrides."),
+                .child(emporio_core::fl!("page-safety-overridden")),
         );
     }
     if safety.groups.is_empty() {
-        return list.child(widgets::note("No access beyond the sandbox is granted.", t));
+        return list.child(widgets::note(emporio_core::fl!("page-safety-none"), t));
     }
     for group in &safety.groups {
         list = list.child(
@@ -289,7 +293,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                         .text_size(px(text::MICRO))
                         .font_weight(weight::STRONG)
                         .text_color(t.muted)
-                        .child(group.title),
+                        .child(group.title.clone()),
                 )
                 .children(group.entries.iter().map(|e| {
                     let mut row = div()

@@ -18,10 +18,10 @@ use crate::{
     theme::{FiguresExt, Theme, text, weight},
     widgets::{self, Kind, Tone},
 };
-fn scope_title(scope: Scope) -> &'static str {
+fn scope_title(scope: Scope) -> String {
     match scope {
-        Scope::User => "User installation",
-        Scope::System => "System installation",
+        Scope::User => emporio_core::fl!("system-remotes-user-installation"),
+        Scope::System => emporio_core::fl!("system-remotes-system-installation"),
     }
 }
 
@@ -70,7 +70,7 @@ impl Emporio {
             actions.push(
                 widgets::button(
                     "add-flathub",
-                    "Add Flathub",
+                    &emporio_core::fl!("system-remotes-add-flathub"),
                     Kind::Primary,
                     blocked.clone(),
                     t,
@@ -82,20 +82,20 @@ impl Emporio {
                             source: FLATHUB_REPO.into(),
                             scope,
                         },
-                        "Adding Flathub".into(),
+                        emporio_core::fl!("system-remotes-adding-flathub"),
                         cx,
                     )
                 }))
                 .into_any_element(),
             );
         }
-        let header = self.header("Repositories", actions, t, cx);
+        let header = self.header(&emporio_core::fl!("system-remotes-title"), actions, t, cx);
 
-        let mut page = div().flex().flex_col().gap(px(28.0)).child(widgets::note(
-            "Apps come from these repositories. A switched-off repository stays configured, but \
-             its apps are hidden and not updated.",
-            t,
-        ));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .child(widgets::note(emporio_core::fl!("system-remotes-intro"), t));
         if ready {
             for scope in [Scope::User, Scope::System] {
                 let rows: Vec<AnyElement> = remotes
@@ -108,8 +108,8 @@ impl Emporio {
             }
         } else {
             page = page
-                .child(settings_skeleton(scope_title(Scope::User), 4, 2, t))
-                .child(settings_skeleton(scope_title(Scope::System), 5, 2, t));
+                .child(settings_skeleton(&scope_title(Scope::User), 4, 2, t))
+                .child(settings_skeleton(&scope_title(Scope::System), 5, 2, t));
         }
         page = page.child(self.add_remote_card(blocked, window, t, cx));
 
@@ -142,7 +142,7 @@ impl Emporio {
         let title = remote.title.clone().unwrap_or_else(|| remote.name.clone());
         let (name, scope) = (remote.name.clone(), remote.scope);
         let control: AnyElement = if busy(self, &name, scope, cx) {
-            widgets::note("Working…", t).into_any_element()
+            widgets::note(emporio_core::fl!("system-remotes-working"), t).into_any_element()
         } else {
             let on = !remote.disabled;
             let toggle_name = name.clone();
@@ -152,14 +152,24 @@ impl Emporio {
                         if this.blocked(cx).is_some() {
                             return;
                         }
-                        let verb = if on { "Switching off" } else { "Switching on" };
+                        let title = if on {
+                            emporio_core::fl!(
+                                "system-remotes-switching-off",
+                                name = toggle_name.clone()
+                            )
+                        } else {
+                            emporio_core::fl!(
+                                "system-remotes-switching-on",
+                                name = toggle_name.clone()
+                            )
+                        };
                         this.enqueue(
                             Op::RemoteEnable {
                                 name: toggle_name.clone(),
                                 scope,
                                 enable: !on,
                             },
-                            format!("{verb} {}", toggle_name),
+                            title,
                             cx,
                         )
                     }));
@@ -170,8 +180,8 @@ impl Emporio {
                 .as_ref()
                 .is_some_and(|(s, n)| *s == scope && *n == name);
             let label = match (apps, confirming) {
-                (_, false) => "Remove".to_string(),
-                (n, true) => format!("Uninstall {n} and remove"),
+                (_, false) => emporio_core::fl!("system-remotes-remove"),
+                (n, true) => emporio_core::fl!("system-remotes-uninstall-and-remove", count = n),
             };
             let remove = widgets::button(
                 SharedString::from(format!("remote-rm-{key}-{ix}")),
@@ -193,14 +203,14 @@ impl Emporio {
                         scope,
                         force: apps > 0,
                     },
-                    format!("Removing the repository {name}"),
+                    emporio_core::fl!("system-remotes-removing", name = name.clone()),
                     cx,
                 )
             }));
             let cancel = confirming.then(|| {
                 widgets::button(
                     SharedString::from(format!("remote-rm-cancel-{key}-{ix}")),
-                    "Cancel",
+                    &emporio_core::fl!("system-remotes-cancel"),
                     Kind::Default,
                     None,
                     t,
@@ -231,9 +241,9 @@ impl Emporio {
                     Scope::User => "user",
                     Scope::System => "shield-check",
                 }),
-                match remote.scope {
-                    Scope::User => "User",
-                    Scope::System => "System",
+                &match remote.scope {
+                    Scope::User => emporio_core::fl!("system-remotes-badge-user"),
+                    Scope::System => emporio_core::fl!("system-remotes-badge-system"),
                 },
                 Tone::Neutral,
                 t,
@@ -245,7 +255,10 @@ impl Emporio {
                     .text_size(px(text::XS))
                     .text_color(t.muted)
                     .num()
-                    .child(format!("{apps} installed")),
+                    .child(emporio_core::fl!(
+                        "system-remotes-installed-count",
+                        count = apps
+                    )),
             );
         }
         facts = facts.child(
@@ -277,7 +290,13 @@ impl Emporio {
                             .child(title),
                     )
                     .children(remote.disabled.then(|| {
-                        widgets::status_badge(None, "Off", Tone::Neutral, t).into_any_element()
+                        widgets::status_badge(
+                            None,
+                            &emporio_core::fl!("system-remotes-off"),
+                            Tone::Neutral,
+                            t,
+                        )
+                        .into_any_element()
                     })),
             )
             .child(facts);
@@ -306,7 +325,10 @@ impl Emporio {
         let this = cx.entity();
         let scopes = widgets::segmented(
             "remote-scope",
-            &["For me", "For everyone"],
+            &[
+                &emporio_core::fl!("system-remotes-for-me"),
+                &emporio_core::fl!("system-remotes-for-everyone"),
+            ],
             usize::from(scope == Scope::System),
             t,
             move |ix, _, cx| {
@@ -330,9 +352,7 @@ impl Emporio {
             };
             let Some(name) = name else {
                 this.store.update(cx, |s, cx| {
-                    s.notice = Some(
-                        "Give the repository a name: letters, digits, '-', '_' and '.'".into(),
-                    );
+                    s.notice = Some(emporio_core::fl!("system-remotes-name-invalid"));
                     cx.notify();
                 });
                 return;
@@ -346,14 +366,20 @@ impl Emporio {
                     source,
                     scope,
                 },
-                format!("Adding the repository {name}"),
+                emporio_core::fl!("system-remotes-adding", name = name.clone()),
                 cx,
             );
         };
         let on_enter = submit.clone();
-        let add = widgets::button("remote-add", "Add", Kind::Primary, blocked, t)
-            .on_click(cx.listener(move |this, _, _, cx| submit(this, cx)));
-        let label = |text: &'static str| {
+        let add = widgets::button(
+            "remote-add",
+            &emporio_core::fl!("system-remotes-add"),
+            Kind::Primary,
+            blocked,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| submit(this, cx)));
+        let label = |text: String| {
             div()
                 .text_size(px(text::SM))
                 .font_weight(weight::MEDIUM)
@@ -372,11 +398,11 @@ impl Emporio {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(label("Address"))
+                    .child(label(emporio_core::fl!("system-remotes-address")))
                     .child(input::framed(
                         "remote-source",
                         &self.remote_source,
-                        "https://example.org/repo.flatpakrepo, or a file path",
+                        emporio_core::fl!("system-remotes-address-placeholder"),
                         window,
                         t,
                         cx,
@@ -395,7 +421,7 @@ impl Emporio {
                             .flex_1()
                             .min_w(px(200.0))
                             .gap_1()
-                            .child(label("Name (optional, taken from the file name)"))
+                            .child(label(emporio_core::fl!("system-remotes-name")))
                             .child(input::framed(
                                 "remote-name",
                                 &self.remote_name,
@@ -409,8 +435,8 @@ impl Emporio {
                     .child(add),
             );
         settings_group(
-            "Add a repository",
-            Some("From a .flatpakrepo address or file. “For everyone” asks for your password."),
+            &emporio_core::fl!("system-remotes-add-title"),
+            Some(&emporio_core::fl!("system-remotes-add-hint")),
             vec![body.into_any_element()],
             t,
         )
@@ -427,13 +453,13 @@ fn group(scope: Scope, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
                 .text_size(px(text::BASE))
                 .text_color(t.muted)
                 .child(match scope {
-                    Scope::User => "No repositories are set up for you yet. Add one below.",
-                    Scope::System => "No repositories are set up for everyone on this computer.",
+                    Scope::User => emporio_core::fl!("system-remotes-none-user"),
+                    Scope::System => emporio_core::fl!("system-remotes-none-system"),
                 })
                 .into_any_element(),
         ]
     } else {
         rows
     };
-    settings_group(scope_title(scope), None, rows, t)
+    settings_group(&scope_title(scope), None, rows, t)
 }

@@ -260,7 +260,7 @@ impl Store {
             .iter()
             .find(|i| i.scope == installed.scope)
         else {
-            return Load::Failed("installation not found".into());
+            return Load::Failed(emporio_core::fl!("shell-installation-not-found"));
         };
         let files = root
             .path

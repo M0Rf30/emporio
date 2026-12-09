@@ -26,23 +26,31 @@ const ABOUT_SHOWN: usize = 3;
 /// How long a copy action says "Copied".
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
-fn url_label(kind: UrlKind) -> &'static str {
+fn url_label(kind: UrlKind) -> String {
     match kind {
-        UrlKind::Homepage => "Website",
-        UrlKind::BugTracker => "Report an issue",
-        UrlKind::Donation => "Donate",
-        UrlKind::Help => "Help",
-        UrlKind::Translate => "Translate",
-        UrlKind::VcsBrowser => "Source code",
-        UrlKind::Contact => "Contact",
-        UrlKind::Other => "More information",
+        UrlKind::Homepage => emporio_core::fl!("page-url-homepage"),
+        UrlKind::BugTracker => emporio_core::fl!("page-url-bug-tracker"),
+        UrlKind::Donation => emporio_core::fl!("page-url-donation"),
+        UrlKind::Help => emporio_core::fl!("page-url-help"),
+        UrlKind::Translate => emporio_core::fl!("page-url-translate"),
+        UrlKind::VcsBrowser => emporio_core::fl!("page-url-source"),
+        UrlKind::Contact => emporio_core::fl!("page-url-contact"),
+        UrlKind::Other => emporio_core::fl!("page-url-other"),
     }
 }
 
-fn scope_label(scope: Scope) -> &'static str {
+fn scope_label(scope: Scope) -> String {
     match scope {
-        Scope::User => "User",
-        Scope::System => "System",
+        Scope::User => emporio_core::fl!("page-scope-user"),
+        Scope::System => emporio_core::fl!("page-scope-system"),
+    }
+}
+
+/// The `page-install-line` selector for a scope.
+fn scope_key(scope: Scope) -> &'static str {
+    match scope {
+        Scope::User => "user",
+        Scope::System => "system",
     }
 }
 
@@ -66,13 +74,15 @@ fn short_count(n: u64) -> String {
 
 /// Unix seconds as `2 Nov 2026`.
 fn date_long(unix: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let iso = widgets::date(unix);
     let mut parts = iso.split('-').map(|p| p.parse::<usize>().unwrap_or(0));
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(y), Some(m @ 1..=12), Some(d)) => format!("{d} {} {y}", MONTHS[m - 1]),
+        (Some(y), Some(m @ 1..=12), Some(d)) => emporio_core::fl!(
+            "page-date",
+            day = d,
+            month = emporio_core::fl!("page-month", month = m),
+            year = y
+        ),
         _ => iso,
     }
 }
@@ -81,13 +91,13 @@ fn date_long(unix: i64) -> String {
 fn license_parts(license: &str) -> (String, Option<String>) {
     let license = license.trim();
     if license.starts_with("LicenseRef-proprietary") {
-        return ("Proprietary".into(), None);
+        return (emporio_core::fl!("page-license-proprietary"), None);
     }
     for sep in [" AND ", " and "] {
         if let Some((first, rest)) = license.split_once(sep) {
             return (
                 first.trim().to_string(),
-                Some(format!("and {}", rest.trim())),
+                Some(emporio_core::fl!("page-license-and", rest = rest.trim())),
             );
         }
     }
@@ -130,7 +140,7 @@ fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
 }
 
 /// A row of the Details card: label left, value right.
-fn kv(label: &str, value: impl IntoElement, first: bool, t: &Theme) -> impl IntoElement {
+fn kv(label: String, value: impl IntoElement, first: bool, t: &Theme) -> impl IntoElement {
     let mut row = div()
         .flex()
         .items_center()
@@ -138,12 +148,7 @@ fn kv(label: &str, value: impl IntoElement, first: bool, t: &Theme) -> impl Into
         .min_h(px(36.))
         .py(px(6.))
         .text_size(px(text::SM))
-        .child(
-            div()
-                .flex_none()
-                .text_color(t.muted)
-                .child(label.to_string()),
-        )
+        .child(div().flex_none().text_color(t.muted).child(label))
         .child(
             div()
                 .flex()
@@ -289,23 +294,34 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let retry_id = id.to_string();
-        let retry = widgets::button("app-retry", "Retry", Kind::Primary, None, t).on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.store.update(cx, |s, cx| {
-                    s.apps.remove(&retry_id);
-                    s.open_app(&retry_id, cx);
-                    cx.notify();
-                });
-            }),
-        );
-        let repos = widgets::button("app-repos", "Open Repositories", Kind::Default, None, t)
-            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Remotes, cx)));
+        let retry = widgets::button(
+            "app-retry",
+            &emporio_core::fl!("page-retry"),
+            Kind::Primary,
+            None,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.store.update(cx, |s, cx| {
+                s.apps.remove(&retry_id);
+                s.open_app(&retry_id, cx);
+                cx.notify();
+            });
+        }));
+        let repos = widgets::button(
+            "app-repos",
+            &emporio_core::fl!("page-open-repositories"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Remotes, cx)));
         div()
             .flex()
             .flex_col()
             .child(widgets::banner(
                 Tone::Danger,
-                &format!("Couldn’t load {id}."),
+                &emporio_core::fl!("page-load-failed", id = id),
                 error,
                 vec![repos.into_any_element(), retry.into_any_element()],
                 class.page_pad(),
@@ -313,8 +329,8 @@ impl Emporio {
             ))
             .child(widgets::empty_state(
                 "package",
-                "This app isn’t available right now",
-                "Check your connection and the repositories, then try again.",
+                &emporio_core::fl!("page-unavailable-title"),
+                &emporio_core::fl!("page-unavailable-body"),
                 None,
                 t,
             ))
@@ -444,7 +460,7 @@ impl Emporio {
         }
         let mut aside = div().flex().flex_col().gap_4().min_w_0();
         let details = self.details(app, t, cx);
-        aside = aside.child(self.block("Details", details, t));
+        aside = aside.child(self.block(&emporio_core::fl!("page-details"), details, t));
         if !app.urls.is_empty() {
             aside = aside.child(self.links(app, t, cx));
         }
@@ -503,7 +519,7 @@ impl Emporio {
             return Some(
                 widgets::banner(
                     Tone::Warn,
-                    "This app is no longer maintained.",
+                    &emporio_core::fl!("page-eol"),
                     reason,
                     Vec::new(),
                     pad,
@@ -515,10 +531,10 @@ impl Emporio {
         let Some(r) = installed else {
             let note = if let Some(loaded) = store.bundles.get(&app.id) {
                 Some(match &loaded.info.origin {
-                    Some(origin) => format!(
-                        "Exported from {origin}. Check what it can access, then install it."
-                    ),
-                    None => "Check what it can access, then install it.".to_string(),
+                    Some(origin) => {
+                        emporio_core::fl!("page-file-exported", origin = origin.as_str())
+                    }
+                    None => emporio_core::fl!("page-file-check"),
                 })
             } else {
                 store
@@ -526,15 +542,15 @@ impl Emporio {
                     .get(&app.id)
                     .map(|loaded| match &loaded.info.url {
                         Some(url) => {
-                            format!("It installs from {url}. Check what it can access first.")
+                            emporio_core::fl!("page-file-url", url = url.as_str())
                         }
-                        None => "Check what it can access, then install it.".to_string(),
+                        None => emporio_core::fl!("page-file-check"),
                     })
             };
             return note.map(|body| {
                 widgets::banner(
                     Tone::Info,
-                    "From a file on this computer.",
+                    &emporio_core::fl!("page-file-banner-title"),
                     &body,
                     Vec::new(),
                     pad,
@@ -560,11 +576,11 @@ impl Emporio {
         };
         let mut actions = Vec::new();
         if let Some((remote, title)) = reinstall {
-            let job_title = format!("Reinstalling {}", app.name);
+            let job_title = emporio_core::fl!("page-reinstall-title", name = app.name.as_str());
             actions.push(
                 widgets::button(
                     "reinstall",
-                    &format!("Get updates from {title}"),
+                    &emporio_core::fl!("page-reinstall-button", title = title.as_str()),
                     Kind::Default,
                     blocked,
                     t,
@@ -632,7 +648,7 @@ impl Emporio {
                     .id("verified")
                     .flex_none()
                     .child(widgets::icon("verified", 20., t.muted)),
-                "Verified by Flathub",
+                emporio_core::fl!("page-verified"),
             ));
         }
         let mut meta = div()
@@ -725,23 +741,27 @@ impl Emporio {
         };
         if let Some(r) = store.installed_app(&app.id) {
             let from = match store.origin_of(r) {
-                Origin::File => "a file".to_string(),
+                Origin::File => emporio_core::fl!("page-source-file-short"),
                 _ => format!("{} ({})", title_of(&r.origin), r.branch),
             };
-            return Some(format!("{} install · from {from}", scope_label(r.scope)));
+            return Some(emporio_core::fl!(
+                "page-install-line",
+                scope = scope_key(r.scope),
+                source = from
+            ));
         }
         if store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id) {
-            return Some(format!(
-                "{} install · from a file",
-                scope_label(Scope::User)
+            return Some(emporio_core::fl!(
+                "page-install-line",
+                scope = scope_key(Scope::User),
+                source = emporio_core::fl!("page-source-file-short")
             ));
         }
         let (scope, remote) = store.install_target(app)?;
-        Some(format!(
-            "{} install · from {} ({})",
-            scope_label(scope),
-            title_of(remote),
-            app.branch()
+        Some(emporio_core::fl!(
+            "page-install-line",
+            scope = scope_key(scope),
+            source = format!("{} ({})", title_of(remote), app.branch())
         ))
     }
 
@@ -793,7 +813,7 @@ impl Emporio {
                         None => step,
                     }
                 }
-                _ => "Waiting for other jobs".to_string(),
+                _ => emporio_core::fl!("page-waiting"),
             };
             (j.id, status)
         });
@@ -818,19 +838,29 @@ impl Emporio {
         let mut tip = String::new();
         match state {
             TagState::Install { .. } => {
-                run = from_file.map(|op| (op, format!("Installing {}", app.name)));
-                tip = format!("Install {} from the file", app.name);
+                run = from_file.map(|op| {
+                    (
+                        op,
+                        emporio_core::fl!("page-job-installing", name = app.name.as_str()),
+                    )
+                });
+                tip = emporio_core::fl!("page-tip-install-file", name = app.name.as_str());
             }
             TagState::Get { .. } => {
                 tip = match download {
                     Some(bytes) => {
-                        format!(
-                            "Install {} from {source}, {}",
-                            app.name,
-                            widgets::bytes(bytes)
+                        emporio_core::fl!(
+                            "page-tip-install-from-size",
+                            name = app.name.as_str(),
+                            source = source.as_str(),
+                            size = widgets::bytes(bytes)
                         )
                     }
-                    None => format!("Install {} from {source}", app.name),
+                    None => emporio_core::fl!(
+                        "page-tip-install-from",
+                        name = app.name.as_str(),
+                        source = source.as_str()
+                    ),
                 };
                 match target {
                     Some((scope, remote)) => {
@@ -841,37 +871,37 @@ impl Emporio {
                                 branch: app.branch().to_string(),
                                 scope,
                             },
-                            format!("Installing {}", app.name),
+                            emporio_core::fl!("page-job-installing", name = app.name.as_str()),
                         ));
                     }
                     None => {
                         disabled = disabled.or_else(|| {
-                            Some(SharedString::from(format!(
-                                "The remote “{}” is not configured",
-                                app.remote
+                            Some(SharedString::from(emporio_core::fl!(
+                                "page-remote-missing",
+                                remote = app.remote.as_str()
                             )))
                         });
                     }
                 }
             }
             TagState::Update { .. } => {
-                tip = format!("Update {}", app.name);
+                tip = emporio_core::fl!("page-tip-update", name = app.name.as_str());
                 run = installed.as_ref().map(|r| {
                     (
                         Op::Update {
                             ids: vec![id.clone()],
                             scope: r.scope,
                         },
-                        format!("Updating {}", app.name),
+                        emporio_core::fl!("page-job-updating", name = app.name.as_str()),
                     )
                 });
             }
             TagState::Open => {
-                tip = format!("Open {}", app.name);
+                tip = emporio_core::fl!("page-tip-open", name = app.name.as_str());
                 launch = installed.as_ref().map(|r| (id.clone(), r.scope));
             }
             TagState::Failed => {
-                tip = format!("Try again: {}", app.name);
+                tip = emporio_core::fl!("page-tip-retry", name = app.name.as_str());
                 run = retry;
             }
             _ => {}
@@ -909,11 +939,16 @@ impl Emporio {
         {
             let id = id.clone();
             row = row.child(
-                widgets::button("open", "Open", Kind::Default, blocked.clone(), t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.launch(&id, r.scope, cx))
-                    }),
-                ),
+                widgets::button(
+                    "open",
+                    &emporio_core::fl!("page-open"),
+                    Kind::Default,
+                    blocked.clone(),
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.launch(&id, r.scope, cx))
+                })),
             );
         }
         if let Some((job_id, status)) = running {
@@ -927,11 +962,16 @@ impl Emporio {
                         .child(status),
                 )
                 .child(
-                    widgets::button("cancel", "Cancel", Kind::Ghost, None, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.cancel(job_id, cx))
-                        }),
-                    ),
+                    widgets::button(
+                        "cancel",
+                        &emporio_core::fl!("page-cancel"),
+                        Kind::Ghost,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.cancel(job_id, cx))
+                    })),
                 );
         } else if let Some(why) = failure.filter(|_| matches!(state, TagState::Failed)) {
             row = row.child(
@@ -954,12 +994,12 @@ impl Emporio {
         let key = format!("menu:{}", app.id);
         let open = self.store.read(cx).details.is_open(&key);
         let toggle_key = key.clone();
-        let button = widgets::icon_button("app-more", "dots", "More", None, t).on_click(
-            cx.listener(move |this, _, _, cx| {
-                let open = this.store.read(cx).details.is_open(&toggle_key);
-                this.set_flag(&toggle_key, !open, cx);
-            }),
-        );
+        let button =
+            widgets::icon_button("app-more", "dots", &emporio_core::fl!("page-more"), None, t)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let open = this.store.read(cx).details.is_open(&toggle_key);
+                    this.set_flag(&toggle_key, !open, cx);
+                }));
         let mut wrap = div().relative().child(button);
         if !open {
             return wrap.into_any_element();
@@ -986,12 +1026,17 @@ impl Emporio {
         if installed.is_some() {
             let (id, close) = (app.id.clone(), key.clone());
             menu = menu.child(
-                menu_item("menu-permissions", "lock", "Permissions", t.fg, t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_flag(&close, false, cx);
-                        this.open_permissions(Target::App(id.clone()), cx);
-                    }),
-                ),
+                menu_item(
+                    "menu-permissions",
+                    "lock",
+                    &emporio_core::fl!("page-menu-permissions"),
+                    t.fg,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_flag(&close, false, cx);
+                    this.open_permissions(Target::App(id.clone()), cx);
+                })),
             );
         }
         if !from_file {
@@ -1001,10 +1046,10 @@ impl Emporio {
                 menu_item(
                     "menu-copy-command",
                     if cmd_copied { "check" } else { "copy" },
-                    if cmd_copied {
-                        "Copied"
+                    &if cmd_copied {
+                        emporio_core::fl!("page-menu-copied")
                     } else {
-                        "Copy install command"
+                        emporio_core::fl!("page-menu-copy-command")
                     },
                     t.fg,
                     t,
@@ -1020,7 +1065,11 @@ impl Emporio {
             menu_item(
                 "menu-copy-id",
                 if id_copied { "check" } else { "copy" },
-                if id_copied { "Copied" } else { "Copy app ID" },
+                &if id_copied {
+                    emporio_core::fl!("page-menu-copied")
+                } else {
+                    emporio_core::fl!("page-menu-copy-id")
+                },
                 t.fg,
                 t,
             )
@@ -1032,23 +1081,33 @@ impl Emporio {
         if app.remote == "flathub" {
             let (url, close) = (format!("https://flathub.org/apps/{}", app.id), key.clone());
             menu = menu.child(
-                menu_item("menu-flathub", "external", "Open on flathub.org", t.fg, t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_flag(&close, false, cx);
-                        cx.open_url(&url);
-                    }),
-                ),
+                menu_item(
+                    "menu-flathub",
+                    "external",
+                    &emporio_core::fl!("page-menu-flathub"),
+                    t.fg,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_flag(&close, false, cx);
+                    cx.open_url(&url);
+                })),
             );
         }
         if installed.is_some() && !busy {
             let (confirm, close) = (format!("uninstall:{}", app.id), key.clone());
             menu = menu.child(div().my_1().h(px(1.)).bg(t.border)).child(
-                menu_item("menu-uninstall", "close", "Uninstall…", t.danger, t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_flag(&close, false, cx);
-                        this.set_flag(&confirm, true, cx);
-                    }),
-                ),
+                menu_item(
+                    "menu-uninstall",
+                    "close",
+                    &emporio_core::fl!("page-menu-uninstall"),
+                    t.danger,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_flag(&close, false, cx);
+                    this.set_flag(&confirm, true, cx);
+                })),
             );
         }
         let close = key;
@@ -1103,13 +1162,19 @@ impl Emporio {
         }
         let r = store.installed_app(&app.id).cloned()?;
         let cancel_key = key.clone();
-        let cancel = widgets::button("uninstall-cancel", "Cancel", Kind::Default, None, t)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_flag(&cancel_key, false, cx)));
+        let cancel = widgets::button(
+            "uninstall-cancel",
+            &emporio_core::fl!("page-cancel"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.set_flag(&cancel_key, false, cx)));
         let (id, branch, scope, title) = (
             app.id.clone(),
             r.branch.clone(),
             r.scope,
-            format!("Removing {}", app.name),
+            emporio_core::fl!("page-job-removing", name = app.name.as_str()),
         );
         let confirm_key = key.clone();
         let (solid, solid_on) = (t.danger, t.panel);
@@ -1128,7 +1193,7 @@ impl Emporio {
                 .font_weight(weight::STRONG)
                 .cursor_pointer()
                 .hover(move |s| s.opacity(0.9))
-                .child("Uninstall"),
+                .child(emporio_core::fl!("page-uninstall-confirm")),
             t,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1160,15 +1225,18 @@ impl Emporio {
                     .text_size(px(text::LG))
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
-                    .child(format!("Uninstall {}?", app.name)),
+                    .child(emporio_core::fl!(
+                        "page-uninstall-title",
+                        name = app.name.as_str()
+                    )),
             )
             .child(
                 div()
                     .text_size(px(text::BASE))
                     .text_color(t.fg_2)
-                    .child(format!(
-                        "It is removed from this computer. Its settings and data stay in ~/.var/app/{}.",
-                        app.id
+                    .child(emporio_core::fl!(
+                        "page-uninstall-body",
+                        id = app.id.as_str()
                     )),
             )
             .child(
@@ -1223,11 +1291,11 @@ impl Emporio {
             Some(Load::Ready(info)) => {
                 let (icon, color) = crate::safety::rating_style(info.safety.rating, t);
                 let sub = info.safety.findings.first().map_or_else(
-                    || "No access beyond the sandbox".to_string(),
+                    || emporio_core::fl!("page-strip-no-access"),
                     |f| f.title.clone(),
                 );
                 cells.push(cell(
-                    "Safety",
+                    &emporio_core::fl!("page-strip-safety"),
                     div()
                         .flex()
                         .items_center()
@@ -1240,7 +1308,7 @@ impl Emporio {
                 ));
             }
             Some(Load::Loading) => cells.push(cell(
-                "Safety",
+                &emporio_core::fl!("page-strip-safety"),
                 widgets::skeleton("strip-safety", px(110.), 20., 4., t).into_any_element(),
                 None,
                 t,
@@ -1259,13 +1327,13 @@ impl Emporio {
         if let Some(r) = &installed {
             match self.store.update(cx, |s, cx| s.disk_size(r, cx)) {
                 Load::Ready(bytes) => cells.push(cell(
-                    "Size on disk",
+                    &emporio_core::fl!("page-strip-size-on-disk"),
                     strip_value(widgets::bytes(bytes), t.fg).into_any_element(),
                     None,
                     t,
                 )),
                 Load::Loading => cells.push(cell(
-                    "Size on disk",
+                    &emporio_core::fl!("page-strip-size-on-disk"),
                     widgets::skeleton("strip-size", px(80.), 20., 4., t).into_any_element(),
                     None,
                     t,
@@ -1276,10 +1344,10 @@ impl Emporio {
             && let Some(bytes) = info.download_size
         {
             cells.push(cell(
-                "Download size",
+                &emporio_core::fl!("page-strip-download-size"),
                 strip_value(widgets::bytes(bytes), t.fg).into_any_element(),
                 info.installed_size
-                    .map(|b| format!("{} on disk", widgets::bytes(b))),
+                    .map(|b| emporio_core::fl!("page-strip-on-disk", size = widgets::bytes(b))),
                 t,
             ));
         }
@@ -1287,7 +1355,7 @@ impl Emporio {
         if let Some(license) = &app.license {
             let (head, rest) = license_parts(license);
             cells.push(cell(
-                "License",
+                &emporio_core::fl!("page-strip-license"),
                 strip_value(head, t.fg).into_any_element(),
                 rest,
                 t,
@@ -1297,13 +1365,18 @@ impl Emporio {
         if let Some(release) = app.releases.first() {
             match (release.timestamp, release.version.is_empty()) {
                 (Some(ts), has_no_version) => cells.push(cell(
-                    "Updated",
+                    &emporio_core::fl!("page-strip-updated"),
                     strip_value(date_long(ts), t.fg).into_any_element(),
-                    (!has_no_version).then(|| format!("version {}", release.version)),
+                    (!has_no_version).then(|| {
+                        emporio_core::fl!(
+                            "page-strip-version-sub",
+                            version = release.version.as_str()
+                        )
+                    }),
                     t,
                 )),
                 (None, false) => cells.push(cell(
-                    "Version",
+                    &emporio_core::fl!("page-strip-version"),
                     strip_value(release.version.clone(), t.fg).into_any_element(),
                     None,
                     t,
@@ -1384,7 +1457,7 @@ impl Emporio {
     fn extras_cells(&self, extras: &Load<Arc<Extras>>, cells: &mut Vec<gpui::Div>, t: &Theme) {
         match extras {
             Load::Loading => cells.push(cell(
-                "Downloads",
+                &emporio_core::fl!("page-strip-downloads"),
                 widgets::skeleton("strip-downloads", px(70.), 20., 4., t).into_any_element(),
                 None,
                 t,
@@ -1392,9 +1465,9 @@ impl Emporio {
             Load::Ready(extras) => {
                 if let Some(n) = extras.installs {
                     cells.push(cell(
-                        "Downloads",
+                        &emporio_core::fl!("page-strip-downloads"),
                         strip_value(short_count(n), t.fg).into_any_element(),
-                        Some("all time".to_string()),
+                        Some(emporio_core::fl!("page-strip-all-time")),
                         t,
                     ));
                 }
@@ -1411,13 +1484,9 @@ impl Emporio {
             return None;
         };
         let age = extras.age.as_ref()?;
-        let sub = match age.flags {
-            0 => "no content flags".to_string(),
-            1 => "1 content flag".to_string(),
-            n => format!("{n} content flags"),
-        };
+        let sub = emporio_core::fl!("page-strip-flags", count = (age.flags as u64));
         Some(cell(
-            "Age rating",
+            &emporio_core::fl!("page-strip-age"),
             strip_value(format!("{}+", age.minimum_age), t.fg).into_any_element(),
             Some(sub),
             t,
@@ -1490,7 +1559,7 @@ impl Emporio {
             track = track.child(slide);
         }
 
-        let arrow = |id: &'static str, icon: &'static str, label: &'static str| {
+        let arrow = |id: &'static str, icon: &'static str, label: String| {
             widgets::with_tooltip(
                 widgets::focusable(
                     div()
@@ -1513,22 +1582,30 @@ impl Emporio {
         let mut stage = div().relative().w_full().child(track);
         if cur > 0 {
             stage = stage.child(
-                arrow("shot-prev", "chevron-left", "Previous screenshot")
-                    .left(px(12.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shot = cur - 1;
-                        cx.notify();
-                    })),
+                arrow(
+                    "shot-prev",
+                    "chevron-left",
+                    emporio_core::fl!("page-shot-prev"),
+                )
+                .left(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shot = cur - 1;
+                    cx.notify();
+                })),
             );
         }
         if cur + 1 < n {
             stage = stage.child(
-                arrow("shot-next", "chevron-right", "Next screenshot")
-                    .right(px(12.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shot = cur + 1;
-                        cx.notify();
-                    })),
+                arrow(
+                    "shot-next",
+                    "chevron-right",
+                    emporio_core::fl!("page-shot-next"),
+                )
+                .right(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shot = cur + 1;
+                    cx.notify();
+                })),
             );
         }
         let caption = app.screenshots[cur].caption.clone();
@@ -1565,14 +1642,19 @@ impl Emporio {
         if long {
             body = body.child(self.expander(
                 "about-toggle",
-                if all { "Show less" } else { "Show more" },
+                &if all {
+                    emporio_core::fl!("page-show-less")
+                } else {
+                    emporio_core::fl!("page-show-more")
+                },
                 if all { "chevron-up" } else { "chevron-down" },
                 key,
                 t,
                 cx,
             ));
         }
-        self.block("About", body, t).into_any_element()
+        self.block(&emporio_core::fl!("page-about"), body, t)
+            .into_any_element()
     }
 
     /// A ghost button with a trailing chevron that flips the section flag `key`.
@@ -1653,14 +1735,19 @@ impl Emporio {
         if app.releases.len() > 1 {
             body = body.child(self.expander(
                 "releases-toggle",
-                if all { "Latest only" } else { "All versions" },
+                &if all {
+                    emporio_core::fl!("page-latest-only")
+                } else {
+                    emporio_core::fl!("page-all-versions")
+                },
                 if all { "chevron-up" } else { "chevron-right" },
                 key,
                 t,
                 cx,
             ));
         }
-        self.block("What’s new", body, t).into_any_element()
+        self.block(&emporio_core::fl!("page-whats-new"), body, t)
+            .into_any_element()
     }
 
     pub(crate) fn block(&self, title: &str, body: impl IntoElement, t: &Theme) -> gpui::Div {
@@ -1687,9 +1774,9 @@ impl Emporio {
                 .unwrap_or_else(|| name.to_string())
         };
         let source = match &installed {
-            Some(r) if store.origin_of(r) == Origin::File => "A file on this computer".to_string(),
+            Some(r) if store.origin_of(r) == Origin::File => emporio_core::fl!("page-source-file"),
             Some(r) => format!("{} · {}", title_of(&r.origin), r.branch),
-            None if from_file => "A file on this computer".to_string(),
+            None if from_file => emporio_core::fl!("page-source-file"),
             None => format!("{} · {}", title_of(&app.remote), app.branch()),
         };
         let scope = match &installed {
@@ -1698,7 +1785,7 @@ impl Emporio {
             None => store.install_target(app).map(|(scope, _)| scope),
         };
 
-        let mut rows: Vec<(&str, AnyElement)> = Vec::new();
+        let mut rows: Vec<(String, AnyElement)> = Vec::new();
         let plain = |s: String| div().min_w_0().truncate().child(s).into_any_element();
         let mono = |s: String| {
             div()
@@ -1710,7 +1797,10 @@ impl Emporio {
                 .into_any_element()
         };
         if let Some(dev) = &app.developer {
-            rows.push(("Developer", plain(dev.clone())));
+            rows.push((
+                emporio_core::fl!("page-detail-developer"),
+                plain(dev.clone()),
+            ));
         }
         if let Some(version) = app
             .releases
@@ -1718,20 +1808,29 @@ impl Emporio {
             .map(|r| r.version.clone())
             .filter(|v| !v.is_empty())
         {
-            rows.push(("Version", mono(version)));
+            rows.push((emporio_core::fl!("page-detail-version"), mono(version)));
         }
         if let Some(license) = &app.license {
-            rows.push(("License", plain(license.clone())));
+            rows.push((
+                emporio_core::fl!("page-detail-license"),
+                plain(license.clone()),
+            ));
         }
-        rows.push(("Source", plain(source)));
+        rows.push((emporio_core::fl!("page-detail-source"), plain(source)));
         if let Some(scope) = scope {
-            rows.push(("Installation", plain(scope_label(scope).to_string())));
+            rows.push((
+                emporio_core::fl!("page-detail-installation"),
+                plain(scope_label(scope).to_string()),
+            ));
         }
         if let Some(runtime) = &app.runtime {
-            rows.push(("Runtime", mono(runtime.clone())));
+            rows.push((
+                emporio_core::fl!("page-detail-runtime"),
+                mono(runtime.clone()),
+            ));
         }
         if let Some(bundle) = &app.bundle {
-            rows.push(("Ref", mono(bundle.clone())));
+            rows.push((emporio_core::fl!("page-detail-ref"), mono(bundle.clone())));
         }
         let copied = store.details.is_open(&format!("copied:{}:detail", app.id));
         let (copy_id, flash) = (app.id.clone(), format!("copied:{}:detail", app.id));
@@ -1765,10 +1864,10 @@ impl Emporio {
                         })),
                     t,
                 ),
-                "Copy app ID",
+                emporio_core::fl!("page-menu-copy-id"),
             ))
             .into_any_element();
-        rows.push(("App ID", id_value));
+        rows.push((emporio_core::fl!("page-detail-app-id"), id_value));
 
         div()
             .flex()

@@ -21,13 +21,13 @@ const JUMP_KEYS: [&str; 9] = [
 
 pub struct NavItem {
     icon: &'static str,
-    label: &'static str,
+    label: String,
     page: Page,
     count: Option<usize>,
 }
 
 pub struct NavGroup {
-    title: &'static str,
+    title: String,
     items: Vec<NavItem>,
 }
 
@@ -87,14 +87,14 @@ impl Emporio {
         let count = |n: usize| (n > 0).then_some(n);
         let mut discover = vec![NavItem {
             icon: "explore",
-            label: "Explore",
+            label: emporio_core::fl!("shell-nav-explore"),
             page: Page::Explore,
             count: None,
         }];
         if store.dist.has_curated() {
             discover.push(NavItem {
                 icon: "curated",
-                label: "Curated",
+                label: emporio_core::fl!("shell-nav-curated"),
                 page: Page::Curated,
                 count: None,
             });
@@ -102,51 +102,51 @@ impl Emporio {
         if store.accounts.user.is_some() {
             discover.push(NavItem {
                 icon: "bookmark",
-                label: "Bookmarks",
+                label: emporio_core::fl!("shell-nav-bookmarks"),
                 page: Page::Bookmarks,
                 count: None,
             });
         }
         vec![
             NavGroup {
-                title: "Discover",
+                title: emporio_core::fl!("shell-nav-group-discover"),
                 items: discover,
             },
             NavGroup {
-                title: "This computer",
+                title: emporio_core::fl!("shell-nav-group-computer"),
                 items: vec![
                     NavItem {
                         icon: "installed",
-                        label: "Installed",
+                        label: emporio_core::fl!("shell-nav-installed"),
                         page: Page::Installed,
                         count: count(apps),
                     },
                     NavItem {
                         icon: "updates",
-                        label: "Updates",
+                        label: emporio_core::fl!("shell-nav-updates"),
                         page: Page::Updates,
                         count: count(updates),
                     },
                     NavItem {
                         icon: "activity",
-                        label: "Activity",
+                        label: emporio_core::fl!("shell-nav-activity"),
                         page: Page::Queue,
                         count: count(active),
                     },
                 ],
             },
             NavGroup {
-                title: "Manage",
+                title: emporio_core::fl!("shell-nav-group-manage"),
                 items: vec![
                     NavItem {
                         icon: "lock",
-                        label: "Permissions",
+                        label: emporio_core::fl!("shell-nav-permissions"),
                         page: Page::Permissions(overrides::Target::Global),
                         count: None,
                     },
                     NavItem {
                         icon: "package",
-                        label: "Repositories",
+                        label: emporio_core::fl!("shell-nav-repositories"),
                         page: Page::Remotes,
                         count: None,
                     },
@@ -241,12 +241,12 @@ impl Emporio {
                         16.,
                         if active { t.fg } else { t.muted },
                     ))
-                    .child(div().flex_1().truncate().child(item.label))
+                    .child(div().flex_1().truncate().child(item.label.clone()))
                     .children(item.count.map(|n| widgets::badge(n, t)));
                 let el = widgets::focusable(el, t);
                 col = col.child(match JUMP_KEYS.get(ix) {
-                    Some(keys) => widgets::with_shortcut(el, item.label, keys),
-                    None => widgets::with_tooltip(el, item.label),
+                    Some(keys) => widgets::with_shortcut(el, item.label.clone(), keys),
+                    None => widgets::with_tooltip(el, item.label.clone()),
                 });
                 ix += 1;
             }
@@ -321,8 +321,8 @@ impl Emporio {
                     }));
                 let el = widgets::focusable(el, t);
                 col = col.child(match JUMP_KEYS.get(ix) {
-                    Some(keys) => widgets::with_shortcut(el, item.label, keys),
-                    None => widgets::with_tooltip(el, item.label),
+                    Some(keys) => widgets::with_shortcut(el, item.label.clone(), keys),
+                    None => widgets::with_tooltip(el, item.label.clone()),
                 });
                 ix += 1;
             }
@@ -338,19 +338,19 @@ impl Emporio {
     /// The 56 px bottom tab bar, with the "More" sheet above it while open.
     pub fn tab_bar(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = self.nav_groups(cx);
-        let find = |label: &str| {
+        let find = |wanted: &Page| {
             groups
                 .iter()
                 .flat_map(|g| &g.items)
-                .find(|i| i.label == label)
-                .map(|i| (i.icon, i.page.clone(), i.count))
+                .find(|i| i.page == *wanted)
+                .map(|i| (i.icon, i.label.clone(), i.page.clone(), i.count))
         };
         let mut tabs: Vec<AnyElement> = Vec::new();
-        for (ix, label) in ["Explore", "Installed", "Updates", "Activity"]
-            .into_iter()
+        for (ix, wanted) in [Page::Explore, Page::Installed, Page::Updates, Page::Queue]
+            .iter()
             .enumerate()
         {
-            let Some((icon, page, count)) = find(label) else {
+            let Some((icon, label, page, count)) = find(wanted) else {
                 continue;
             };
             let active = !self.more_open && self.is_active(&page);
@@ -424,7 +424,7 @@ impl Emporio {
                 18.,
                 if more_active { t.fg } else { t.muted },
             ))
-            .child("More");
+            .child(emporio_core::fl!("shell-more"));
         tabs.push(widgets::focusable(more, t).into_any_element());
         div()
             .flex()
@@ -448,7 +448,7 @@ impl Emporio {
             .bg(t.surface)
             .rounded_t(px(metric::RADIUS_LG))
             .shadow(t.shadow_dialog.to_vec());
-        let mut entries: Vec<(usize, &'static str, &'static str, Page)> = Vec::new();
+        let mut entries: Vec<(usize, &'static str, String, Page)> = Vec::new();
         for item in groups.into_iter().flat_map(|g| g.items) {
             if !matches!(
                 item.page,
@@ -457,7 +457,12 @@ impl Emporio {
                 entries.push((entries.len(), item.icon, item.label, item.page));
             }
         }
-        entries.push((entries.len(), "user", "Account", Page::Account));
+        entries.push((
+            entries.len(),
+            "user",
+            emporio_core::fl!("shell-nav-account"),
+            Page::Account,
+        ));
         for (ix, icon, label, page) in entries {
             let active = self.is_active(&page);
             let hover = t.surface_2;
@@ -515,7 +520,7 @@ impl Emporio {
             .child(div().flex_1().min_w_0().child(input::field(
                 "search",
                 &self.search,
-                "Search apps, developers and categories",
+                &emporio_core::fl!("shell-search-placeholder"),
                 t,
             )));
         if !focused && empty && class != WidthClass::Compact {
@@ -527,19 +532,31 @@ impl Emporio {
             search.w(px(480.))
         };
         let back = (self.stack.len() > 1).then(|| {
-            widgets::icon_button("back", "back", "Back", Some("Esc"), t)
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+            widgets::icon_button(
+                "back",
+                "back",
+                &emporio_core::fl!("shell-back"),
+                Some("Esc"),
+                t,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
         });
         let install = widgets::icon_button(
             "install-file",
             "file-plus",
-            "Install from file",
+            &emporio_core::fl!("shell-install-file"),
             Some("Ctrl O"),
             t,
         )
         .on_click(cx.listener(|this, _, _, cx| this.choose_file_to_open(cx)));
-        let refresh = widgets::icon_button("refresh", "refresh", "Refresh", Some("Ctrl R"), t)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let refresh = widgets::icon_button(
+            "refresh",
+            "refresh",
+            &emporio_core::fl!("shell-refresh"),
+            Some("Ctrl R"),
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         div()
             .flex()
             .flex_none()
@@ -565,13 +582,19 @@ impl Emporio {
         let pad = class.page_pad();
         let store = self.store.read(cx);
         if store.ready && !store.flatpak {
-            let check = widgets::button("flatpak-check", "Check again", Kind::Primary, None, t)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            let check = widgets::button(
+                "flatpak-check",
+                &emporio_core::fl!("shell-flatpak-check"),
+                Kind::Primary,
+                None,
+                t,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
             return Some(
                 widgets::banner(
                     Tone::Warn,
-                    "Flatpak isn't installed.",
-                    "You can browse the catalog, but installing and updating are off until it is.",
+                    &emporio_core::fl!("shell-flatpak-missing"),
+                    &emporio_core::fl!("shell-flatpak-missing-body"),
                     vec![check.into_any_element()],
                     pad,
                     t,
@@ -580,13 +603,19 @@ impl Emporio {
             );
         }
         let message = store.notice.clone()?;
-        let dismiss = widgets::button("notice-dismiss", "Dismiss", Kind::Default, None, t)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.update(cx, |s, cx| {
-                    s.notice = None;
-                    cx.notify();
-                });
-            }));
+        let dismiss = widgets::button(
+            "notice-dismiss",
+            &emporio_core::fl!("shell-dismiss"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.store.update(cx, |s, cx| {
+                s.notice = None;
+                cx.notify();
+            });
+        }));
         Some(
             widgets::banner(
                 Tone::Danger,

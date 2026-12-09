@@ -46,10 +46,13 @@ fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cli = match Cli::parse(std::env::args().skip(1), &cwd) {
         Ok(Parsed::Run(cli)) => cli,
-        Ok(Parsed::Help) => return print!("{}", daemon::USAGE),
+        Ok(Parsed::Help) => return print!("{}", emporio_core::fl!("shell-cli-usage")),
         Ok(Parsed::Version) => return println!("emporio {}", env!("CARGO_PKG_VERSION")),
         Err(message) => {
-            eprintln!("emporio: {message}\nTry “emporio --help”.");
+            eprintln!(
+                "{}",
+                emporio_core::fl!("shell-cli-error", message = message)
+            );
             std::process::exit(2);
         }
     };
@@ -60,7 +63,10 @@ fn main() {
         Acquired::Owner(service) => Some(service),
         Acquired::Taken(connection) => {
             if let Err(e) = daemon::forward(&connection, &commands) {
-                eprintln!("emporio: could not reach the running instance: {e}");
+                eprintln!(
+                    "{}",
+                    emporio_core::fl!("shell-cli-forward-failed", error = e.to_string())
+                );
                 std::process::exit(1);
             }
             return;

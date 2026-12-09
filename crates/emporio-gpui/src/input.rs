@@ -31,7 +31,7 @@ pub fn new_state<T: 'static>(cx: &mut Context<T>) -> Entity<InputState> {
 pub fn field(
     id: &'static str,
     state: &Entity<InputState>,
-    placeholder: &'static str,
+    placeholder: impl Into<gpui::SharedString>,
     theme: &Theme,
 ) -> impl IntoElement {
     text_input(id)
@@ -53,7 +53,7 @@ pub fn field(
 pub fn framed(
     id: &'static str,
     state: &Entity<InputState>,
-    placeholder: &'static str,
+    placeholder: impl Into<gpui::SharedString>,
     window: &Window,
     theme: &Theme,
     cx: &App,
