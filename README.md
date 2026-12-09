@@ -5,14 +5,22 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
 
 ![Explore](design/shots/01-explore.png)
 
-- Browse Flathub collections and categories, search every configured remote as you type.
-- App pages with screenshots, releases, safety rating from permissions, add-ons and sizes.
+- Browse Flathub's app of the day, apps of the week, charts, trending and new releases by
+  category; search every configured remote as you type, best matches first.
+- App pages with screenshots, releases, safety rating from permissions, add-ons, sizes,
+  downloads and age rating.
+- Apps installed outside emporio show up as soon as flatpak installs them, including apps
+  installed from a `.flatpak` file, which get a full page from their own metadata and a note
+  that they won't receive updates (or a way to get them from a repository that has the app).
 - Flatseal-style permission editing for each installed app and for all apps, portal
   permissions (camera, background, location, ...), and a warning when an update asks for
   more, with an option to update but keep the old permissions.
 - Manage repositories: add one from a `.flatpakrepo` (or Flathub in one click), switch
   remotes off and on, remove them.
-- Install, update and remove through a queue with progress; launch installed apps.
+- Install, update and remove through a queue with progress; Activity keeps the session's
+  history, with Retry for failed jobs; launch installed apps.
+- Follows the system's light or dark preference; keyboard shortcuts for every page
+  (`Ctrl+1`…`Ctrl+9`), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
 - Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
   handling, and update notifications.
