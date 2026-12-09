@@ -15,9 +15,9 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription,
-    Window, actions, div, px, uniform_list,
+    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, uniform_list,
 };
 
 use crate::{
@@ -228,6 +228,53 @@ impl Emporio {
         match flatpakref::parse_target(reference) {
             Target::App(id) => self.open_external(&id, cx),
             Target::Ref(source) => self.open_flatpakref(source, cx),
+        }
+    }
+
+    /// Asks for a `.flatpakref` or `.flatpak` bundle and opens its app page.
+    pub fn choose_file_to_open(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(e)) => {
+                    this.update(cx, |this, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.notice = Some(format!("Could not open the file chooser: {e}"));
+                            cx.notify();
+                        })
+                    })
+                    .ok();
+                    None
+                }
+                _ => None,
+            };
+            if let Some(path) = path {
+                this.update(cx, |this, cx| this.open_flatpakref(Source::Path(path), cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the first dropped `.flatpakref` or `.flatpak` file.
+    fn open_dropped(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
+        let file = dropped.paths().iter().find(|p| {
+            p.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("flatpakref") || e.eq_ignore_ascii_case("flatpak")
+            })
+        });
+        match file {
+            Some(path) => self.open_flatpakref(Source::Path(path.clone()), cx),
+            None => self.store.update(cx, |s, cx| {
+                s.notice = Some("Drop a .flatpakref or .flatpak file to install it.".into());
+                cx.notify();
+            }),
         }
     }
 
@@ -552,6 +599,9 @@ impl Render for Emporio {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 input::focus(&this.search, window, cx)
             }))
+            .on_drop(
+                cx.listener(|this, dropped: &ExternalPaths, _, cx| this.open_dropped(dropped, cx)),
+            )
             .flex()
             .size_full()
             .bg(t.panel)

@@ -87,6 +87,28 @@ of `Name`, from the catalog, else Flathub, else built from the file itself (thir
 that page is open and the app is not installed, Install runs
 `flatpak install -y --user --from <file>` (`Op::InstallRef`); flatpak adds the remotes the file names.
 
+**`.flatpak` bundles.** `core::bundle` reads a bundle's header without loading the file: a bundle
+is one GVariant of OSTree's static-delta superblock type, whose first member is a dictionary
+holding `ref`, `metadata`, `appdata` (gzipped appstream), `icon-64`/`icon-128` and
+`runtime-repo`, followed by the commit's content. The dictionary is read by seeking
+(the content is skipped), and the ref parts are validated. Files are recognized by a `.flatpak`
+extension or by starting with the key `flatpak`. They open like a flatpakref (command line,
+`OpenRef`, the Installed page's "Install from file…", dropping a `.flatpakref` or `.flatpak` file
+on the window): the app page shows the bundle's appstream data and permissions, and Install runs
+`flatpak install -y --user --bundle <file>` (`Op::InstallBundle`). The origin remote flatpak
+creates for a bundle has no URL, so such an app never updates: the app page and the Installed
+row say so, and when the catalog lists the app in an enabled remote of the same installation,
+"Get updates from <remote>" runs `flatpak install -y --reinstall <remote> <id>//<branch>`
+(`Op::Reinstall`).
+
+**Installed apps outside the catalog.** `install::local_app` describes them from their deploy:
+the composed `files/share/app-info/xmls/<id>.xml.gz`, else `files/share/metainfo/<id>.metainfo.xml`
+(or `.appdata.xml`), with name, summary and icon falling back to the exported `.desktop` file
+and hicolor icons. They are searchable and have a full app page. The store watches each
+installation's `.changed` file (touched by every flatpak deploy and removal), and 500 ms after the
+last change re-reads the remotes, installed refs and pending updates, so installs made with the
+`flatpak` command show up without restarting.
+
 **Update checks.** The process runs `flatpak remote-ls --updates` every `update-check-interval`
 minutes (config, default 360, 0 = off; changes apply live) and feeds the Updates badge. When a
 check finds refs that were not pending at the previous one, it sends one
@@ -97,7 +119,7 @@ only notifies in a `--no-window` start.
 
 | File | Destination |
 |---|---|
-| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `x-scheme-handler/flatpak+https`, `appstream`) |
+| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `application/vnd.flatpak`, `x-scheme-handler/flatpak+https`, `appstream`) |
 | `io.github.m0rf30.Emporio.service` | `/usr/share/dbus-1/services/` (activates `emporio --no-window` for the first shell search; fix `Exec=` to the binary path) |
 | `io.github.m0rf30.Emporio.search-provider.ini` | `/usr/share/gnome-shell/search-providers/` |
 | `io.github.m0rf30.Emporio.autostart.desktop` | `/etc/xdg/autostart/` (optional: start in the background at login, for update checks) |

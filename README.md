@@ -14,8 +14,8 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
   remotes off and on, remove them.
 - Install, update and remove through a queue with progress; launch installed apps.
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
-- Background mode with a GNOME Shell search provider, `.flatpakref` handling and update
-  notifications.
+- Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
+  handling, and update notifications.
 - Flathub sign-in and bookmarks.
 
 ## Install

@@ -180,6 +180,8 @@ impl Emporio {
             })
             .collect();
         let names: Vec<String> = refs.iter().map(|r| store.name_of(&r.id)).collect();
+        let origin_notes: Vec<Option<String>> =
+            refs.iter().map(|r| store.origin_notice(r)).collect();
 
         let toggle = widgets::chip("runtimes", "Show runtimes", None, show_runtimes, t).on_click(
             cx.listener(|this, _, _, cx| {
@@ -187,7 +189,20 @@ impl Emporio {
                 cx.notify();
             }),
         );
-        let header = self.header("Installed", vec![toggle.into_any_element()], t, cx);
+        let from_file = widgets::button(
+            "install-file",
+            "Install from file…",
+            Kind::Secondary,
+            blocked.clone(),
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.choose_file_to_open(cx)));
+        let header = self.header(
+            "Installed",
+            vec![from_file.into_any_element(), toggle.into_any_element()],
+            t,
+            cx,
+        );
 
         let mut body = list();
         if refs.is_empty() {
@@ -210,7 +225,7 @@ impl Emporio {
                 r.id,
                 r.branch,
                 scope_label(r.scope),
-                r.origin
+                origin_notes[ix].as_deref().unwrap_or(&r.origin)
             );
             let mut right: Vec<AnyElement> = Vec::new();
             if let Some(job) = job {

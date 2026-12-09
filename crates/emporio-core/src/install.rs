@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::appstream::Catalog;
 use crate::keyfile::KeyFile;
 use crate::{App, Icon, Installation, InstalledRef, RefKind, Remote, Result, Scope};
 
@@ -28,6 +29,23 @@ pub fn installations() -> Vec<Installation> {
     candidates(Path::new("/"), env_path)
         .into_iter()
         .filter(|i| i.path.is_dir())
+        .collect()
+}
+
+/// What to watch to learn that installed refs changed behind our back: flatpak touches
+/// `<installation>/.changed` after every deploy and uninstall (it is what libflatpak's
+/// monitors watch). An installation that does not exist yet is represented by its own
+/// directory, so its creation is noticed too.
+pub fn watch_paths() -> Vec<PathBuf> {
+    candidates(Path::new("/"), env_path)
+        .into_iter()
+        .map(|i| {
+            if i.path.is_dir() {
+                i.path.join(".changed")
+            } else {
+                i.path
+            }
+        })
         .collect()
 }
 
@@ -177,56 +195,179 @@ fn read_ref(
 /// Icon sizes tried for an exported icon, best first.
 const ICON_DIRS: [&str; 4] = ["128x128", "scalable", "256x256", "64x64"];
 
-/// A minimal [`App`] for an installed app whose remote has no appstream, from the
-/// `[Desktop Entry]` (`Name`, `Comment`, `Icon`) and icon that flatpak exported into
-/// `active/export/share`. `None` when the app has no desktop file.
-pub fn desktop_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
+/// An [`App`] for an installed app, built from its own deploy rather than a remote's
+/// appstream: for apps the catalog does not list (installed from a bundle file, or from a
+/// remote without appstream).
+///
+/// The description comes from the appstream data the app ships: the composed
+/// `files/share/app-info/xmls/<id>.xml.gz`, else `files/share/metainfo/<id>.metainfo.xml`
+/// (or `.appdata.xml`). Missing name, summary and icon fall back to the exported
+/// `[Desktop Entry]` (`Name`, `Comment`, `Icon`) and hicolor icons. `None` when the app has
+/// neither appstream data nor a desktop file.
+pub fn local_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
     if r.kind != RefKind::App {
         return None;
     }
-    let export = installation
+    let active = installation
         .path
         .join("app")
         .join(&r.id)
         .join(&r.arch)
         .join(&r.branch)
-        .join("active/export/share");
+        .join("active");
+    let desktop = desktop_entry(&active, &r.id);
+    let mut app = match shipped_appstream(&active, r) {
+        Some(app) => app,
+        None if desktop.is_some() => App {
+            id: r.id.clone(),
+            ..App::default()
+        },
+        None => return None,
+    };
+    if app.name.is_empty() {
+        app.name = desktop
+            .as_ref()
+            .map(|d| d.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| r.id.clone());
+    }
+    if app.summary.is_empty()
+        && let Some(d) = &desktop
+    {
+        app.summary = d.comment.clone();
+    }
+    if !matches!(app.icon, Some(Icon::Local(_))) {
+        let theme_name = desktop
+            .as_ref()
+            .and_then(|d| d.icon.as_deref())
+            .unwrap_or(&r.id);
+        let local = flatpak_icon(&active, &r.id)
+            .or_else(|| exported_icon(&active.join("export/share"), theme_name));
+        app.icon = local.map(Icon::Local).or(app.icon);
+    }
+    app.bundle = Some(r.flatpak_ref());
+    app.runtime = r.runtime.clone();
+    app.remote = r.origin.clone();
+    Some(app)
+}
+
+/// What a `.desktop` file says about an app.
+struct DesktopEntry {
+    name: String,
+    comment: String,
+    icon: Option<String>,
+}
+
+fn desktop_entry(active: &Path, id: &str) -> Option<DesktopEntry> {
     let text = fs::read_to_string(
-        export
-            .join("applications")
-            .join(format!("{}.desktop", r.id)),
+        active
+            .join("export/share/applications")
+            .join(format!("{id}.desktop")),
     )
     .ok()?;
     let keyfile = KeyFile::parse(&text);
-    let get = |key: &str| keyfile.get("Desktop Entry", key).filter(|v| !v.is_empty());
-    let icon = get("Icon").and_then(|icon| {
-        let hicolor = export.join("icons/hicolor");
-        let direct = Path::new(icon);
-        if direct.is_absolute() {
-            return direct.is_file().then(|| direct.to_path_buf());
-        }
-        ICON_DIRS
-            .iter()
-            .flat_map(|size| {
-                ["png", "svg"].map(|ext| {
-                    hicolor
-                        .join(size)
-                        .join("apps")
-                        .join(format!("{icon}.{ext}"))
-                })
-            })
-            .find(|p| p.is_file())
-    });
-    Some(App {
-        id: r.id.clone(),
-        name: get("Name").unwrap_or(&r.id).to_string(),
-        summary: get("Comment").unwrap_or_default().to_string(),
-        icon: icon.map(Icon::Local),
-        bundle: Some(r.flatpak_ref()),
-        runtime: r.runtime.clone(),
-        remote: r.origin.clone(),
-        ..App::default()
+    let get = |key: &str| {
+        keyfile
+            .get("Desktop Entry", key)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    Some(DesktopEntry {
+        name: get("Name").unwrap_or_default(),
+        comment: get("Comment").unwrap_or_default(),
+        icon: get("Icon"),
     })
+}
+
+/// The component the app ships for itself, with its cached icon when there is one.
+fn shipped_appstream(active: &Path, r: &InstalledRef) -> Option<App> {
+    let share = active.join("files/share");
+    let icons = share.join("app-info/icons/flatpak");
+    let candidates = [
+        share.join("app-info/xmls").join(format!("{}.xml.gz", r.id)),
+        share
+            .join("metainfo")
+            .join(format!("{}.metainfo.xml", r.id)),
+        share.join("metainfo").join(format!("{}.appdata.xml", r.id)),
+    ];
+    candidates
+        .iter()
+        .filter(|p| p.is_file())
+        .find_map(
+            |path| match Catalog::parse_file_with_icons(path, &icons, &r.origin) {
+                Ok(parsed) => {
+                    let mut apps = parsed.apps.into_iter();
+                    let first = apps.next()?;
+                    if first.id == r.id {
+                        Some(first)
+                    } else {
+                        std::iter::once(first).chain(apps).find(|a| a.id == r.id)
+                    }
+                }
+                Err(e) => {
+                    log::warn!("appstream {}: {e}", path.display());
+                    None
+                }
+            },
+        )
+}
+
+/// The icon compose cached in the deploy: `files/share/app-info/icons/flatpak/<size>/<id>.png`.
+fn flatpak_icon(active: &Path, id: &str) -> Option<PathBuf> {
+    ["128x128", "64x64"]
+        .iter()
+        .map(|size| {
+            active
+                .join("files/share/app-info/icons/flatpak")
+                .join(size)
+                .join(format!("{id}.png"))
+        })
+        .find(|p| p.is_file())
+}
+
+/// An icon flatpak exported into `export/share/icons/hicolor`, by theme name (or absolute path).
+fn exported_icon(export: &Path, icon: &str) -> Option<PathBuf> {
+    let direct = Path::new(icon);
+    if direct.is_absolute() {
+        return direct.is_file().then(|| direct.to_path_buf());
+    }
+    let hicolor = export.join("icons/hicolor");
+    ICON_DIRS
+        .iter()
+        .flat_map(|size| {
+            ["png", "svg"].map(|ext| {
+                hicolor
+                    .join(size)
+                    .join("apps")
+                    .join(format!("{icon}.{ext}"))
+            })
+        })
+        .find(|p| p.is_file())
+}
+
+/// Where an installed ref's updates come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A remote that can be asked for updates.
+    Remote,
+    /// Installed from a `.flatpak` bundle: its origin remote has no URL, so nothing can
+    /// update it.
+    File,
+    /// The origin remote is switched off (`xa.disable`).
+    Disabled,
+}
+
+/// Classifies `r` by its origin remote in `remotes`. A remote that `xa.noenumerate`s itself
+/// but has a URL (what a `.flatpakref` install adds) still updates, so it is a [`Origin::Remote`].
+pub fn origin_of(remotes: &[Remote], r: &InstalledRef) -> Origin {
+    match remotes
+        .iter()
+        .find(|remote| remote.scope == r.scope && remote.name == r.origin)
+    {
+        Some(remote) if remote.url.is_empty() => Origin::File,
+        Some(remote) if remote.disabled => Origin::Disabled,
+        _ => Origin::Remote,
+    }
 }
 
 /// Names of the subdirectories of `dir`; empty when it does not exist.
@@ -430,6 +571,120 @@ mod tests {
     }
 
     #[test]
+    fn shipped_appstream_describes_an_app_outside_the_catalog() {
+        use std::io::Write;
+        let root = scratch("shipped");
+        let branch = root.join("app/org.x.App/x86_64/stable");
+        let files = branch.join("abc/files/share");
+        fs::create_dir_all(files.join("metainfo")).unwrap();
+        fs::create_dir_all(files.join("app-info/xmls")).unwrap();
+        fs::create_dir_all(files.join("app-info/icons/flatpak/64x64")).unwrap();
+        symlink("abc", branch.join("active")).unwrap();
+        fs::write(branch.join("abc/deploy"), b"x-origin\0rest").unwrap();
+        fs::write(
+            branch.join("abc/metadata"),
+            "[Application]\nname=org.x.App\nruntime=org.gnome.Platform/x86_64/47\n",
+        )
+        .unwrap();
+        fs::write(
+            files.join("app-info/icons/flatpak/64x64/org.x.App.png"),
+            b"png",
+        )
+        .unwrap();
+        fs::write(
+            files.join("metainfo/org.x.App.metainfo.xml"),
+            "<component type=\"desktop-application\"><id>org.x.App</id><name>X</name>\
+             <summary>From metainfo</summary><description><p>About X.</p></description>\
+             <releases><release version=\"2\" date=\"2026-01-02\"/></releases></component>",
+        )
+        .unwrap();
+        let inst = Installation {
+            scope: Scope::User,
+            path: root.clone(),
+        };
+        let r = installed(&inst).unwrap().remove(0);
+
+        // Metainfo alone: its text, and the icon compose would have cached under the id.
+        let app = local_app(&inst, &r).unwrap();
+        assert_eq!(
+            (app.name.as_str(), app.summary.as_str()),
+            ("X", "From metainfo")
+        );
+        assert_eq!(
+            app.description,
+            [crate::Block::Paragraph("About X.".into())]
+        );
+        assert_eq!(app.releases.len(), 1);
+        assert_eq!(
+            app.icon,
+            Some(Icon::Local(branch.join(
+                "active/files/share/app-info/icons/flatpak/64x64/org.x.App.png"
+            )))
+        );
+        assert_eq!(app.remote, "x-origin");
+        assert_eq!(app.bundle.as_deref(), Some("app/org.x.App/x86_64/stable"));
+        assert_eq!(app.runtime.as_deref(), Some("org.gnome.Platform/x86_64/47"));
+
+        // The composed collection wins over the metainfo.
+        let mut gz = flate2::write::GzEncoder::new(
+            fs::File::create(files.join("app-info/xmls/org.x.App.xml.gz")).unwrap(),
+            flate2::Compression::fast(),
+        );
+        gz.write_all(
+            b"<components><component type=\"desktop-application\"><id>org.x.App</id>\
+              <name>X</name><summary>Composed</summary>\
+              <icon type=\"cached\" width=\"64\" height=\"64\">org.x.App.png</icon>\
+              </component></components>",
+        )
+        .unwrap();
+        gz.finish().unwrap();
+        let app = local_app(&inst, &r).unwrap();
+        assert_eq!(app.summary, "Composed");
+        assert!(matches!(app.icon, Some(Icon::Local(_))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bundle_and_disabled_origins_do_not_update() {
+        let remote = |name: &str, url: &str, noenumerate: bool, disabled: bool| Remote {
+            scope: Scope::System,
+            name: name.into(),
+            title: None,
+            url: url.into(),
+            enabled: !noenumerate && !disabled,
+            disabled,
+        };
+        let remotes = [
+            remote("flathub", "https://dl.flathub.org/repo/", false, false),
+            remote("orf-origin", "", true, false),
+            // What `flatpak install --from x.flatpakref` adds: hidden from listings, still updated.
+            remote("foo-origin", "https://foo.example/repo/", true, false),
+            remote("off", "https://off.example/repo/", false, true),
+        ];
+        let installed = |origin: &str, scope| InstalledRef {
+            scope,
+            kind: RefKind::App,
+            id: "org.x.App".into(),
+            arch: "x86_64".into(),
+            branch: "stable".into(),
+            origin: origin.into(),
+            commit: String::new(),
+            runtime: None,
+            installed_size: None,
+        };
+        let origin = |name: &str| origin_of(&remotes, &installed(name, Scope::System));
+        assert_eq!(origin("flathub"), Origin::Remote);
+        assert_eq!(origin("orf-origin"), Origin::File);
+        assert_eq!(origin("foo-origin"), Origin::Remote);
+        assert_eq!(origin("off"), Origin::Disabled);
+        // A name that exists only in the other installation is not this ref's remote.
+        assert_eq!(
+            origin_of(&remotes, &installed("orf-origin", Scope::User)),
+            Origin::Remote
+        );
+    }
+
+    #[test]
     fn desktop_file_describes_an_app_without_appstream() {
         let root = scratch("desktop");
         let branch = root.join("app/org.x.App/x86_64/stable");
@@ -454,7 +709,7 @@ mod tests {
             path: root.clone(),
         };
         let r = installed(&inst).unwrap().remove(0);
-        let app = desktop_app(&inst, &r).unwrap();
+        let app = local_app(&inst, &r).unwrap();
         assert_eq!(
             (app.name.as_str(), app.summary.as_str()),
             ("X App", "Does x")
@@ -469,7 +724,7 @@ mod tests {
 
         // No desktop file: nothing to show.
         fs::remove_file(share.join("applications/org.x.App.desktop")).unwrap();
-        assert!(desktop_app(&inst, &r).is_none());
+        assert!(local_app(&inst, &r).is_none());
         fs::remove_dir_all(root).unwrap();
     }
 }

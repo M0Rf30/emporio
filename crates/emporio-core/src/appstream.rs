@@ -62,6 +62,18 @@ impl Haystack {
         }
     }
 
+    /// The summed score of every term; `None` when one of them matches nothing.
+    fn score_all(&self, terms: &[&str]) -> Option<u32> {
+        let mut total = 0;
+        for term in terms {
+            match self.score(term) {
+                0 => return None,
+                score => total += score,
+            }
+        }
+        Some(total)
+    }
+
     /// How well one search term matches, 0 for no match.
     fn score(&self, term: &str) -> u32 {
         if self.id == term || self.name == term {
@@ -168,17 +180,29 @@ impl Catalog {
 
     /// Parses one appstream file; icons resolve against its `icons/` sibling directory.
     pub fn parse_file(path: &Path, remote: &str) -> Result<Parsed> {
-        let file = BufReader::with_capacity(1 << 16, File::open(path)?);
         let icon_dir = path.parent().unwrap_or(Path::new(".")).join("icons");
+        Catalog::parse_file_with_icons(path, &icon_dir, remote)
+    }
+
+    /// Parses one appstream file (`.xml`, or `.xml.gz`) whose `cached` icons live in
+    /// `icon_dir/<width>x<height>/`. The root may be `<components>` or a single
+    /// `<component>`, as in a metainfo file.
+    pub fn parse_file_with_icons(path: &Path, icon_dir: &Path, remote: &str) -> Result<Parsed> {
+        let file = BufReader::with_capacity(1 << 16, File::open(path)?);
         if path.extension().is_some_and(|e| e == "gz") {
             parse(
                 BufReader::with_capacity(1 << 16, GzDecoder::new(file)),
-                &icon_dir,
+                icon_dir,
                 remote,
             )
         } else {
-            parse(file, &icon_dir, remote)
+            parse(file, icon_dir, remote)
         }
+    }
+
+    /// Parses appstream XML from memory or any reader; see [`Catalog::parse_file_with_icons`].
+    pub fn parse_reader(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> {
+        parse(reader, icon_dir, remote)
     }
 
     pub fn len(&self) -> usize {
@@ -207,22 +231,25 @@ impl Catalog {
     /// developer in decreasing weight), best first, at most `limit`. Every
     /// whitespace-separated term must match somewhere.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
+        self.search_scored(query, limit)
+            .into_iter()
+            .map(|(_, app)| app)
+            .collect()
+    }
+
+    /// [`Catalog::search`] with each hit's score, for merging with other results.
+    pub fn search_scored(&self, query: &str, limit: usize) -> Vec<(u32, &App)> {
         let query = query.to_lowercase();
         let terms: Vec<&str> = query.split_whitespace().collect();
         if terms.is_empty() {
             return Vec::new();
         }
-        let mut hits: Vec<(u32, usize)> = Vec::new();
-        'apps: for (i, haystack) in self.haystacks.iter().enumerate() {
-            let mut total = 0;
-            for term in &terms {
-                match haystack.score(term) {
-                    0 => continue 'apps,
-                    score => total += score,
-                }
-            }
-            hits.push((total, i));
-        }
+        let mut hits: Vec<(u32, usize)> = self
+            .haystacks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, haystack)| Some((haystack.score_all(&terms)?, i)))
+            .collect();
         hits.sort_unstable_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| self.haystacks[a.1].name.cmp(&self.haystacks[b.1].name))
@@ -230,7 +257,7 @@ impl Catalog {
         });
         hits.into_iter()
             .take(limit)
-            .map(|(_, i)| &self.apps[i])
+            .map(|(score, i)| (score, &self.apps[i]))
             .collect()
     }
 
@@ -270,6 +297,22 @@ impl Catalog {
         apps.sort_by(|a, b| a.0.cmp(b.0));
         apps.into_iter().map(|(_, app)| app).collect()
     }
+}
+
+/// [`Catalog::search`] over a few apps that are not in a catalog (the installed ones the
+/// remotes do not list), unsorted: the hits with their scores.
+pub fn search_among<'a>(
+    apps: impl IntoIterator<Item = &'a App>,
+    query: &str,
+) -> Vec<(u32, &'a App)> {
+    let query = query.to_lowercase();
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    apps.into_iter()
+        .filter_map(|app| Some((Haystack::new(app).score_all(&terms)?, app)))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1239,6 +1282,55 @@ mod tests {
             app.icon,
             Some(Icon::Local(arch_dir.join("icons/64x64/ai.x.Photo.png")))
         );
+    }
+
+    /// A deployed `share/metainfo/<id>.metainfo.xml`: a single `<component>` root, comments,
+    /// `<metadata_license>` and `date=` releases.
+    #[test]
+    fn parses_a_bare_metainfo_component() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.m0rf30.Orf</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>orf</name>
+  <developer id="io.github.m0rf30"><name>Gianluca Boiano</name></developer>
+  <summary>A Soulseek client</summary>
+  <description>
+    <p>Searches, downloads and shares music.</p>
+  </description>
+  <launchable type="desktop-id">io.github.m0rf30.Orf.desktop</launchable>
+  <categories><category>Network</category></categories>
+  <url type="homepage">https://github.com/M0Rf30/orf</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.2" date="2026-12-09" />
+    <release version="0.1.0" date="2026-12-08" />
+  </releases>
+</component>"#;
+        let parsed = parse(xml.as_bytes(), Path::new(""), "orf-origin").unwrap();
+        assert!(parsed.addons.is_empty());
+        let [app] = parsed.apps.as_slice() else {
+            panic!("one app expected, got {}", parsed.apps.len());
+        };
+        assert_eq!(
+            (app.id.as_str(), app.name.as_str(), app.summary.as_str()),
+            ("io.github.m0rf30.Orf", "orf", "A Soulseek client")
+        );
+        assert_eq!(app.license.as_deref(), Some("GPL-3.0-or-later"));
+        assert_eq!(app.developer.as_deref(), Some("Gianluca Boiano"));
+        assert_eq!(app.categories, ["Network"]);
+        assert_eq!(
+            app.description,
+            [Block::Paragraph(
+                "Searches, downloads and shares music.".into()
+            )]
+        );
+        assert_eq!(app.remote, "orf-origin");
+        let versions: Vec<_> = app.releases.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(versions, ["0.1.2", "0.1.0"]);
+        assert!(app.releases[0].timestamp > app.releases[1].timestamp);
     }
 
     #[test]

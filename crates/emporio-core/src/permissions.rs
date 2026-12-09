@@ -514,6 +514,16 @@ pub fn load_installed(
     })
 }
 
+/// What a `metadata` keyfile declares, without overrides: for an app that is not installed
+/// yet (a bundle file).
+pub fn from_metadata(text: &str) -> InstalledMetadata {
+    let keyfile = KeyFile::parse(text);
+    InstalledMetadata {
+        permissions: Context::from_keyfile(&keyfile).permissions(),
+        extensions: ExtensionPoint::from_keyfile(&keyfile),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

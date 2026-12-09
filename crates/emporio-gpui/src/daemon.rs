@@ -73,7 +73,8 @@ Usage: emporio [OPTION...] [PATH|URI...]
 A Flatpak app store.
 
 Arguments:
-  PATH|URI        a .flatpakref file or URL (https://, flatpak+https://), or appstream:ID
+  PATH|URI        a .flatpakref or .flatpak file, a .flatpakref URL (https://, flatpak+https://),
+                  or appstream:ID
 
 Options:
   --no-window     run in the background without opening a window

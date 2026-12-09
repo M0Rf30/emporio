@@ -309,7 +309,6 @@ impl Emporio {
         let query = self.query(cx);
         let store = self.store.read(cx);
         let cards: Vec<Card> = store
-            .catalog
             .search(&query, 200)
             .into_iter()
             .filter(|a| store.visible(&a.id))

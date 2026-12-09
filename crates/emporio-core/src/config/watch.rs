@@ -25,6 +25,15 @@ impl Watcher {
     /// directory does not exist are skipped, and an error is returned only when nothing at
     /// all can be watched.
     pub fn new(files: &[PathBuf], on_change: impl Fn() + Send + 'static) -> Result<Watcher> {
+        Watcher::with_quiet(files, QUIET, on_change)
+    }
+
+    /// [`Watcher::new`] with a custom quiet period: how long without changes ends a burst.
+    pub fn with_quiet(
+        files: &[PathBuf],
+        quiet: Duration,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Result<Watcher> {
         let wanted: HashSet<PathBuf> = files.iter().cloned().collect();
         let (tx, rx) = mpsc::channel::<()>();
         let mut inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -67,7 +76,7 @@ impl Watcher {
         // Ends when the watcher (which owns the sender) is dropped.
         std::thread::spawn(move || {
             while rx.recv().is_ok() {
-                while rx.recv_timeout(QUIET).is_ok() {}
+                while rx.recv_timeout(quiet).is_ok() {}
                 on_change();
             }
         });

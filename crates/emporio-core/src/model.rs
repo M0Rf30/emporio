@@ -12,14 +12,14 @@ pub enum Scope {
 }
 
 /// One installation directory that exists on disk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installation {
     pub scope: Scope,
     pub path: PathBuf,
 }
 
 /// A remote configured in an installation's `repo/config`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub scope: Scope,
     /// `flathub`
