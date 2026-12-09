@@ -2,7 +2,9 @@
 Type=Application
 Name=Emporio
 GenericName=App Store
+GenericName[it]=Negozio di app
 Comment=Browse, install and update Flatpak apps
+Comment[it]=Esplora, installa e aggiorna app Flatpak
 Exec=emporio %U
 Icon=io.github.m0rf30.Emporio
 Terminal=false
@@ -10,5 +12,6 @@ StartupNotify=true
 StartupWMClass=io.github.m0rf30.Emporio
 Categories=System;PackageManager;
 Keywords=Flatpak;Flathub;Store;Software;Apps;Updates;
+Keywords[it]=Flatpak;Flathub;Negozio;Software;App;Aggiornamenti;
 MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;x-scheme-handler/flatpak+https;x-scheme-handler/flatpak+http;x-scheme-handler/appstream;
 X-GNOME-UsesNotifications=true

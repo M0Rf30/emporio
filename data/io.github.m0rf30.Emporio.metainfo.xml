@@ -5,6 +5,7 @@
   <project_license>MIT OR Apache-2.0</project_license>
   <name>Emporio</name>
   <summary>Browse, install and update Flatpak apps</summary>
+  <summary xml:lang="it">Esplora, installa e aggiorna app Flatpak</summary>
   <developer id="io.github.m0rf30">
     <name>Gianluca Boiano</name>
   </developer>
@@ -63,6 +64,19 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.3.0" date="2026-12-09">
+      <description>
+        <p>A new look, apps installed from files, and Italian.</p>
+        <ul>
+          <li>A redesign of every page: a warm dark and a light theme that follow the system, app of the day and charts on Explore, a sortable Installed list, and an Activity history with Retry</li>
+          <li>Install .flatpak files; apps installed from a file get a full page and a way to receive updates</li>
+          <li>Apps installed or removed outside emporio show up right away</li>
+          <li>Better search ranking</li>
+          <li>Keyboard shortcuts for every page</li>
+          <li>Italian translation</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-08">
       <description>
         <p>Apps from OCI repositories (oci+https remotes) now show up in the catalog.</p>
