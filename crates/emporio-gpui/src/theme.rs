@@ -1,12 +1,11 @@
 //! The design system's tokens: colour roles for bottega (dark) and carta (light), metrics,
 //! spacing, type scale and motion, plus the width class that drives the shell.
 
-// The tokens are complete; the screens adopt them one by one. Drop this once they have.
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
-use gpui::{App, BoxShadow, FontFeatures, Global, Pixels, Rgba, Styled, Window, px, rgb};
+use gpui::{
+    App, BoxShadow, FontFeatures, Global, Pixels, Rgba, Styled, Window, WindowAppearance, px, rgb,
+};
 
 /// `rgba(r, g, b, alpha)` with the channels as one `0xRRGGBB`.
 pub fn rgba(hex: u32, alpha: f32) -> Rgba {
@@ -203,11 +202,24 @@ impl Theme {
         }
     }
 
-    /// The theme chosen at startup (`EMPORIO_THEME=light`, dark otherwise).
-    pub fn from_env() -> Self {
+    /// `EMPORIO_THEME=light|dark` when set, otherwise the system's light or dark preference.
+    pub fn pick(appearance: WindowAppearance) -> Self {
         match std::env::var("EMPORIO_THEME").as_deref() {
             Ok("light") => Self::light(),
-            _ => Self::dark(),
+            Ok("dark") => Self::dark(),
+            _ => match appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+            },
+        }
+    }
+
+    /// Switches to the theme for `window`'s appearance, redrawing only on a change.
+    pub fn sync(window: &Window, cx: &mut App) {
+        let theme = Self::pick(window.appearance());
+        if cx.global::<Theme>().dark != theme.dark {
+            cx.set_global(theme);
+            cx.refresh_windows();
         }
     }
 
@@ -241,9 +253,7 @@ pub mod metric {
     pub const W_SHELF_CARD: f32 = 224.;
     pub const W_ASIDE: f32 = 304.;
     pub const H_ROW_APP: f32 = 64.;
-    pub const H_ROW_CHART: f32 = 64.;
     pub const H_ROW_COMPACT: f32 = 44.;
-    pub const H_ROW_SECTION: f32 = 32.;
     pub const H_META_CELL: f32 = 88.;
     // the tag
     pub const TAG_H_SM: f32 = 24.;
@@ -270,11 +280,6 @@ pub mod metric {
     pub const ICON_MD: f32 = 48.;
     pub const ICON_LG: f32 = 64.;
     pub const ICON_XL: f32 = 112.;
-    // motion (ms)
-    pub const DUR_FAST: u64 = 100;
-    pub const DUR_BASE: u64 = 150;
-    pub const DUR_ENTER: u64 = 220;
-    pub const DUR_DRY: u64 = 220;
 }
 
 /// The 4 px spacing scale.
@@ -285,8 +290,6 @@ pub mod space {
     pub const S4: f32 = 16.;
     pub const S5: f32 = 24.;
     pub const S6: f32 = 32.;
-    pub const S7: f32 = 48.;
-    pub const S8: f32 = 64.;
 }
 
 /// The type scale (px).
@@ -305,7 +308,6 @@ pub mod text {
 pub mod weight {
     use gpui::FontWeight;
 
-    pub const REGULAR: FontWeight = FontWeight::NORMAL;
     pub const MEDIUM: FontWeight = FontWeight::MEDIUM;
     pub const STRONG: FontWeight = FontWeight::SEMIBOLD;
     /// The hero title only.

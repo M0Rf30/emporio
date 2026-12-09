@@ -251,6 +251,40 @@ pub fn local_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
     Some(app)
 }
 
+/// The `active` deploy directory of `r` in `installation`.
+fn active_dir(installation: &Installation, r: &InstalledRef) -> PathBuf {
+    let dir = match r.kind {
+        RefKind::App => "app",
+        RefKind::Runtime => "runtime",
+    };
+    installation
+        .path
+        .join(dir)
+        .join(&r.id)
+        .join(&r.arch)
+        .join(&r.branch)
+        .join("active")
+}
+
+/// The version an installed app's own appstream data names (its newest release), if it
+/// ships any. Runtimes have no such data: callers show their branch.
+pub fn installed_version(installation: &Installation, r: &InstalledRef) -> Option<String> {
+    if r.kind != RefKind::App {
+        return None;
+    }
+    let active = active_dir(installation, r);
+    shipped_appstream(&active, r)?
+        .releases
+        .into_iter()
+        .map(|release| release.version)
+        .find(|v| !v.is_empty())
+}
+
+/// Bytes on disk of an installed ref's files.
+pub fn installed_disk_size(installation: &Installation, r: &InstalledRef) -> u64 {
+    crate::size::dir_size(&active_dir(installation, r).join("files"))
+}
+
 /// What a `.desktop` file says about an app.
 struct DesktopEntry {
     name: String,

@@ -7,17 +7,17 @@ use emporio_core::{
     transaction::{FLATHUB_REPO, Op, remote_name_from_source, valid_remote_name},
 };
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
-    app::{Emporio, PAGE_PAD},
-    input::{self, InputState},
-    theme::Theme,
-    widgets::{self, Kind},
+    app::Emporio,
+    input,
+    perms::{settings_group, settings_scroll, settings_skeleton},
+    theme::{FiguresExt, Theme, text, weight},
+    widgets::{self, Kind, Tone},
 };
-
 fn scope_title(scope: Scope) -> &'static str {
     match scope {
         Scope::User => "User installation",
@@ -52,7 +52,12 @@ fn busy(this: &Emporio, name: &str, scope: Scope, cx: &Context<Emporio>) -> bool
 }
 
 impl Emporio {
-    pub fn render_remotes(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_remotes(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
         let remotes: Vec<Remote> = store.remotes.clone();
@@ -86,28 +91,27 @@ impl Emporio {
         }
         let header = self.header("Repositories", actions, t, cx);
 
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap(px(28.0))
-            .px(px(PAGE_PAD))
-            .pb(px(40.0))
-            .max_w(px(960.0))
-            .child(widgets::note(
-                "Apps come from these repositories (remotes). A switched-off repository stays \
-                 configured but its apps are hidden and not updated.",
-                t,
-            ));
-        for scope in [Scope::User, Scope::System] {
-            let rows: Vec<AnyElement> = remotes
-                .iter()
-                .filter(|r| r.scope == scope)
-                .enumerate()
-                .map(|(ix, r)| self.remote_row(ix, r, blocked.clone(), t, cx))
-                .collect();
-            page = page.child(card(scope_title(scope), rows, t));
+        let mut page = div().flex().flex_col().gap(px(28.0)).child(widgets::note(
+            "Apps come from these repositories. A switched-off repository stays configured, but \
+             its apps are hidden and not updated.",
+            t,
+        ));
+        if ready {
+            for scope in [Scope::User, Scope::System] {
+                let rows: Vec<AnyElement> = remotes
+                    .iter()
+                    .filter(|r| r.scope == scope)
+                    .enumerate()
+                    .map(|(ix, r)| self.remote_row(ix, r, blocked.clone(), t, cx))
+                    .collect();
+                page = page.child(group(scope, rows, t));
+            }
+        } else {
+            page = page
+                .child(settings_skeleton(scope_title(Scope::User), 4, 2, t))
+                .child(settings_skeleton(scope_title(Scope::System), 5, 2, t));
         }
-        page = page.child(self.add_remote_card(blocked, t, cx));
+        page = page.child(self.add_remote_card(blocked, window, t, cx));
 
         div()
             .flex()
@@ -115,14 +119,7 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(header)
-            .child(
-                div()
-                    .id("remotes-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(page),
-            )
+            .child(settings_scroll("remotes-page", page))
             .into_any_element()
     }
 
@@ -143,10 +140,6 @@ impl Emporio {
             .filter(|r| r.scope == remote.scope && r.origin == remote.name)
             .count();
         let title = remote.title.clone().unwrap_or_else(|| remote.name.clone());
-        let mut subtitle = format!("{} · {}", remote.name, remote.url);
-        if apps > 0 {
-            subtitle.push_str(&format!(" · {apps} installed"));
-        }
         let (name, scope) = (remote.name.clone(), remote.scope);
         let control: AnyElement = if busy(self, &name, scope, cx) {
             widgets::note("Working…", t).into_any_element()
@@ -177,8 +170,7 @@ impl Emporio {
                 .as_ref()
                 .is_some_and(|(s, n)| *s == scope && *n == name);
             let label = match (apps, confirming) {
-                (0, _) => "Remove".to_string(),
-                (n, false) => format!("Remove with {n} installed"),
+                (_, false) => "Remove".to_string(),
                 (n, true) => format!("Uninstall {n} and remove"),
             };
             let remove = widgets::button(
@@ -223,191 +215,225 @@ impl Emporio {
                 .flex_none()
                 .items_center()
                 .gap_3()
-                .children((!confirming).then_some(toggle))
                 .children(cancel)
                 .child(remove)
+                .children((!confirming).then_some(toggle))
                 .into_any_element()
         };
-        row(title, subtitle, control, t)
+        // Title, then what the repository is: its scope, how many apps came from it, its URL.
+        let mut facts = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(widgets::status_badge(
+                Some(match remote.scope {
+                    Scope::User => "user",
+                    Scope::System => "shield-check",
+                }),
+                match remote.scope {
+                    Scope::User => "User",
+                    Scope::System => "System",
+                },
+                Tone::Neutral,
+                t,
+            ));
+        if apps > 0 {
+            facts = facts.child(
+                div()
+                    .flex_none()
+                    .text_size(px(text::XS))
+                    .text_color(t.muted)
+                    .num()
+                    .child(format!("{apps} installed")),
+            );
+        }
+        facts = facts.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .mono()
+                .text_size(px(text::XS))
+                .text_color(t.muted)
+                .child(remote.url.clone()),
+        );
+        let text = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::MEDIUM)
+                            .text_color(if remote.disabled { t.muted } else { t.fg })
+                            .child(title),
+                    )
+                    .children(remote.disabled.then(|| {
+                        widgets::status_badge(None, "Off", Tone::Neutral, t).into_any_element()
+                    })),
+            )
+            .child(facts);
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .min_h(px(64.0))
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(t.border_soft)
+            .child(text)
+            .child(control)
+            .into_any_element()
     }
 
     fn add_remote_card(
         &mut self,
         blocked: Option<SharedString>,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scope = self.remote_scope;
-        let scopes = div()
-            .flex()
-            .gap_1()
-            .children([Scope::User, Scope::System].map(|s| {
-                widgets::chip(
-                    SharedString::from(format!("remote-scope-{}", scope_key(s))),
-                    match s {
-                        Scope::User => "For me",
-                        Scope::System => "For everyone",
-                    },
-                    None,
-                    s == scope,
-                    t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.remote_scope = s;
+        let this = cx.entity();
+        let scopes = widgets::segmented(
+            "remote-scope",
+            &["For me", "For everyone"],
+            usize::from(scope == Scope::System),
+            t,
+            move |ix, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.remote_scope = if ix == 0 { Scope::User } else { Scope::System };
                     cx.notify();
-                }))
-            }));
-        let (source_state, name_state) = (self.remote_source.clone(), self.remote_name.clone());
-        let add = widgets::button("remote-add", "Add", Kind::Primary, blocked, t).on_click(
-            cx.listener(move |this, _, _, cx| {
-                let source = source_state.read(cx).as_str().trim().to_string();
-                let typed = name_state.read(cx).as_str().trim().to_string();
-                if source.is_empty() {
-                    return;
-                }
-                let name = if typed.is_empty() {
-                    remote_name_from_source(&source)
-                } else {
-                    valid_remote_name(&typed).then_some(typed)
-                };
-                let Some(name) = name else {
-                    this.store.update(cx, |s, cx| {
-                        s.notice = Some(
-                            "Give the repository a name: letters, digits, '-', '_' and '.'".into(),
-                        );
-                        cx.notify();
-                    });
-                    return;
-                };
-                source_state.update(cx, |s, cx| s.emplace("", cx));
-                name_state.update(cx, |s, cx| s.emplace("", cx));
-                let scope = this.remote_scope;
-                this.enqueue(
-                    Op::RemoteAdd {
-                        name: name.clone(),
-                        source,
-                        scope,
-                    },
-                    format!("Adding the repository {name}"),
-                    cx,
-                );
-            }),
+                })
+            },
         );
+        let (source_state, name_state) = (self.remote_source.clone(), self.remote_name.clone());
+        let submit = move |this: &mut Emporio, cx: &mut Context<Emporio>| {
+            let source = source_state.read(cx).as_str().trim().to_string();
+            let typed = name_state.read(cx).as_str().trim().to_string();
+            if source.is_empty() {
+                return;
+            }
+            let name = if typed.is_empty() {
+                remote_name_from_source(&source)
+            } else {
+                valid_remote_name(&typed).then_some(typed)
+            };
+            let Some(name) = name else {
+                this.store.update(cx, |s, cx| {
+                    s.notice = Some(
+                        "Give the repository a name: letters, digits, '-', '_' and '.'".into(),
+                    );
+                    cx.notify();
+                });
+                return;
+            };
+            source_state.update(cx, |s, cx| s.emplace("", cx));
+            name_state.update(cx, |s, cx| s.emplace("", cx));
+            let scope = this.remote_scope;
+            this.enqueue(
+                Op::RemoteAdd {
+                    name: name.clone(),
+                    source,
+                    scope,
+                },
+                format!("Adding the repository {name}"),
+                cx,
+            );
+        };
+        let on_enter = submit.clone();
+        let add = widgets::button("remote-add", "Add", Kind::Primary, blocked, t)
+            .on_click(cx.listener(move |this, _, _, cx| submit(this, cx)));
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(text::SM))
+                .font_weight(weight::MEDIUM)
+                .text_color(t.fg_2)
+                .child(text)
+        };
         let body = div()
             .flex()
             .flex_col()
             .gap_3()
             .px_4()
-            .py_3()
-            .child(field(
-                "remote-source",
-                &self.remote_source,
-                "https://example.org/repo.flatpakrepo, or a file path",
-                t,
-            ))
+            .py_4()
+            .on_action(cx.listener(move |this, _: &input::Enter, _, cx| on_enter(this, cx)))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().flex_1().child(field(
-                        "remote-name",
-                        &self.remote_name,
-                        "Name (optional: taken from the file name)",
+                    .flex_col()
+                    .gap_1()
+                    .child(label("Address"))
+                    .child(input::framed(
+                        "remote-source",
+                        &self.remote_source,
+                        "https://example.org/repo.flatpakrepo, or a file path",
+                        window,
                         t,
-                    )))
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(200.0))
+                            .gap_1()
+                            .child(label("Name (optional, taken from the file name)"))
+                            .child(input::framed(
+                                "remote-name",
+                                &self.remote_name,
+                                "flathub-beta",
+                                window,
+                                t,
+                                cx,
+                            )),
+                    )
                     .child(scopes)
                     .child(add),
             );
-        card("Add a repository", vec![body.into_any_element()], t)
+        settings_group(
+            "Add a repository",
+            Some("From a .flatpakrepo address or file. “For everyone” asks for your password."),
+            vec![body.into_any_element()],
+            t,
+        )
     }
 }
 
-fn field(
-    id: &'static str,
-    state: &Entity<InputState>,
-    placeholder: &'static str,
-    t: &Theme,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .h(px(32.0))
-        .px_3()
-        .rounded_md()
-        .bg(t.panel)
-        .border_1()
-        .border_color(t.border)
-        .child(
+/// One installation's remotes, or a sentence saying there are none.
+fn group(scope: Scope, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
+    let rows = if rows.is_empty() {
+        vec![
             div()
-                .flex_1()
-                .min_w_0()
-                .child(input::field(id, state, placeholder, t)),
-        )
-}
-
-fn row(title: String, subtitle: String, control: AnyElement, t: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap_x_4()
-        .gap_y_2()
-        .px_4()
-        .py(px(10.0))
-        .border_t_1()
-        .border_color(t.border)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(240.0))
-                .gap(px(2.0))
-                .child(div().truncate().text_sm().text_color(t.fg).child(title))
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(t.muted)
-                        .child(subtitle),
-                ),
-        )
-        .child(control)
-        .into_any_element()
-}
-
-fn card(title: &str, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
-    let empty = rows.is_empty();
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .bg(t.surface)
-                .border_1()
-                .border_color(t.border)
-                .overflow_hidden()
-                .mt(px(-1.0))
-                .children(rows)
-                .children(empty.then(|| {
-                    div()
-                        .px_4()
-                        .py_3()
-                        .child(widgets::note("No repositories.", t))
-                })),
-        )
-        .into_any_element()
+                .px_4()
+                .py_4()
+                .text_size(px(text::BASE))
+                .text_color(t.muted)
+                .child(match scope {
+                    Scope::User => "No repositories are set up for you yet. Add one below.",
+                    Scope::System => "No repositories are set up for everyone on this computer.",
+                })
+                .into_any_element(),
+        ]
+    } else {
+        rows
+    };
+    settings_group(scope_title(scope), None, rows, t)
 }

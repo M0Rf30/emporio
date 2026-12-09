@@ -62,7 +62,7 @@ impl Haystack {
         }
     }
 
-    /// The summed score of every term; `None` when one of them matches nothing.
+    /// The mean score of the terms; `None` when one of them matches nothing.
     fn score_all(&self, terms: &[&str]) -> Option<u32> {
         let mut total = 0;
         for term in terms {
@@ -71,34 +71,50 @@ impl Haystack {
                 score => total += score,
             }
         }
-        Some(total)
+        Some(total / terms.len() as u32)
     }
 
-    /// How well one search term matches, 0 for no match.
+    /// How well one search term matches, 0 for no match. Matches at the start of a word
+    /// count; a term found only inside a word counts for names alone, and only when it is
+    /// long enough to mean something (`orf` is not in `Colorful`, `office` is in
+    /// `LibreOffice`).
     fn score(&self, term: &str) -> u32 {
+        let starts = |text: &str| {
+            text.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w.starts_with(term))
+        };
         if self.id == term || self.name == term {
             100
         } else if self.id_tail == term {
             90
         } else if self.name.starts_with(term) {
             80
+        } else if self.id_tail.starts_with(term) {
+            70
         } else if self.name_words.iter().any(|w| w.starts_with(term)) {
             60
-        } else if self.name.contains(term) {
+        } else if self.id.split('.').skip(1).any(|s| s.starts_with(term)) {
+            50
+        } else if term.chars().count() >= MIN_INNER_MATCH && self.name.contains(term) {
             40
-        } else if self.keywords.iter().any(|k| k.contains(term)) {
+        } else if self.keywords.iter().any(|k| starts(k)) {
             30
-        } else if self.id.contains(term) {
-            25
-        } else if self.summary.contains(term) {
+        } else if starts(&self.summary) {
             20
-        } else if self.developer.contains(term) {
+        } else if starts(&self.developer) {
             10
         } else {
             0
         }
     }
 }
+
+/// Search scores from this up are the best matches: the name or id is the query or starts
+/// with it (the mean over the terms of a multi-word query).
+pub const BEST_MATCH: u32 = 70;
+
+/// The shortest term that may match inside a word of the name.
+const MIN_INNER_MATCH: usize = 4;
 
 /// The freedesktop main categories shown in the sidebar.
 const MAIN_CATEGORIES: [&str; 13] = [
@@ -227,9 +243,10 @@ impl Catalog {
         self.index.get(id).map(|&i| &self.apps[i])
     }
 
-    /// Ranked matches for `query` (case-insensitive; id, name, keywords, summary,
-    /// developer in decreasing weight), best first, at most `limit`. Every
-    /// whitespace-separated term must match somewhere.
+    /// Ranked matches for `query` (case-insensitive): the name or id being or starting with
+    /// it, then a word of the name or an id segment, then keywords, summary and developer
+    /// words, best first, at most `limit`. Every whitespace-separated term must match
+    /// somewhere, and a term only inside a word counts for names alone.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
         self.search_scored(query, limit)
             .into_iter()
@@ -237,7 +254,8 @@ impl Catalog {
             .collect()
     }
 
-    /// [`Catalog::search`] with each hit's score, for merging with other results.
+    /// [`Catalog::search`] with each hit's score (see [`BEST_MATCH`]), for merging with
+    /// other results.
     pub fn search_scored(&self, query: &str, limit: usize) -> Vec<(u32, &App)> {
         let query = query.to_lowercase();
         let terms: Vec<&str> = query.split_whitespace().collect();
@@ -1222,6 +1240,98 @@ mod tests {
             .collect();
         assert_eq!(ids, ["org.gimp.GIMP", "b.Dev"]);
         assert!(c.search("gimp zzz", 20).is_empty());
+    }
+
+    fn short_query_catalog() -> Catalog {
+        let mut c = Catalog::default();
+        c.extend(vec![
+            app(
+                "io.github.m0rf30.orf",
+                "Orf",
+                "Music player",
+                &[],
+                "M0Rf30",
+                &[],
+            ),
+            app("a.Dev", "Orfeo", "", &[], "", &[]),
+            app("b.Dev", "The Orf Tool", "", &[], "", &[]),
+            app("org.orfview.Viewer", "Viewer", "", &[], "", &[]),
+            app("c.Dev", "Orfviewer Pro", "", &[], "", &[]),
+            app("d.Dev", "Colorful", "Paints", &[], "", &[]),
+            app("e.Dev", "Dorfromantik", "Build villages", &[], "", &[]),
+            app(
+                "org.cutecom.Cutecom",
+                "Cutecom",
+                "Serial terminal, platform independent",
+                &["transfer"],
+                "",
+                &[],
+            ),
+            app(
+                "f.Dev",
+                "Libre Office",
+                "Documents",
+                &[],
+                "Information Corp",
+                &[],
+            ),
+            app("g.Dev", "LibreOffice", "Suite", &[], "", &[]),
+        ]);
+        c
+    }
+
+    #[test]
+    fn names_and_ids_that_start_with_the_query_come_first() {
+        let c = short_query_catalog();
+        let ids: Vec<_> = c.search("orf", 20).iter().map(|a| a.id.as_str()).collect();
+        // exact name and id tail, name prefix (alphabetical), word of the name, id segment
+        assert_eq!(
+            ids,
+            [
+                "io.github.m0rf30.orf",
+                "a.Dev",
+                "c.Dev",
+                "b.Dev",
+                "org.orfview.Viewer"
+            ]
+        );
+    }
+
+    #[test]
+    fn short_terms_do_not_match_inside_words() {
+        let c = short_query_catalog();
+        let ids: Vec<_> = c.search("orf", 20).iter().map(|a| a.id.as_str()).collect();
+        for weak in ["d.Dev", "e.Dev", "org.cutecom.Cutecom", "f.Dev"] {
+            assert!(!ids.contains(&weak), "{weak} matched `orf`");
+        }
+        // Long enough to mean something: inside a name still counts, below word starts.
+        let ids: Vec<_> = c
+            .search("office", 20)
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(ids, ["f.Dev", "g.Dev"]);
+        let ids: Vec<_> = c.search("fice", 20).iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["f.Dev", "g.Dev"]);
+        // Summary and keywords match on word starts.
+        assert_eq!(c.search("trans", 20)[0].id, "org.cutecom.Cutecom");
+        assert_eq!(c.search("plat", 20)[0].id, "org.cutecom.Cutecom");
+    }
+
+    #[test]
+    fn best_matches_are_name_and_id_starts() {
+        let c = short_query_catalog();
+        let scored = c.search_scored("orf", 20);
+        let best: Vec<_> = scored
+            .iter()
+            .filter(|(score, _)| *score >= BEST_MATCH)
+            .map(|(_, a)| a.id.as_str())
+            .collect();
+        assert_eq!(best, ["io.github.m0rf30.orf", "a.Dev", "c.Dev"]);
+        // The mean over the terms, so a two-word query keeps the same bar.
+        let scored = c.search_scored("orf tool", 20);
+        assert_eq!(scored[0].1.id, "b.Dev");
+        assert!(scored[0].0 < BEST_MATCH);
     }
 
     #[test]

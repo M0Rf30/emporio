@@ -116,6 +116,62 @@ pub(crate) fn http_error(e: ureq::Error) -> Error {
     Error::Http(e.to_string())
 }
 
+/// `/app-picks/app-of-the-day/{day}`.
+#[derive(Deserialize)]
+struct DayPickJson {
+    app_id: Option<String>,
+}
+
+/// `/app-picks/apps-of-the-week/{day}`.
+#[derive(Deserialize)]
+struct WeekPicksJson {
+    #[serde(default)]
+    apps: Vec<WeekPickJson>,
+}
+
+#[derive(Deserialize)]
+struct WeekPickJson {
+    app_id: Option<String>,
+    position: Option<u32>,
+}
+
+/// Flathub's editorial picks for one day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picks {
+    /// `YYYY-MM-DD`
+    pub date: String,
+    pub day: Option<String>,
+    /// By position.
+    pub week: Vec<String>,
+}
+
+impl Picks {
+    fn new(date: &str, day: Option<DayPickJson>, week: Option<WeekPicksJson>) -> Picks {
+        let mut week = week.map(|w| w.apps).unwrap_or_default();
+        week.sort_by_key(|a| a.position.unwrap_or(u32::MAX));
+        Picks {
+            date: date.to_string(),
+            day: day.and_then(|d| d.app_id).filter(|id| !id.is_empty()),
+            week: week
+                .into_iter()
+                .filter_map(|a| a.app_id)
+                .filter(|id| !id.is_empty())
+                .collect(),
+        }
+    }
+
+    /// The app of the day, then the apps of the week, each once.
+    pub fn ids(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = Vec::new();
+        for id in self.day.iter().chain(&self.week) {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+}
+
 #[derive(Deserialize)]
 struct HitsJson {
     hits: Vec<HitJson>,
@@ -324,6 +380,38 @@ impl Flathub {
         }
     }
 
+    /// Like [`Flathub::new`], giving up on a request after `timeout`.
+    pub fn with_timeout(timeout: Duration) -> Flathub {
+        Flathub {
+            agent: agent(timeout),
+        }
+    }
+
+    /// Flathub's editorial picks for `day` (`YYYY-MM-DD`). One of the two answering is
+    /// enough; the error of the first is returned when neither does.
+    pub fn picks(&self, day: &str) -> Result<Picks> {
+        let today = self
+            .agent
+            .get(&format!("{BASE}/app-picks/app-of-the-day/{day}"))
+            .call()
+            .map_err(http_error)
+            .and_then(|mut r| r.body_mut().read_json::<DayPickJson>().map_err(http_error));
+        let week = self
+            .agent
+            .get(&format!("{BASE}/app-picks/apps-of-the-week/{day}"))
+            .call()
+            .map_err(http_error)
+            .and_then(|mut r| {
+                r.body_mut()
+                    .read_json::<WeekPicksJson>()
+                    .map_err(http_error)
+            });
+        match (today, week) {
+            (Err(e), Err(_)) => Err(e),
+            (today, week) => Ok(Picks::new(day, today.ok(), week.ok())),
+        }
+    }
+
     pub fn collection(&self, collection: Collection, page: u32, per_page: u32) -> Result<Vec<Hit>> {
         let url = format!(
             "{BASE}/collection/{}?page={page}&per_page={per_page}",
@@ -379,9 +467,119 @@ impl Flathub {
     }
 }
 
+/// How many people installed an app: `/stats/{id}`.
+#[derive(Deserialize)]
+struct StatsJson {
+    installs_total: Option<u64>,
+}
+
+/// The age an app's OARS content rating asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgeRating {
+    /// Years.
+    pub minimum_age: u32,
+    /// "Early Childhood", "Teen", ...
+    pub label: Option<String>,
+    /// Content categories rated above "none".
+    pub flags: usize,
+}
+
+#[derive(Deserialize)]
+struct RatingJson {
+    #[serde(rename = "minimumAge")]
+    minimum_age: Option<u32>,
+    #[serde(rename = "minimumAgeText")]
+    minimum_age_text: Option<String>,
+    #[serde(default)]
+    categories: Vec<RatingCategoryJson>,
+}
+
+#[derive(Deserialize)]
+struct RatingCategoryJson {
+    level: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RatedJson {
+    content_rating_details: Option<HashMap<String, RatingJson>>,
+}
+
+impl From<RatingJson> for Option<AgeRating> {
+    fn from(r: RatingJson) -> Option<AgeRating> {
+        Some(AgeRating {
+            minimum_age: r.minimum_age?,
+            label: r.minimum_age_text.filter(|t| !t.is_empty()),
+            flags: r
+                .categories
+                .iter()
+                .filter(|c| c.level.as_deref().is_some_and(|l| l != "none"))
+                .count(),
+        })
+    }
+}
+
+impl Flathub {
+    /// `/stats/{id}`: installs of the app since Flathub counts them. `None` when it has no
+    /// figure; 404 for ids Flathub lacks.
+    pub fn installs_total(&self, id: &str) -> Result<Option<u64>> {
+        let json: StatsJson = self
+            .agent
+            .get(&format!("{BASE}/stats/{id}"))
+            .call()
+            .map_err(http_error)?
+            .body_mut()
+            .read_json()
+            .map_err(http_error)?;
+        Ok(json.installs_total)
+    }
+
+    /// The content rating of `/appstream/{id}`; `None` for apps without one.
+    pub fn age_rating(&self, id: &str) -> Result<Option<AgeRating>> {
+        let json: RatedJson = self
+            .agent
+            .get(&format!("{BASE}/appstream/{id}"))
+            .call()
+            .map_err(http_error)?
+            .body_mut()
+            .read_json()
+            .map_err(http_error)?;
+        Ok(json
+            .content_rating_details
+            .and_then(|details| details.into_values().next())
+            .and_then(Option::from))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_content_rating() {
+        let json = serde_json::json!({"content_rating_details": {"en_US": {
+            "minimumAge": 13, "minimumAgeText": "Teen",
+            "categories": [{"id": "social", "level": "mild"}, {"id": "drugs", "level": "none"}]
+        }}});
+        let rated: RatedJson = serde_json::from_value(json).unwrap();
+        let rating: Option<AgeRating> = rated
+            .content_rating_details
+            .unwrap()
+            .into_values()
+            .next()
+            .unwrap()
+            .into();
+        assert_eq!(
+            rating,
+            Some(AgeRating {
+                minimum_age: 13,
+                label: Some("Teen".into()),
+                flags: 1
+            })
+        );
+        let none: RatedJson =
+            serde_json::from_value(serde_json::json!({"content_rating_details": null})).unwrap();
+        assert!(none.content_rating_details.is_none());
+    }
 
     #[test]
     fn maps_appstream_json() {
@@ -466,6 +664,33 @@ mod tests {
     }
 
     #[test]
+    fn picks_put_the_app_of_the_day_first_and_skip_repeats() {
+        let day: DayPickJson =
+            serde_json::from_str(r#"{"day":"2026-12-09","app_id":"org.gnome.Characters"}"#)
+                .unwrap();
+        let week: WeekPicksJson = serde_json::from_str(
+            r#"{"apps":[
+                {"app_id":"com.b.B","position":2,"isFullscreen":false},
+                {"app_id":"org.gnome.Characters","position":3},
+                {"app_id":"de.a.A","position":1},
+                {"position":4},
+                {"app_id":"","position":5}]}"#,
+        )
+        .unwrap();
+        let picks = Picks::new("2026-12-09", Some(day), Some(week));
+        assert_eq!(picks.day.as_deref(), Some("org.gnome.Characters"));
+        assert_eq!(picks.ids(), ["org.gnome.Characters", "de.a.A", "com.b.B"]);
+        let nothing = Picks::new("2026-12-09", None, None);
+        assert!(nothing.ids().is_empty());
+        let empty_week: WeekPicksJson = serde_json::from_str("{}").unwrap();
+        assert!(
+            Picks::new("2026-12-09", None, Some(empty_week))
+                .ids()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn maps_summary_json() {
         let json = serde_json::json!({
             "download_size": 102614733u64,
@@ -529,6 +754,9 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(popular.len(), 5);
+        let picks = hub.picks("2026-12-09").unwrap();
+        println!("picks: {picks:?}");
+        assert!(!picks.ids().is_empty());
         let found = hub.search("gimp").unwrap();
         println!(
             "search gimp: {:?}",

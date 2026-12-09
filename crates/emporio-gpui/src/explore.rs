@@ -1,17 +1,43 @@
-//! Explore, category and search pages, and the app card they share.
+//! Explore, category, collection and search pages, and the app card they share.
+//!
+//! Explore reads top to bottom as: the hero (Flathub's app of the day and apps of the week),
+//! Top charts (ranked list), Trending now (screenshot shelf), New and updated (compact
+//! list) and the category tiles. Every app is shown with its tag, which acts on it.
 
-use emporio_core::{App, Icon, flathub::Hit};
+use std::{ops::Range, rc::Rc, sync::Arc};
+
+use emporio_core::{
+    App, Block, Icon,
+    appstream::BEST_MATCH,
+    flathub::{Collection, Hit},
+};
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Rgba,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, img, point, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::{
-    app::{CARD_H, Emporio, GAP, PAGE_PAD, Page},
-    store::Load,
-    theme::Theme,
-    widgets,
+    app::{CARD_H, Emporio, Page},
+    store::{Load, Store},
+    theme::{FiguresExt, Theme, WidthClass, metric, space, text, weight},
+    widgets::{self, Kind, TagSize, TagState, Tone},
 };
+
+/// Apps in the Top charts: two columns of four.
+const CHART_ROWS: usize = 8;
+/// Apps in the Trending shelf.
+const SHELF_CARDS: usize = 12;
+/// Apps in New and updated: two columns of four.
+const NEW_ROWS: usize = 8;
+/// Tiles of Browse by category before "All categories".
+const TILES: usize = 7;
+/// Results the search page lists.
+const SEARCH_LIMIT: usize = 500;
+/// Apps in the hero's pager.
+const HERO_PICKS: usize = 5;
+/// Rows of a skeleton list.
+const SKELETON_ROWS: usize = 8;
 
 /// What a card shows: an app from the catalog or a Flathub hit.
 #[derive(Clone)]
@@ -37,14 +63,20 @@ impl From<&App> for Card {
 
 impl Card {
     /// Hits that are in the local catalog use its cached icon instead of downloading one.
-    fn from_hit(hit: &Hit, catalog: &emporio_core::appstream::Catalog) -> Self {
-        let icon = match catalog.get(&hit.id).and_then(|a| a.icon.clone()) {
+    fn from_hit(hit: &Hit, store: &Store) -> Self {
+        let local = store.catalog.get(&hit.id);
+        let icon = match local.and_then(|a| a.icon.clone()) {
             Some(local @ Icon::Local(_)) => Some(local),
             _ => hit.icon.clone().map(Icon::Remote),
         };
+        let name = if hit.name.is_empty() {
+            local.map_or_else(|| hit.id.clone(), |a| a.name.clone())
+        } else {
+            hit.name.clone()
+        };
         Card {
             id: hit.id.clone(),
-            name: hit.name.clone(),
+            name,
             summary: hit.summary.clone(),
             icon,
             verified: hit.verified,
@@ -65,141 +97,512 @@ pub fn category_label(category: &str) -> &str {
     }
 }
 
+fn category_icon(category: &str) -> &'static str {
+    match category {
+        "AudioVideo" | "Audio" | "Video" => "play",
+        "Development" => "code",
+        "Education" => "book",
+        "Game" => "gamepad",
+        "Graphics" => "image",
+        "Network" => "globe",
+        "Office" => "briefcase",
+        "Science" => "activity",
+        "Settings" => "sliders",
+        "System" => "package",
+        _ => "wrench",
+    }
+}
+
+/// `1,025`.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `8.2k`, `1.2M`.
+fn compact_count(n: u64) -> String {
+    let trim = |s: String| s.replace(".0", "");
+    if n >= 999_950 {
+        trim(format!("{:.1}M", n as f64 / 1e6))
+    } else if n >= 1000 {
+        trim(format!("{:.1}k", n as f64 / 1e3))
+    } else {
+        n.to_string()
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n), if n == 1 { one } else { many })
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTHS_LONG: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// `(year, month, day)` of a `YYYY-MM-DD` date.
+fn ymd(date: &str) -> Option<(i32, usize, u32)> {
+    let mut parts = date.splitn(3, '-');
+    let year = parts.next()?.parse().ok()?;
+    let month: usize = parts.next()?.parse().ok()?;
+    let day = parts.next()?.parse().ok()?;
+    (1..=12).contains(&month).then_some((year, month, day))
+}
+
+/// `2 Dec`, with the year when it is not `now`'s.
+fn short_date(unix: i64, now: i64) -> Option<String> {
+    let (year, month, day) = ymd(&widgets::date(unix))?;
+    let (this_year, ..) = ymd(&widgets::date(now))?;
+    Some(if year == this_year {
+        format!("{day} {}", MONTHS[month - 1])
+    } else {
+        format!("{day} {} {year}", MONTHS[month - 1])
+    })
+}
+
+/// `9 December`.
+fn long_day(date: &str) -> Option<String> {
+    let (_, month, day) = ymd(date)?;
+    Some(format!("{day} {}", MONTHS_LONG[month - 1]))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// What Explore remembers between frames.
+#[derive(Default)]
+pub struct ExploreState {
+    /// Shown hero app, counted without bound; the pager takes it modulo its length.
+    hero: usize,
+    hero_hovered: bool,
+    /// Whether the window had focus when it was last drawn: the hero only turns then.
+    active: bool,
+    shelf: ScrollHandle,
+    all_categories: bool,
+}
+
+/// How a row of [`Emporio::app_row`] looks.
+#[derive(Clone, Default)]
+struct RowStyle {
+    rank: Option<usize>,
+    icon: f32,
+    height: f32,
+    summary: bool,
+    version: Option<String>,
+    date: Option<String>,
+}
+
+impl RowStyle {
+    /// Icon 48, name and summary: charts, categories, search.
+    fn app(rank: Option<usize>) -> Self {
+        RowStyle {
+            rank,
+            icon: metric::ICON_MD,
+            height: metric::H_ROW_APP,
+            summary: true,
+            ..Default::default()
+        }
+    }
+
+    /// Icon 28, name, version and date: the densest list.
+    fn compact(version: Option<String>, date: Option<String>) -> Self {
+        RowStyle {
+            icon: metric::ICON_XS,
+            height: metric::H_ROW_COMPACT,
+            version,
+            date,
+            ..Default::default()
+        }
+    }
+}
+
+/// One thing in a list that mixes group headings with apps.
+#[derive(Clone)]
+enum Item {
+    Heading(&'static str),
+    App(Card, Option<usize>),
+}
+
+/// A Trending card: the hit with what the catalog adds.
+struct ShelfCard {
+    card: Card,
+    shot: Option<String>,
+    category: Option<String>,
+    installs: Option<u64>,
+}
+
+/// A New and updated row.
+struct NewRow {
+    card: Card,
+    version: Option<String>,
+    date: Option<String>,
+}
+
+/// Splits `items` into `cols` columns, filling the first column first.
+fn by_column<T>(items: Vec<T>, cols: usize) -> Vec<Vec<T>> {
+    let per = items.len().div_ceil(cols.max(1)).max(1);
+    let mut columns: Vec<Vec<T>> = Vec::new();
+    let mut it = items.into_iter();
+    for _ in 0..cols {
+        columns.push(it.by_ref().take(per).collect());
+    }
+    columns
+}
+
+/// The hits of `collection` that may be offered, as cards.
+fn collection_cards(store: &Store, collection: Collection) -> Load<Vec<(Card, Hit)>> {
+    let Some(section) = store.sections.iter().find(|s| s.collection == collection) else {
+        return Load::Failed(String::new());
+    };
+    match &section.hits {
+        Load::Loading => Load::Loading,
+        Load::Failed(e) => Load::Failed(e.clone()),
+        Load::Ready(hits) => Load::Ready(
+            hits.iter()
+                .filter(|h| store.visible(&h.id))
+                .map(|h| (Card::from_hit(h, store), h.clone()))
+                .collect(),
+        ),
+    }
+}
+
+/// Latest release of a catalog app, as a version and a date.
+fn latest_release(store: &Store, id: &str, now: i64) -> (Option<String>, Option<String>) {
+    let Some(release) = store.catalog.get(id).and_then(|a| a.releases.first()) else {
+        return (None, None);
+    };
+    (
+        Some(release.version.clone()).filter(|v| !v.is_empty()),
+        release.timestamp.and_then(|t| short_date(t, now)),
+    )
+}
+
+/// The catalog's newest releases: what New and updated shows while Flathub is unreachable.
+fn newest_in_catalog(store: &Store, n: usize, now: i64) -> Vec<NewRow> {
+    let mut apps: Vec<(i64, &App)> = store
+        .catalog
+        .apps()
+        .iter()
+        .filter(|a| store.visible(&a.id))
+        .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
+        .collect();
+    apps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    apps.into_iter()
+        .take(n)
+        .map(|(_, app)| {
+            let (version, date) = latest_release(store, &app.id, now);
+            NewRow {
+                card: Card::from(app),
+                version,
+                date,
+            }
+        })
+        .collect()
+}
+
 impl Emporio {
+    /// The tag of app `id`: its state on this machine, acting on it when pressed.
+    #[allow(clippy::too_many_arguments)]
+    fn id_tag(
+        &mut self,
+        key: impl Into<ElementId>,
+        id: &str,
+        size: TagSize,
+        behind: Rgba,
+        solid: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (mut state, name, no_remote) = {
+            let store = self.store.read(cx);
+            let state = store.tag_state(id);
+            (
+                state,
+                store.name_of(id),
+                matches!(state, TagState::Get { .. }) && store.install_op(id).is_none(),
+            )
+        };
+        if let TagState::Get { solid: s } | TagState::Update { solid: s } = &mut state {
+            *s = solid;
+        }
+        let running = matches!(
+            state,
+            TagState::Installing { .. } | TagState::Removing | TagState::Queued { .. }
+        );
+        let disabled = if running {
+            None
+        } else if let Some(reason) = self.blocked(cx) {
+            Some(reason)
+        } else if no_remote {
+            Some(SharedString::from(
+                "The remote “flathub” is not set up on this computer",
+            ))
+        } else {
+            None
+        };
+        let tag = widgets::tag(key, state, size, behind, disabled.clone(), t);
+        if disabled.is_some() {
+            return tag.into_any_element();
+        }
+        let tip = match state {
+            TagState::Get { .. } => format!("Install {name}"),
+            TagState::Open => format!("Open {name}"),
+            TagState::Update { .. } => format!("Update {name}"),
+            TagState::Failed => format!("Try {name} again"),
+            _ => "Show progress in Activity".to_string(),
+        };
+        let id = id.to_string();
+        widgets::with_tooltip(tag, tip)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if !this.store.update(cx, |s, cx| s.press_tag(&id, cx)) {
+                    this.navigate(Page::Queue, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// A list row: icon first, then name and summary, the tag at the right edge.
+    fn app_row(
+        &mut self,
+        group: &'static str,
+        ix: usize,
+        c: &Card,
+        style: RowStyle,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = self.store.update(cx, |s, cx| s.icon(c.icon.as_ref(), cx));
+        let app_id = c.id.clone();
+        let hover = t.surface;
+        let tip = if c.summary.is_empty() {
+            c.name.clone()
+        } else {
+            format!("{} · {}", c.name, c.summary)
+        };
+        let mut title = div().flex().items_center().gap(px(6.)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(text::BASE))
+                .font_weight(if style.summary {
+                    weight::STRONG
+                } else {
+                    weight::MEDIUM
+                })
+                .text_color(t.fg)
+                .child(c.name.clone()),
+        );
+        if c.verified {
+            title = title.child(widgets::icon("verified", 14., t.muted));
+        }
+        let mut text_col = div()
+            .id((ElementId::from((group, ix)), "text"))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(title);
+        if style.summary && !c.summary.is_empty() {
+            text_col = text_col.child(
+                div()
+                    .truncate()
+                    .text_size(px(text::SM))
+                    .text_color(t.muted)
+                    .child(c.summary.clone()),
+            );
+        }
+        let mut row = div()
+            .id((group, ix))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .h(px(style.height))
+            .px_2()
+            .rounded(px(metric::RADIUS_SM))
+            .border_b_1()
+            .border_color(t.border_soft)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover));
+        if let Some(rank) = style.rank {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .w(px(24.))
+                    .text_size(px(text::MD))
+                    .font_weight(weight::STRONG)
+                    .text_color(t.meta)
+                    .mono()
+                    .child(rank.to_string()),
+            );
+        }
+        row = row
+            .child(widgets::app_icon(path, &c.name, style.icon, t))
+            .child(widgets::with_tooltip(text_col, tip));
+        if let Some(version) = style.version {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .max_w(px(96.))
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .text_color(t.muted)
+                    .mono()
+                    .child(version),
+            );
+        }
+        if let Some(date) = style.date {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(text::XS))
+                    .text_color(t.meta)
+                    .num()
+                    .child(date),
+            );
+        }
+        let tag = self.id_tag(
+            (ElementId::from((group, ix)), "tag"),
+            &c.id,
+            TagSize::Sm,
+            t.panel,
+            false,
+            t,
+            cx,
+        );
+        widgets::focusable(row, t)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_app(&app_id, cx)))
+            .child(tag)
+            .into_any_element()
+    }
+
+    /// The card shared by the other pages (Curated, Bookmarks): icon, name, summary and tag.
     pub fn card(
         &mut self,
         id: impl Into<ElementId>,
         c: &Card,
         width: Pixels,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> Stateful<gpui::Div> {
         let t = Theme::get(cx);
+        let id: ElementId = id.into();
         let path = self.store.update(cx, |s, cx| s.icon(c.icon.as_ref(), cx));
         let app_id = c.id.clone();
         let hover = t.surface_2;
-        let mut title = div().flex().items_center().gap(px(6.0)).child(
+        let mut title = div().flex().items_center().gap(px(6.)).child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(text::BASE))
+                .font_weight(weight::STRONG)
                 .text_color(t.fg)
                 .child(c.name.clone()),
         );
         if c.verified {
-            title = title.child(widgets::icon("verified", 14.0, t.accent));
+            title = title.child(widgets::icon("verified", 14., t.muted));
         }
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .w(width)
-            .h(px(CARD_H))
-            .p_3()
-            .rounded_lg()
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_app(&app_id, cx)))
-            .child(widgets::app_icon(path, &c.name, 56.0, &t))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(title)
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_clamp(2)
-                            .text_color(t.muted)
-                            .child(c.summary.clone()),
-                    ),
-            )
-    }
-
-    /// A card-shaped placeholder while a section loads.
-    fn skeleton(width: Pixels, t: &Theme) -> impl IntoElement {
-        div()
-            .flex_none()
-            .w(width)
-            .h(px(CARD_H))
-            .rounded_lg()
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .opacity(0.5)
-    }
-
-    fn section(
-        &mut self,
-        ix: usize,
-        cols: usize,
-        width: Pixels,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let store = self.store.read(cx);
-        let title = store.sections[ix].title;
-        let cards: Option<Vec<Card>> = match &store.sections[ix].hits {
-            Load::Loading => None,
-            Load::Failed(_) => return None,
-            Load::Ready(hits) => {
-                let cards: Vec<Card> = hits
-                    .iter()
-                    .filter(|h| store.visible(&h.id))
-                    .take(cols * 2)
-                    .map(|h| Card::from_hit(h, &store.catalog))
-                    .collect();
-                if cards.is_empty() {
-                    return None;
-                }
-                Some(cards)
-            }
-        };
-        let body = match cards {
-            None => div()
+        let tag = self.id_tag(
+            (id.clone(), "tag"),
+            &c.id,
+            TagSize::Sm,
+            t.surface,
+            false,
+            &t,
+            cx,
+        );
+        widgets::focusable(
+            div()
+                .id(id)
                 .flex()
-                .gap(px(GAP))
-                .children((0..cols).map(|_| Self::skeleton(width, t)))
-                .into_any_element(),
-            Some(cards) => {
-                let rows: Vec<AnyElement> = cards
-                    .chunks(cols)
-                    .enumerate()
-                    .map(|(r, chunk)| {
-                        div()
-                            .flex()
-                            .gap(px(GAP))
-                            .children(chunk.iter().enumerate().map(|(i, c)| {
-                                self.card(("explore", ix * 100 + r * cols + i), c, width, cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(GAP))
-                    .children(rows)
-                    .into_any_element()
-            }
-        };
-        Some(
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .w(width)
+                .h(px(CARD_H))
+                .p_3()
+                .rounded(px(metric::RADIUS_MD))
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.border_soft)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover)),
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.open_app(&app_id, cx)))
+        .child(widgets::app_icon(path, &c.name, metric::ICON_LG, &t))
+        .child(
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .child(widgets::section_title(title, t))
-                .child(body)
-                .into_any_element(),
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(title)
+                .child(
+                    div()
+                        .text_size(px(text::SM))
+                        .text_ellipsis()
+                        .line_clamp(2)
+                        .text_color(t.muted)
+                        .child(c.summary.clone()),
+                ),
         )
+        .child(tag)
+    }
+
+    // ───────────────────────────── Explore ─────────────────────────────
+
+    /// Advances the hero while Explore is on screen, the window has focus and the pointer is
+    /// not on it.
+    pub fn rotate_hero(&mut self, cx: &mut Context<Self>) {
+        let on_explore = *self.page() == Page::Explore;
+        let state = &mut self.explore;
+        if on_explore && state.active && !state.hero_hovered {
+            state.hero = state.hero.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    /// "Couldn't reach Flathub", with Retry.
+    fn offline_banner(&mut self, pad: f32, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let retry = widgets::button("explore-retry", "Retry", Kind::Default, None, t).on_click(
+            cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_explore(cx))),
+        );
+        widgets::banner(
+            Tone::Warn,
+            "Couldn’t reach Flathub.",
+            "Showing the apps on this computer.",
+            vec![retry.into_any_element()],
+            pad,
+            t,
+        )
+        .into_any_element()
     }
 
     pub fn render_explore(
@@ -208,68 +611,1039 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (cols, width) = Self::columns(window);
-        let store = self.store.read(cx);
-        let all_failed = store
+        let class = WidthClass::of(window);
+        let pad = class.page_pad();
+        self.explore.active = window.is_window_active();
+        let offline = self
+            .store
+            .read(cx)
             .sections
             .iter()
-            .all(|s| matches!(s.hits, Load::Failed(_)));
-        let loading_catalog = store.catalog_loading;
-        let categories = store.categories.clone();
-
-        let mut chips = div().flex().flex_wrap().gap_2();
-        for (ix, (name, count)) in categories.into_iter().enumerate() {
-            let target = name.clone();
-            chips =
-                chips.child(
-                    widgets::chip(
-                        ("category", ix),
-                        category_label(&name),
-                        Some(count),
-                        false,
-                        t,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.push(Page::Category(target.clone()), cx)
-                    })),
-                );
-        }
+            .any(|s| matches!(s.hits, Load::Failed(_)));
 
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(28.0))
-            .px(px(PAGE_PAD))
-            .pb(px(PAGE_PAD));
-        if all_failed {
-            body = body.child(widgets::note(
-                "Flathub is unreachable. Showing your local catalog.",
-                t,
-            ));
-        }
-        if loading_catalog {
-            body = body.child(widgets::note("Loading the local catalog…", t));
-        } else {
-            body = body.child(chips);
-        }
-        for ix in 0..4 {
-            body = body.children(self.section(ix, cols, width, t, cx));
-        }
+            .gap(px(space::S6))
+            .w_full()
+            .max_w(px(metric::CONTENT_MAX + 2. * pad))
+            .px(px(pad))
+            .pt(px(space::S4))
+            .pb(px(pad));
+        body = body.children(self.explore_hero(class, t, cx));
+        body = body.children(self.explore_charts(class, t, cx));
+        body = body.children(self.explore_shelf(class, pad, t, cx));
+        body = body.children(self.explore_new(class, t, cx));
+        body = body.children(self.explore_tiles(class, t, cx));
 
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header("Explore", Vec::new(), t, cx))
+            .children(offline.then(|| self.offline_banner(pad, t, cx)))
             .child(
                 div()
                     .id("explore")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(div().flex().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    /// The hero's skeleton: the card, title lines and a tag-shaped block.
+    fn hero_skeleton(class: WidthClass, t: &Theme) -> AnyElement {
+        let stacked = class != WidthClass::Expanded;
+        let text = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S3))
+            .p(px(space::S6))
+            .when(!stacked, |d| d.w(px(400.)).flex_none())
+            .child(widgets::skeleton("hero-sk-over", px(160.), 12., 4., t))
+            .child(widgets::skeleton("hero-sk-name", px(240.), 36., 6., t))
+            .child(widgets::skeleton("hero-sk-sum", px(300.), 14., 4., t))
+            .child(widgets::skeleton("hero-sk-d1", px(320.), 10., 4., t))
+            .child(widgets::skeleton("hero-sk-d2", px(280.), 10., 4., t))
+            .child(widgets::skeleton_tag(
+                "hero-sk-tag",
+                TagSize::Lg,
+                t.surface,
+                t,
+            ));
+        let media = div().flex_1().min_w_0().h_full().bg(t.art);
+        let root = div()
+            .flex()
+            .w_full()
+            .h(px(hero_height(class)))
+            .rounded(px(metric::RADIUS_LG))
+            .overflow_hidden()
+            .bg(t.surface);
+        if stacked {
+            root.flex_col()
+                .child(media.h(px(hero_media_height(class))).flex_none())
+                .child(text)
+                .into_any_element()
+        } else {
+            root.child(text).child(media).into_any_element()
+        }
+    }
+
+    /// The hero: Flathub's app of the day and apps of the week, one at a time; else the first
+    /// trending app with a screenshot.
+    fn explore_hero(
+        &mut self,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (ids, day, date, loading, kicker) = {
+            let store = self.store.read(cx);
+            let mut kicker: Option<&str> = None;
+            let (mut ids, day, date): (Vec<String>, Option<String>, String) = match &store.picks {
+                Load::Ready(picks) => (
+                    picks
+                        .ids()
+                        .into_iter()
+                        .filter(|id| store.visible(id))
+                        .take(HERO_PICKS)
+                        .map(str::to_string)
+                        .collect(),
+                    picks.day.clone(),
+                    picks.date.clone(),
+                ),
+                _ => (Vec::new(), None, String::new()),
+            };
+            let loading = matches!(store.picks, Load::Loading);
+            if ids.is_empty() && !loading {
+                // The first trending (else popular) app the catalog has a screenshot for.
+                let fallback = [Collection::Trending, Collection::Popular]
+                    .into_iter()
+                    .filter_map(|c| match collection_cards(store, c) {
+                        Load::Ready(cards) => Some(cards),
+                        _ => None,
+                    })
+                    .flatten()
+                    .find(|(card, _)| {
+                        store
+                            .known_app(&card.id)
+                            .is_some_and(|a| !a.screenshots.is_empty())
+                    });
+                if let Some((card, _)) = fallback {
+                    ids.push(card.id);
+                    kicker = Some("Trending now");
+                } else if !store
+                    .sections
+                    .iter()
+                    .any(|s| matches!(s.hits, Load::Loading))
+                {
+                    // Flathub said nothing: the newest release the catalog has screenshots of.
+                    let newest = store
+                        .catalog
+                        .apps()
+                        .iter()
+                        .filter(|a| store.visible(&a.id) && !a.screenshots.is_empty())
+                        .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
+                        .max_by_key(|(ts, _)| *ts);
+                    if let Some((_, app)) = newest {
+                        ids.push(app.id.clone());
+                        kicker = Some("Latest release");
+                    }
+                }
+            }
+            let sections_loading = store
+                .sections
+                .iter()
+                .any(|s| matches!(s.hits, Load::Loading));
+            let waiting = loading || (sections_loading && ids.is_empty());
+            (ids, day, date, waiting, kicker)
+        };
+
+        let mut apps: Vec<Arc<App>> = Vec::new();
+        let mut waiting = loading;
+        for id in &ids {
+            match self.store.update(cx, |s, cx| s.curated_app(id, cx)) {
+                Load::Ready(app) => apps.push(app),
+                Load::Loading => waiting = true,
+                Load::Failed(_) => {}
+            }
+        }
+        if apps.is_empty() {
+            return waiting.then(|| Self::hero_skeleton(class, t));
+        }
+        let n = apps.len();
+        let ix = self.explore.hero % n;
+        let app = apps[ix].clone();
+
+        let overline = if let Some(kicker) = kicker {
+            kicker.to_string()
+        } else if day.as_deref() == Some(app.id.as_str()) {
+            match long_day(&date) {
+                Some(day) => format!("App of the day · {day}"),
+                None => "App of the day".to_string(),
+            }
+        } else {
+            "App of the week".to_string()
+        };
+
+        // Where it comes from and what it costs in disk, when Flathub says so.
+        let size = match self.store.update(cx, |s, cx| s.app_info(&app, cx)) {
+            Some(Load::Ready(info)) => info.download_size,
+            _ => None,
+        };
+        let facts = [app.license.clone(), size.map(widgets::bytes)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+
+        let stacked = class != WidthClass::Expanded;
+        let compact = class == WidthClass::Compact;
+
+        // The screenshot, or the icon on the placeholder.
+        let shot = app.screenshots.first().map(|s| s.full.clone());
+        let shot_path = shot.and_then(|url| self.store.update(cx, |s, cx| s.image(&url, cx)));
+        let media = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w_0()
+            .bg(t.art)
+            .overflow_hidden();
+        let media = match shot_path {
+            Some(path) => media.child(
+                img(path)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .when(stacked, |i| i.rounded_t(px(metric::RADIUS_LG)))
+                    .when(!stacked, |i| {
+                        i.rounded_tr(px(metric::RADIUS_LG))
+                            .rounded_br(px(metric::RADIUS_LG))
+                    }),
+            ),
+            None => {
+                let icon = self.store.update(cx, |s, cx| s.icon(app.icon.as_ref(), cx));
+                media.child(widgets::app_icon(icon, &app.name, 128., t))
+            }
+        };
+        let media = if stacked {
+            media.w_full().flex_none().h(px(hero_media_height(class)))
+        } else {
+            media.flex_1().h_full()
+        };
+
+        // The text panel.
+        let name_size = if app.name.chars().count() > 14 {
+            text::XXL
+        } else {
+            text::XXXL
+        };
+        let mut top = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(text::XS))
+                    .font_weight(weight::MEDIUM)
+                    .text_color(t.muted)
+                    .child(overline),
+            )
+            .child(
+                div()
+                    .text_ellipsis()
+                    .line_clamp(2)
+                    .text_size(px(if compact { text::XL } else { name_size }))
+                    .font_weight(weight::BOLD)
+                    .text_color(t.fg)
+                    .child(app.name.clone()),
+            );
+        if !app.summary.is_empty() {
+            top = top.child(
+                div()
+                    .text_ellipsis()
+                    .line_clamp(2)
+                    .text_size(px(text::MD))
+                    .font_weight(weight::MEDIUM)
+                    .text_color(t.fg)
+                    .child(app.summary.clone()),
+            );
+        }
+        let blurb = app.description.iter().find_map(|b| match b {
+            Block::Paragraph(p) if !p.is_empty() => Some(p.clone()),
+            _ => None,
+        });
+        if let (Some(blurb), false) = (blurb, compact) {
+            top = top.child(
+                div()
+                    .pt(px(space::S1))
+                    .w_full()
+                    .text_ellipsis()
+                    .line_clamp(3)
+                    .text_size(px(text::BASE))
+                    .text_color(t.fg_2)
+                    .child(blurb),
+            );
+        }
+
+        let tag = self.id_tag("hero-tag", &app.id, TagSize::Lg, t.surface, true, t, cx);
+        let mut info = div().flex().flex_col().min_w_0().text_size(px(text::XS));
+        if !facts.is_empty() {
+            info = info.child(div().truncate().text_color(t.muted).child(facts));
+        }
+        if let Some(developer) = &app.developer {
+            info = info.child(
+                div()
+                    .truncate()
+                    .text_color(t.muted)
+                    .child(developer.clone()),
+            );
+        }
+        let mut bottom = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(div().flex().items_center().gap_3().child(tag).child(info));
+        if n > 1 {
+            let mut pager = div().flex().items_center().gap(px(4.));
+            for i in 0..n {
+                pager = pager.child(
+                    div()
+                        .id(("hero-mark", i))
+                        .flex()
+                        .items_center()
+                        .h(px(16.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.explore.hero = i;
+                            cx.notify();
+                        }))
+                        .child(div().w(px(16.)).h(px(3.)).rounded_full().bg(if i == ix {
+                            t.fg
+                        } else {
+                            t.surface_3
+                        })),
+                );
+            }
+            bottom = bottom.child(pager);
+        }
+        let panel = div()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(space::S4))
+            .p(px(if compact { space::S4 } else { space::S6 }))
+            .child(top)
+            .child(bottom);
+        let panel = if stacked {
+            panel.w_full().flex_1().min_h_0()
+        } else {
+            panel.w(px(400.)).flex_none().h_full()
+        };
+
+        let mut root = div()
+            .id("hero")
+            .relative()
+            .flex()
+            .flex_none()
+            .w_full()
+            .rounded(px(metric::RADIUS_LG))
+            .overflow_hidden()
+            .bg(t.surface)
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.explore.hero_hovered = *hovered;
+                cx.notify();
+            }));
+        root = if stacked {
+            root.flex_col()
+                .min_h(px(hero_height(class)))
+                .child(media)
+                .child(panel)
+        } else {
+            root.h(px(hero_height(class))).child(panel).child(media)
+        };
+        if n > 1 {
+            let arrow = |id: &'static str, icon: &'static str, step: usize| {
+                widgets::focusable(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(metric::H_CONTROL))
+                        .rounded_full()
+                        .bg(t.media_ctrl)
+                        .cursor_pointer()
+                        .child(widgets::icon(icon, 16., t.media_ctrl_fg)),
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.explore.hero = (ix + step) % n;
+                    cx.notify();
+                }))
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .right(px(space::S4))
+                    .top(px(if stacked {
+                        hero_media_height(class) - 32. - space::S4
+                    } else {
+                        hero_height(class) - 32. - space::S4
+                    }))
+                    .flex()
+                    .gap_2()
+                    .child(arrow("hero-prev", "chevron-left", n - 1))
+                    .child(arrow("hero-next", "chevron-right", 1)),
+            );
+        }
+        Some(root.into_any_element())
+    }
+
+    /// A section title with its "See all" link to the whole collection.
+    fn section_head(
+        &mut self,
+        title: &str,
+        collection: Collection,
+        leading: Vec<AnyElement>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let see_all = widgets::see_all(("see-all", collection as usize), t).on_click(
+            cx.listener(move |this, _, _, cx| this.push(Page::Collection(collection), cx)),
+        );
+        let trailing = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(leading)
+            .child(see_all)
+            .into_any_element();
+        widgets::section_header(title, Some(trailing), t).into_any_element()
+    }
+
+    /// Top charts: a ranked list in two columns.
+    fn explore_charts(
+        &mut self,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cards = match collection_cards(self.store.read(cx), Collection::Popular) {
+            Load::Failed(_) => return None,
+            Load::Loading => None,
+            Load::Ready(cards) if cards.is_empty() => return None,
+            Load::Ready(cards) => Some(cards),
+        };
+        let cols = if class == WidthClass::Expanded { 2 } else { 1 };
+        let mut columns = div().flex().gap(px(space::S6));
+        match cards {
+            None => {
+                let rows: Vec<usize> = (0..CHART_ROWS).collect();
+                for col in by_column(rows, cols) {
+                    columns = columns.child(
+                        div().flex().flex_col().flex_1().min_w_0().children(
+                            col.into_iter()
+                                .map(|ix| widgets::skeleton_row(ix, t.panel, t)),
+                        ),
+                    );
+                }
+            }
+            Some(cards) => {
+                let ranked: Vec<(usize, Card)> = cards
+                    .into_iter()
+                    .take(CHART_ROWS)
+                    .enumerate()
+                    .map(|(i, (card, _))| (i, card))
+                    .collect();
+                for col in by_column(ranked, cols) {
+                    let rows: Vec<AnyElement> = col
+                        .iter()
+                        .map(|(i, card)| {
+                            self.app_row("chart", *i, card, RowStyle::app(Some(i + 1)), t, cx)
+                        })
+                        .collect();
+                    columns =
+                        columns.child(div().flex().flex_col().flex_1().min_w_0().children(rows));
+                }
+            }
+        }
+        let head = self.section_head("Top charts", Collection::Popular, Vec::new(), t, cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(head)
+                .child(columns)
+                .into_any_element(),
+        )
+    }
+
+    /// Trending now: a horizontal shelf of screenshot cards, bleeding to the window edge.
+    fn explore_shelf(
+        &mut self,
+        class: WidthClass,
+        pad: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let card_w = if class == WidthClass::Compact {
+            160.
+        } else {
+            metric::W_SHELF_CARD
+        };
+        let media_h = (card_w * 9. / 16.).round();
+        let now = now();
+        let cards: Option<Vec<ShelfCard>> = {
+            let store = self.store.read(cx);
+            match collection_cards(store, Collection::Trending) {
+                Load::Failed(_) => return None,
+                Load::Loading => None,
+                Load::Ready(cards) if cards.is_empty() => return None,
+                Load::Ready(cards) => Some(
+                    cards
+                        .into_iter()
+                        .take(SHELF_CARDS)
+                        .map(|(card, hit)| {
+                            let app = store.catalog.get(&card.id);
+                            ShelfCard {
+                                shot: app
+                                    .and_then(|a| a.screenshots.first())
+                                    .map(|s| s.thumbnail.clone().unwrap_or_else(|| s.full.clone())),
+                                category: app.and_then(|a| {
+                                    a.categories
+                                        .iter()
+                                        .find(|c| store.categories.iter().any(|(n, _)| n == *c))
+                                        .map(|c| category_label(c).to_string())
+                                }),
+                                installs: hit.installs_last_month,
+                                card,
+                            }
+                        })
+                        .collect(),
+                ),
+            }
+        };
+        let _ = now;
+
+        let mut shelf = div()
+            .id("shelf")
+            .flex()
+            .gap(px(space::S3))
+            .pr(px(pad))
+            .overflow_x_scroll()
+            .track_scroll(&self.explore.shelf);
+        match cards {
+            None => {
+                for i in 0..4usize {
+                    shelf = shelf.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(px(card_w))
+                            .rounded(px(metric::RADIUS_MD))
+                            .overflow_hidden()
+                            .bg(t.surface)
+                            .child(widgets::skeleton(
+                                ("shelf-sk-media", i),
+                                px(card_w),
+                                media_h,
+                                0.,
+                                t,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(space::S3))
+                                    .p_3()
+                                    .child(widgets::skeleton(
+                                        ("shelf-sk-name", i),
+                                        px(card_w * 0.6),
+                                        12.,
+                                        4.,
+                                        t,
+                                    ))
+                                    .child(widgets::skeleton(
+                                        ("shelf-sk-cat", i),
+                                        px(card_w * 0.35),
+                                        10.,
+                                        4.,
+                                        t,
+                                    ))
+                                    .child(widgets::skeleton_tag(
+                                        ("shelf-sk-tag", i),
+                                        TagSize::Sm,
+                                        t.surface,
+                                        t,
+                                    )),
+                            ),
+                    );
+                }
+            }
+            Some(cards) => {
+                for (i, c) in cards.into_iter().enumerate() {
+                    shelf = shelf.child(self.shelf_card(i, c, card_w, media_h, t, cx));
+                }
+            }
+        }
+
+        let handle = self.explore.shelf.clone();
+        let step = (card_w + space::S3) * 2.;
+        let scroll = |id: &'static str, icon: &'static str, tip: &'static str, dir: f32| {
+            let handle = handle.clone();
+            widgets::icon_button(id, icon, tip, None, t).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    let offset = handle.offset();
+                    let max = f32::from(handle.max_offset().x);
+                    let x = (f32::from(offset.x) + dir * step).clamp(-max, 0.);
+                    handle.set_offset(point(px(x), offset.y));
+                    cx.notify();
+                },
+            ))
+        };
+        let arrows = vec![
+            scroll("shelf-prev", "chevron-left", "Scroll left", 1.).into_any_element(),
+            scroll("shelf-next", "chevron-right", "Scroll right", -1.).into_any_element(),
+        ];
+        let head = self.section_head("Trending now", Collection::Trending, arrows, t, cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(head)
+                // The cards run on to the window's edge, which says there are more.
+                .child(div().mr(px(-pad)).child(shelf))
+                .into_any_element(),
+        )
+    }
+
+    fn shelf_card(
+        &mut self,
+        ix: usize,
+        c: ShelfCard,
+        width: f32,
+        media_h: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = c.card.id.clone();
+        let icon = self
+            .store
+            .update(cx, |s, cx| s.icon(c.card.icon.as_ref(), cx));
+        let shot = c
+            .shot
+            .and_then(|url| self.store.update(cx, |s, cx| s.image(&url, cx)));
+        let media = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(width))
+            .h(px(media_h))
+            .bg(t.art);
+        let media = match shot {
+            Some(path) => media.child(
+                img(path)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .rounded_t(px(metric::RADIUS_MD)),
+            ),
+            None => media.child(widgets::app_icon(
+                icon.clone(),
+                &c.card.name,
+                metric::ICON_LG,
+                t,
+            )),
+        };
+        let mut title = div().flex().items_center().gap(px(6.)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(text::BASE))
+                .font_weight(weight::STRONG)
+                .text_color(t.fg)
+                .child(c.card.name.clone()),
+        );
+        if c.card.verified {
+            title = title.child(widgets::icon("verified", 14., t.muted));
+        }
+        let mut names = div().flex().flex_col().flex_1().min_w_0().child(title);
+        if let Some(category) = c.category {
+            names = names.child(
+                div()
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .text_color(t.muted)
+                    .child(category),
+            );
+        }
+        let tag = self.id_tag(("shelf-tag", ix), &id, TagSize::Sm, t.surface, false, t, cx);
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .text_color(t.meta)
+                    .num()
+                    .child(
+                        c.installs
+                            .map(|n| format!("{} installs / month", compact_count(n)))
+                            .unwrap_or_default(),
+                    ),
+            )
+            .child(tag);
+        let hover = t.surface_2;
+        widgets::focusable(
+            div()
+                .id(("shelf-card", ix))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(width))
+                .rounded(px(metric::RADIUS_MD))
+                .overflow_hidden()
+                .bg(t.surface)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover)),
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.open_app(&id, cx)))
+        .child(media)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S3))
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(widgets::app_icon(
+                            icon,
+                            &c.card.name,
+                            metric::ICON_XS + 4.,
+                            t,
+                        ))
+                        .child(names),
+                )
+                .child(footer),
+        )
+        .into_any_element()
+    }
+
+    /// New and updated: a dense list with version and date. While Flathub is unreachable
+    /// it lists the catalog's newest releases instead.
+    fn explore_new(
+        &mut self,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = now();
+        let (rows, offline): (Option<Vec<NewRow>>, bool) = {
+            let store = self.store.read(cx);
+            match collection_cards(store, Collection::RecentlyUpdated) {
+                Load::Loading => (None, false),
+                Load::Failed(_) => (Some(newest_in_catalog(store, NEW_ROWS, now)), true),
+                Load::Ready(cards) => (
+                    Some(
+                        cards
+                            .into_iter()
+                            .take(NEW_ROWS)
+                            .map(|(card, _)| {
+                                let (version, date) = latest_release(store, &card.id, now);
+                                NewRow {
+                                    card,
+                                    version,
+                                    date,
+                                }
+                            })
+                            .collect(),
+                    ),
+                    false,
+                ),
+            }
+        };
+        if rows.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        let cols = if class == WidthClass::Compact { 1 } else { 2 };
+        let mut columns = div().flex().gap(px(space::S6));
+        match rows {
+            None => {
+                let rows: Vec<usize> = (0..NEW_ROWS).collect();
+                for col in by_column(rows, cols) {
+                    columns = columns.child(
+                        div().flex().flex_col().flex_1().min_w_0().children(
+                            col.into_iter()
+                                .map(|ix| widgets::skeleton_row(100 + ix, t.panel, t)),
+                        ),
+                    );
+                }
+            }
+            Some(rows) => {
+                let indexed: Vec<(usize, NewRow)> = rows.into_iter().enumerate().collect();
+                for col in by_column(indexed, cols) {
+                    let built: Vec<AnyElement> = col
+                        .into_iter()
+                        .map(|(i, r)| {
+                            self.app_row(
+                                "new",
+                                i,
+                                &r.card,
+                                RowStyle::compact(r.version, r.date),
+                                t,
+                                cx,
+                            )
+                        })
+                        .collect();
+                    columns =
+                        columns.child(div().flex().flex_col().flex_1().min_w_0().children(built));
+                }
+            }
+        }
+        let head = if offline {
+            widgets::section_header("New and updated", None, t).into_any_element()
+        } else {
+            self.section_head(
+                "New and updated",
+                Collection::RecentlyUpdated,
+                Vec::new(),
+                t,
+                cx,
+            )
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(head)
+                .child(columns)
+                .into_any_element(),
+        )
+    }
+
+    /// Browse by category: tiles, the last one opening the rest.
+    fn explore_tiles(
+        &mut self,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (categories, loading) = {
+            let store = self.store.read(cx);
+            (store.categories.clone(), store.catalog_loading)
+        };
+        let cols = match class {
+            WidthClass::Expanded => 4,
+            WidthClass::Medium => 3,
+            WidthClass::Compact => 2,
+        };
+        if !loading && categories.is_empty() {
+            return None;
+        }
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        if loading {
+            for i in 0..cols * 2 {
+                tiles.push(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(widgets::skeleton(
+                            ("tile-sk", i),
+                            gpui::relative(1.),
+                            72.,
+                            metric::RADIUS_MD,
+                            t,
+                        ))
+                        .into_any_element(),
+                );
+            }
+        } else {
+            let expanded = self.explore.all_categories;
+            let total = categories.len();
+            let shown = if expanded || total <= TILES + 1 {
+                total
+            } else {
+                TILES
+            };
+            for (ix, (name, count)) in categories.into_iter().take(shown).enumerate() {
+                let target = name.clone();
+                tiles.push(
+                    tile(
+                        ("category", ix),
+                        category_icon(&name),
+                        category_label(&name).to_string(),
+                        plural(count, "app", "apps"),
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.push(Page::Category(target.clone()), cx)
+                    }))
+                    .into_any_element(),
+                );
+            }
+            if total > TILES + 1 {
+                let (label, sub) = if expanded {
+                    ("Fewer categories".to_string(), String::new())
+                } else {
+                    ("All categories".to_string(), format!("{total} categories"))
+                };
+                tiles.push(
+                    tile("category-all", "grid", label, sub, t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.explore.all_categories = !this.explore.all_categories;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let mut grid = div().flex().flex_col().gap(px(space::S3));
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let mut row = div().flex().gap(px(space::S3));
+            let mut filled = 0;
+            for tile in tiles.by_ref().take(cols) {
+                row = row.child(div().flex_1().min_w_0().child(tile));
+                filled += 1;
+            }
+            // Short last row: keep the tile width of the rows above.
+            for _ in filled..cols {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(widgets::section_header("Browse by category", None, t))
+                .child(grid)
+                .into_any_element(),
+        )
+    }
+
+    // ───────────────────────────── list pages ─────────────────────────────
+
+    /// The title row of a list page: the title and what it counts.
+    fn list_title(&self, title: &str, count: Option<String>, pad: f32, t: &Theme) -> AnyElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_baseline()
+            .gap_3()
+            .h(px(metric::H_TOPBAR + 8.))
+            .pt(px(space::S4))
+            .px(px(pad))
+            .w_full()
+            .max_w(px(metric::CONTENT_MAX + 2. * pad))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(text::XL))
+                    .font_weight(weight::STRONG)
+                    .text_color(t.fg)
+                    .child(title.to_string()),
+            )
+            .children(count.map(|count| {
+                div()
+                    .flex_none()
+                    .text_size(px(text::BASE))
+                    .text_color(t.muted)
+                    .num()
+                    .child(count)
+            }))
+            .into_any_element()
+    }
+
+    /// A page of a title and a scrolling list, centred at the content's maximum width.
+    fn list_page(title: AnyElement, banner: Option<AnyElement>, body: AnyElement) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(banner)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .child(title)
                     .child(body),
             )
+            .into_any_element()
+    }
+
+    /// A virtualised list of fixed-height rows.
+    fn rows_list(
+        &mut self,
+        id: &'static str,
+        items: Vec<Item>,
+        pad: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = items.len();
+        let items = Rc::new(items);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(px(metric::CONTENT_MAX + 2. * pad))
+            .px(px(pad))
+            .child(
+                uniform_list(
+                    id,
+                    count,
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        let t = Theme::get(cx);
+                        range
+                            .map(|ix| match &items[ix] {
+                                Item::Heading(label) => heading(label, &t).into_any_element(),
+                                Item::App(card, rank) => {
+                                    this.app_row(id, ix, card, RowStyle::app(*rank), &t, cx)
+                                }
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// Placeholder rows while a list loads.
+    fn skeleton_rows(pad: f32, t: &Theme) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(metric::CONTENT_MAX + 2. * pad))
+            .px(px(pad))
+            .children((0..SKELETON_ROWS + 2).map(|ix| widgets::skeleton_row(ix, t.panel, t)))
             .into_any_element()
     }
 
@@ -280,24 +1654,120 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let store = self.store.read(cx);
-        let cards: Vec<Card> = store
-            .catalog
-            .in_category(category)
-            .into_iter()
-            .filter(|a| store.visible(&a.id))
-            .map(Card::from)
-            .collect();
-        let title = format!("{} · {} apps", category_label(category), cards.len());
-        let list = self.grid_list("category-grid", cards, window, cx);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(self.header(&title, Vec::new(), t, cx))
-            .child(list)
+        let pad = WidthClass::of(window).page_pad();
+        let (items, loading): (Vec<Item>, bool) = {
+            let store = self.store.read(cx);
+            (
+                store
+                    .catalog
+                    .in_category(category)
+                    .into_iter()
+                    .filter(|a| store.visible(&a.id))
+                    .map(|a| Item::App(Card::from(a), None))
+                    .collect(),
+                store.catalog_loading,
+            )
+        };
+        let title = self.list_title(
+            category_label(category),
+            (!loading).then(|| plural(items.len(), "app", "apps")),
+            pad,
+            t,
+        );
+        let body = if loading {
+            Self::skeleton_rows(pad, t)
+        } else if items.is_empty() {
+            widgets::empty_state(
+                "grid",
+                "No apps in this category",
+                "The catalog lists nothing here yet. Refresh it, or look through the other categories.",
+                Some(self.explore_button("category-back", "Browse categories", t, cx)),
+                t,
+            )
             .into_any_element()
+        } else {
+            self.rows_list("category", items, pad, cx)
+        };
+        Self::list_page(title, None, body)
+    }
+
+    /// A default button that goes back to Explore.
+    fn explore_button(
+        &mut self,
+        id: &'static str,
+        label: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        widgets::button(id, label, Kind::Default, None, t)
+            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Explore, cx)))
+            .into_any_element()
+    }
+
+    /// "See all" of an Explore shelf: every app Flathub returned for the collection.
+    pub fn render_collection(
+        &mut self,
+        collection: Collection,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pad = WidthClass::of(window).page_pad();
+        let (title, cards) = {
+            let store = self.store.read(cx);
+            let title = store
+                .sections
+                .iter()
+                .find(|s| s.collection == collection)
+                .map_or("Apps", |s| s.title);
+            (title, collection_cards(store, collection))
+        };
+        let ranked = collection == Collection::Popular;
+        match cards {
+            Load::Loading => {
+                let title = self.list_title(title, None, pad, t);
+                Self::list_page(title, None, Self::skeleton_rows(pad, t))
+            }
+            Load::Failed(_) => {
+                let title = self.list_title(title, None, pad, t);
+                let retry = widgets::button("collection-retry", "Retry", Kind::Default, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.reload_explore(cx))
+                    }))
+                    .into_any_element();
+                let body = widgets::empty_state(
+                    "globe",
+                    "Couldn’t reach Flathub",
+                    "This list comes from Flathub. Check the connection and try again.",
+                    Some(retry),
+                    t,
+                )
+                .into_any_element();
+                Self::list_page(title, None, body)
+            }
+            Load::Ready(cards) => {
+                let title =
+                    self.list_title(title, Some(plural(cards.len(), "app", "apps")), pad, t);
+                let items: Vec<Item> = cards
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (card, _))| Item::App(card, ranked.then_some(i + 1)))
+                    .collect();
+                let body = if items.is_empty() {
+                    widgets::empty_state(
+                        "grid",
+                        "Nothing here right now",
+                        "Flathub returned no apps for this list.",
+                        Some(self.explore_button("collection-back", "Back to Explore", t, cx)),
+                        t,
+                    )
+                    .into_any_element()
+                } else {
+                    self.rows_list("collection", items, pad, cx)
+                };
+                Self::list_page(title, None, body)
+            }
+        }
     }
 
     pub fn render_search(
@@ -306,35 +1776,197 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pad = WidthClass::of(window).page_pad();
         let query = self.query(cx);
-        let store = self.store.read(cx);
-        let cards: Vec<Card> = store
-            .search(&query, 200)
-            .into_iter()
-            .filter(|a| store.visible(&a.id))
-            .map(Card::from)
-            .collect();
-        let title = format!("Results for “{query}”");
-        let body = if cards.is_empty() {
-            let message = if store.catalog_loading {
-                "Loading the local catalog…"
-            } else {
-                "No apps match your search."
-            };
-            div()
-                .px(px(PAGE_PAD))
-                .child(widgets::note(message, t))
-                .into_any_element()
-        } else {
-            self.grid_list("search-grid", cards, window, cx)
+        let (hits, loading) = {
+            let store = self.store.read(cx);
+            let hits: Vec<(u32, Card)> = store
+                .search(&query, SEARCH_LIMIT)
+                .into_iter()
+                .filter(|(_, a)| store.visible(&a.id))
+                .map(|(score, a)| (score, Card::from(a)))
+                .collect();
+            (hits, store.catalog_loading)
         };
+        let title = format!("Results for “{query}”");
+        if hits.is_empty() {
+            let count = (!loading).then(|| "0 apps".to_string());
+            let title = self.list_title(&title, count, pad, t);
+            let body = if loading {
+                Self::skeleton_rows(pad, t)
+            } else {
+                let clear = self.explore_button("search-explore", "Browse categories", t, cx);
+                widgets::empty_state(
+                    "search",
+                    &format!("No apps match “{query}”"),
+                    "Check the spelling, or look through the categories.",
+                    Some(clear),
+                    t,
+                )
+                .into_any_element()
+            };
+            return Self::list_page(title, None, body);
+        }
+        let total = hits.len();
+        let count = if total >= SEARCH_LIMIT {
+            format!("{}+ apps", thousands(SEARCH_LIMIT))
+        } else {
+            plural(total, "app", "apps")
+        };
+        let best = hits.iter().take_while(|(s, _)| *s >= BEST_MATCH).count();
+        let mut items: Vec<Item> = Vec::with_capacity(total + 2);
+        // The groups only mean something when both exist.
+        let grouped = best > 0 && best < total;
+        for (i, (_, card)) in hits.into_iter().enumerate() {
+            if grouped && i == 0 {
+                items.push(Item::Heading("Best match"));
+            }
+            if grouped && i == best {
+                items.push(Item::Heading("Apps"));
+            }
+            items.push(Item::App(card, None));
+        }
+        let title = self.list_title(&title, Some(count), pad, t);
+        let list = self.rows_list("search", items, pad, cx);
+        Self::list_page(title, None, list)
+    }
+}
+
+/// A heading between groups of a list, in a row of the list's height.
+fn heading(label: &'static str, t: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_end()
+        .w_full()
+        .h(px(metric::H_ROW_APP))
+        .px_2()
+        .pb(px(space::S2))
+        .text_size(px(text::XS))
+        .font_weight(weight::STRONG)
+        .text_color(t.muted)
+        .child(label)
+}
+
+/// A category tile: icon in a square, name, count, chevron.
+fn tile(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    title: String,
+    sub: String,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    let hover = t.border_strong;
+    let mut names = div().flex().flex_col().flex_1().min_w_0().child(
+        div()
+            .truncate()
+            .text_size(px(text::BASE))
+            .font_weight(weight::STRONG)
+            .text_color(t.fg)
+            .child(title),
+    );
+    if !sub.is_empty() {
+        names = names.child(
+            div()
+                .truncate()
+                .text_size(px(text::XS))
+                .text_color(t.muted)
+                .num()
+                .child(sub),
+        );
+    }
+    widgets::focusable(
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(72.))
+            .px_4()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border_soft)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(hover)),
+        t,
+    )
+    .child(
         div()
             .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(self.header(&title, Vec::new(), t, cx))
-            .child(body)
-            .into_any_element()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(metric::ICON_SM))
+            .rounded(px(metric::RADIUS_TAG))
+            .bg(t.surface_2)
+            .child(widgets::icon(icon, 20., t.fg_2)),
+    )
+    .child(names)
+    .child(widgets::icon("chevron-right", 16., t.muted))
+}
+
+/// Height of the hero card (Expanded), or of its text part's minimum (stacked).
+fn hero_height(class: WidthClass) -> f32 {
+    match class {
+        WidthClass::Expanded => metric::H_HERO,
+        WidthClass::Medium => hero_media_height(class) + 220.,
+        WidthClass::Compact => hero_media_height(class) + 180.,
+    }
+}
+
+/// Height of the hero's screenshot when it sits above the text.
+fn hero_media_height(class: WidthClass) -> f32 {
+    match class {
+        WidthClass::Expanded => metric::H_HERO,
+        WidthClass::Medium => 200.,
+        WidthClass::Compact => 140.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_read_at_a_glance() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1025), "1,025");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(compact_count(950), "950");
+        assert_eq!(compact_count(8200), "8.2k");
+        assert_eq!(compact_count(12_000), "12k");
+        assert_eq!(compact_count(999_999), "1M");
+        assert_eq!(compact_count(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn dates_name_the_year_only_when_it_differs() {
+        let now = 1_796_774_400; // 2026-12-09
+        assert_eq!(short_date(now - 86_400 * 7, now).as_deref(), Some("2 Dec"));
+        assert_eq!(
+            short_date(now - 86_400 * 400, now).as_deref(),
+            Some("4 Nov 2025")
+        );
+        assert_eq!(long_day("2026-12-09").as_deref(), Some("9 December"));
+        assert_eq!(long_day("garbage"), None);
+    }
+
+    #[test]
+    fn columns_fill_from_the_left() {
+        assert_eq!(
+            by_column((1..=8).collect(), 2),
+            vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
+        );
+        assert_eq!(
+            by_column((1..=5).collect(), 2),
+            vec![vec![1, 2, 3], vec![4, 5]]
+        );
+        assert_eq!(by_column((1..=3).collect(), 1), vec![vec![1, 2, 3]]);
+        assert_eq!(
+            by_column(Vec::<u8>::new(), 2),
+            vec![Vec::<u8>::new(), Vec::<u8>::new()]
+        );
     }
 }

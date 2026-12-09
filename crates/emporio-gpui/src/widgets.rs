@@ -2,9 +2,6 @@
 //! chips, segmented control, switch, banner, skeletons, empty state, section header, field
 //! frame, icons and tooltips. Colours come from [`Theme`], sizes from [`metric`].
 
-// The widget set is complete; the screens adopt it one by one. Drop this once they have.
-#![allow(dead_code)]
-
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
@@ -90,7 +87,9 @@ pub fn icon(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
 /// Keyboard focus ring (2 px gap, 2 px `accent_fg`), shown only after keyboard navigation.
 pub fn focusable(el: Stateful<Div>, t: &Theme) -> Stateful<Div> {
     let ring = t.focus_ring.to_vec();
-    el.focusable().focus_visible(move |s| s.shadow(ring))
+    el.focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| s.shadow(ring))
 }
 
 /// A semantic state colour pair, always shown with an icon and a word.
@@ -211,12 +210,16 @@ impl TagSize {
 }
 
 /// What an app is, on this machine. When several things are true the order is
-/// Failed > Password > Installing / Removing > Queued > Update > Open > Get;
+/// Failed > Installing / Removing > Queued > Update > Open > Get;
 /// [`crate::store::Store::tag_state`] applies it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TagState {
     /// Not installed; `solid` is the one primary tag of a view.
     Get {
+        solid: bool,
+    },
+    /// Painted like `Get`, labelled "Install" (installing from a file).
+    Install {
         solid: bool,
     },
     Open,
@@ -234,8 +237,6 @@ pub enum TagState {
     Queued {
         position: Option<usize>,
     },
-    /// Waiting for the polkit prompt.
-    Password,
     Failed,
 }
 
@@ -253,9 +254,9 @@ fn ordinal(n: usize) -> String {
 impl TagState {
     /// Short forms at `Sm`, long forms above; never more than three words.
     pub fn label(self, size: TagSize) -> String {
-        let small = size == TagSize::Sm;
         match self {
             Self::Get { .. } => "Get".into(),
+            Self::Install { .. } => "Install".into(),
             Self::Open => "Open".into(),
             Self::Update { .. } => "Update".into(),
             Self::Installing { percent, updating } => {
@@ -272,8 +273,6 @@ impl TagState {
                 Some(n) if size == TagSize::Xl => format!("Queued · {}", ordinal(n)),
                 _ => "Queued".into(),
             },
-            Self::Password if small => "Password".into(),
-            Self::Password => "Waiting for password".into(),
             Self::Failed => "Retry".into(),
         }
     }
@@ -281,7 +280,6 @@ impl TagState {
     fn icon(self) -> Option<&'static str> {
         match self {
             Self::Queued { .. } => Some("clock"),
-            Self::Password => Some("lock"),
             Self::Failed => Some("refresh"),
             _ => None,
         }
@@ -378,7 +376,7 @@ pub fn tag(
 
     // fill, edge, dashed, text, weight, hover fill, pressed fill
     let (fill, edge, dashed, fg, wt, hover, pressed) = match state {
-        TagState::Get { solid: true } => (
+        TagState::Get { solid: true } | TagState::Install { solid: true } => (
             t.accent,
             clear(),
             false,
@@ -387,7 +385,7 @@ pub fn tag(
             t.accent_hover,
             t.accent_hover,
         ),
-        TagState::Get { solid: false } => (
+        TagState::Get { solid: false } | TagState::Install { solid: false } => (
             t.surface_3,
             clear(),
             false,
@@ -423,7 +421,7 @@ pub fn tag(
             t.accent_tint_2,
             t.accent_tint,
         ),
-        TagState::Queued { .. } | TagState::Password => (
+        TagState::Queued { .. } => (
             clear(),
             t.control_edge,
             true,
@@ -782,42 +780,6 @@ pub fn switch(id: impl Into<ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
     )
 }
 
-/// A 16 px checkbox; the caller attaches `on_click`.
-pub fn checkbox(id: impl Into<ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
-    let el = div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(16.))
-        .rounded(px(metric::RADIUS_XS))
-        .border_1()
-        .border_color(if on { t.accent } else { t.control_edge })
-        .bg(if on { t.accent } else { clear() })
-        .cursor_pointer();
-    focusable(
-        if on {
-            el.child(icon("check", 12., t.accent_on))
-        } else {
-            el
-        },
-        t,
-    )
-}
-
-/// A thin horizontal progress bar; `percent` of `None` draws it empty.
-pub fn progress(percent: Option<u8>, t: &Theme) -> impl IntoElement {
-    let p = f32::from(percent.unwrap_or(0).min(100)) / 100.0;
-    div()
-        .w_full()
-        .h(px(4.0))
-        .rounded_full()
-        .bg(t.surface_3)
-        .overflow_hidden()
-        .child(div().h_full().w(relative(p)).rounded_full().bg(t.accent))
-}
-
 // ───────────────────────── banner, empty state, headers ─────────────────────────
 
 /// A banner: state tint, icon, a bold lead sentence plus one explanatory sentence, and the
@@ -1166,11 +1128,6 @@ mod tests {
         assert_eq!(s.label(TagSize::Sm), "42%");
         assert_eq!(s.label(TagSize::Md), "42%");
         assert_eq!(s.label(TagSize::Lg), "Updating 42%");
-        assert_eq!(TagState::Password.label(TagSize::Sm), "Password");
-        assert_eq!(
-            TagState::Password.label(TagSize::Md),
-            "Waiting for password"
-        );
         assert_eq!(
             TagState::Queued { position: Some(3) }.label(TagSize::Xl),
             "Queued · 3rd"

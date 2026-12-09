@@ -2,8 +2,8 @@
 //! the styling and key bindings the sidebar needs.
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Styled, Window, px,
-    rgb_to_hsla,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Styled,
+    Window, px, rgb_to_hsla,
 };
 use gpui_ce_elements::editable_text::{
     StringStorage,
@@ -11,7 +11,10 @@ use gpui_ce_elements::editable_text::{
     text_input,
 };
 
-pub use gpui_ce_elements::editable_text::{EditableTextState as InputState, TextChanged};
+pub use gpui_ce_elements::editable_text::{
+    EditableTextState as InputState, TextChanged,
+    actions::{Enter, Tab},
+};
 
 use crate::theme::{Theme, text};
 
@@ -44,6 +47,28 @@ pub fn field(
         .whitespace_nowrap()
         .text_size(px(text::BASE))
         .text_color(theme.fg)
+}
+
+/// The field `id` in a 32 px frame that shows the focus ring while it has focus.
+pub fn framed(
+    id: &'static str,
+    state: &Entity<InputState>,
+    placeholder: &'static str,
+    window: &Window,
+    theme: &Theme,
+    cx: &App,
+) -> gpui::Div {
+    crate::widgets::field_frame(
+        is_focused(state, window, cx),
+        crate::theme::metric::H_CONTROL,
+        theme,
+    )
+    .child(
+        gpui::div()
+            .flex_1()
+            .min_w_0()
+            .child(field(id, state, placeholder, theme)),
+    )
 }
 
 pub fn focus_handle(state: &Entity<InputState>, cx: &App) -> FocusHandle {
