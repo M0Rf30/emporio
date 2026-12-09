@@ -58,7 +58,7 @@ impl Emporio {
                 mono.push((range.clone(), SharedString::from(MONO)));
             }
             if let Some(url) = &span.link {
-                style.color = Some(t.link.into_color());
+                style.color = Some(t.accent_fg.into_color());
                 style.underline = Some(UnderlineStyle {
                     thickness: px(1.0),
                     color: None,

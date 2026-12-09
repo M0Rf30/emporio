@@ -12,7 +12,7 @@ use crate::{
     app::{Emporio, PAGE_PAD},
     details::AppInfo,
     store::{JobState, Load},
-    theme::Theme,
+    theme::{Theme, WidthClass},
     widgets::{self, Kind},
 };
 
@@ -190,9 +190,9 @@ impl Emporio {
                     .rounded_md()
                     .bg(t.surface)
                     .border_1()
-                    .border_color(t.warning)
+                    .border_color(t.warn)
                     .text_sm()
-                    .text_color(t.warning)
+                    .text_color(t.warn)
                     .child(format!("End of life: {reason}")),
             );
         }
@@ -284,7 +284,7 @@ impl Emporio {
                         .child(widgets::progress(percent, t)),
                 )
                 .child(
-                    widgets::button("cancel", "Cancel", Kind::Secondary, None, t).on_click(
+                    widgets::button("cancel", "Cancel", Kind::Default, None, t).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.store.update(cx, |s, cx| s.cancel(job_id, cx))
                         }),
@@ -383,7 +383,7 @@ impl Emporio {
                 }
                 let (id, scope) = (app.id.clone(), r.scope);
                 let open_kind = if has_update {
-                    Kind::Secondary
+                    Kind::Default
                 } else {
                     Kind::Primary
                 };
@@ -424,14 +424,14 @@ impl Emporio {
             .flex()
             .items_center()
             .gap_3()
-            .child(div().text_sm().text_color(t.warning).child(note));
+            .child(div().text_sm().text_color(t.warn).child(note));
         if let Some((remote, title, r)) = reinstall {
             let job_title = format!("Reinstalling {}", app.name);
             notice = notice.child(
                 widgets::button(
                     "reinstall",
                     &format!("Get updates from {title}"),
-                    Kind::Secondary,
+                    Kind::Default,
                     blocked,
                     t,
                 )
@@ -465,8 +465,9 @@ impl Emporio {
         let shot = self.shot.min(app.screenshots.len() - 1);
         let selected = &app.screenshots[shot];
         let big_path = self.store.update(cx, |s, cx| s.image(&selected.full, cx));
-        let width =
-            f32::from(window.viewport_size().width) - crate::app::SIDEBAR_W - 2.0 * PAGE_PAD;
+        let width = f32::from(window.viewport_size().width)
+            - WidthClass::of(window).sidebar()
+            - 2.0 * PAGE_PAD;
         let stage = div()
             .flex()
             .items_center()

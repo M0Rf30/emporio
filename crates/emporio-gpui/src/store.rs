@@ -28,7 +28,7 @@ use emporio_core::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Task};
 
-use crate::daemon::Handle;
+use crate::{daemon::Handle, widgets::TagState};
 
 /// Finished jobs kept in the queue list.
 const KEEP_FINISHED: usize = 30;
@@ -597,6 +597,26 @@ impl Store {
         .detach();
     }
 
+    /// Checks `flatpak` again, then reloads the installed refs, the updates and the catalog:
+    /// the refresh button, Ctrl+R and the banner's "Check again".
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let flatpak = cx
+                .background_executor()
+                .spawn(async { transaction::available() })
+                .await;
+            this.update(cx, |s, cx| {
+                s.flatpak = flatpak;
+                s.reload_installed(cx);
+                s.reload_updates(cx);
+                s.refresh_appstream(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Reads the installations again after something changed them (a job of ours, or another
     /// program): the remotes, then the installed refs and pending updates. The catalog is
     /// reloaded, with fresh appstream data, only when the set of enabled remotes differs.
@@ -855,6 +875,54 @@ impl Store {
     /// The queued or running job that installs, updates or removes `id`.
     pub fn job_for(&self, id: &str) -> Option<&Job> {
         self.jobs.iter().find(|j| j.active() && j.touches(id))
+    }
+
+    /// The tag of `id` on this machine, by precedence: the active job (running, else queued),
+    /// a failed last job, a pending update, installed, not installed.
+    #[allow(dead_code)] // used by the screens' tags once they adopt `widgets::tag`
+    pub fn tag_state(&self, id: &str) -> TagState {
+        if let Some(job) = self.job_for(id) {
+            return match &job.state {
+                JobState::Running { percent, .. } => match job.op {
+                    Op::Uninstall { .. } => TagState::Removing,
+                    Op::Update { .. } => TagState::Installing {
+                        percent: percent.unwrap_or(0),
+                        updating: true,
+                    },
+                    _ => TagState::Installing {
+                        percent: percent.unwrap_or(0),
+                        updating: false,
+                    },
+                },
+                _ => {
+                    let before = self
+                        .jobs
+                        .iter()
+                        .take_while(|j| j.id != job.id)
+                        .filter(|j| matches!(j.state, JobState::Queued))
+                        .count();
+                    TagState::Queued {
+                        position: Some(before + 1),
+                    }
+                }
+            };
+        }
+        if self
+            .jobs
+            .iter()
+            .rev()
+            .find(|j| j.touches(id))
+            .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
+        {
+            return TagState::Failed;
+        }
+        if self.update_for(id).is_some() {
+            TagState::Update { solid: false }
+        } else if self.installed.iter().any(|r| r.id == id) {
+            TagState::Open
+        } else {
+            TagState::Get { solid: false }
+        }
     }
 
     /// The remote and scope to install `app` from: the first (user first) enabled remote

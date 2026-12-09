@@ -39,10 +39,11 @@ pub fn show(cx: &mut App) -> Option<WindowHandle<Emporio>> {
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1280.0), px(820.0)),
+            size(px(1100.0), px(720.0)),
             cx,
         ))),
-        window_min_size: Some(size(px(800.0), px(520.0))),
+        // Narrow enough to reach the Compact layout.
+        window_min_size: Some(size(px(360.0), px(560.0))),
         app_id: Some(daemon::NAME.into()),
         ..Default::default()
     };
