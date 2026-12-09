@@ -2,24 +2,24 @@
 //! page and the bookmark button of the app page. The network and keyring work is
 //! `emporio_core::account`; see there for how a sign-in goes without a web view.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use emporio_core::{
     App, Error,
     account::{Account, Favorite, Pending, Provider, Restored, User},
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 
 use crate::{
     app::{Emporio, PAGE_PAD, Page},
-    explore::Card,
     input,
+    perms::{setting_row, settings_group, settings_scroll, settings_skeleton},
     store::{Load, Store},
-    theme::{Theme, clear, metric, text, weight},
-    widgets::{self, Kind},
+    theme::{FiguresExt, Theme, clear, metric, text, weight},
+    widgets::{self, Kind, TagSize, Tone},
 };
 
 /// Flathub renews the session with every request and drops it after 24 hours without one;
@@ -477,13 +477,18 @@ impl Emporio {
         .into_any_element()
     }
 
-    pub fn render_account(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_account(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let user = self.store.read(cx).accounts.user.clone();
-        let body = match user {
-            Some(user) => self.signed_in_body(&user, t, cx),
+        let (banner, body) = match user {
+            Some(user) => (None, self.signed_in_body(&user, t, cx)),
             None => {
                 self.store.update(cx, |s, cx| s.ensure_providers(cx));
-                self.sign_in_body(t, cx)
+                self.sign_in_body(window, t, cx)
             }
         };
         div()
@@ -492,14 +497,8 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(self.header("Flathub account", Vec::new(), t, cx))
-            .child(
-                div()
-                    .id("account-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+            .children(banner)
+            .child(settings_scroll("account-page", body))
             .into_any_element()
     }
 
@@ -507,239 +506,387 @@ impl Emporio {
         let avatar = self.store.update(cx, |s, cx| {
             user.avatar.as_deref().and_then(|url| s.image(url, cx))
         });
-        let count = match &self.store.read(cx).accounts.favorites {
-            Load::Ready(list) => Some(list.len()),
-            _ => None,
+        let favorites = self.store.read(cx).accounts.favorites.clone();
+        let summary = match &favorites {
+            Load::Ready(list) if list.len() == 1 => "1 bookmarked app".to_string(),
+            Load::Ready(list) => format!("{} bookmarked apps", list.len()),
+            Load::Loading => "Loading your bookmarks…".to_string(),
+            Load::Failed(e) => format!("Your bookmarks could not be loaded: {e}"),
         };
-        let summary = match count {
-            Some(1) => "1 bookmarked app".to_string(),
-            Some(n) => format!("{n} bookmarked apps"),
-            None => "Loading your bookmarks…".to_string(),
-        };
-        div()
+        let who = div()
             .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .px(px(PAGE_PAD))
-            .pb(px(PAGE_PAD))
-            .max_w(px(640.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(t.surface)
-                    .border_1()
-                    .border_color(t.border)
-                    .child(widgets::avatar(avatar, &user.name, 64.0, t))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.0))
-                            .child(div().truncate().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(user.name.clone()))
-                            .children(user.login.as_ref().map(|l| div().truncate().text_sm().text_color(t.muted).child(format!("@{l}"))))
-                            .child(div().pt_1().text_sm().text_color(t.fg_2).child(summary)),
-                    ),
-            )
-            .child(widgets::note(
-                "Your bookmarks are the favorites of your flathub.org account. The session is kept in the system keyring (or a private file when there is none) and renewed whenever you use it.",
-                t,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        widgets::button("open-bookmarks", "Open bookmarks", Kind::Primary, None, t)
-                            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Bookmarks, cx))),
-                    )
-                    .child(
-                        widgets::button("sign-out", "Sign out", Kind::Danger, None, t)
-                            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.sign_out(cx)))),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn sign_in_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (flow, providers, error) = {
-            let a = &self.store.read(cx).accounts;
-            (a.flow.clone(), a.providers.clone(), a.error.clone())
-        };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .px(px(PAGE_PAD))
-            .pb(px(PAGE_PAD))
-            .max_w(px(640.0))
+            .items_center()
+            .gap_4()
+            .p_4()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border_soft)
+            .child(widgets::avatar(avatar, &user.name, metric::ICON_MD, t))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(18.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .text_size(px(text::MD))
+                            .font_weight(weight::STRONG)
                             .text_color(t.fg)
-                            .child("Sign in to Flathub"),
+                            .child(user.name.clone()),
                     )
-                    .child(widgets::note(
-                        "Bookmark apps and keep them in sync with flathub.org.",
-                        t,
-                    )),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::SM))
+                            .text_color(t.muted)
+                            .child(match &user.login {
+                                Some(login) => format!("Signed in to Flathub · @{login}"),
+                                None => "Signed in to Flathub".to_string(),
+                            }),
+                    ),
+            )
+            .child(
+                widgets::button("sign-out", "Sign out", Kind::Danger, None, t).on_click(
+                    cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.sign_out(cx))),
+                ),
             );
-        match flow {
-            Flow::Idle => {
-                body = body.child(match providers {
-                    Load::Loading => {
-                        widgets::note("Loading the sign-in methods…", t).into_any_element()
-                    }
-                    Load::Failed(e) => div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.danger)
-                                .child(format!("Flathub could not be reached: {e}")),
-                        )
-                        .child(
-                            widgets::button("retry-providers", "Try again", Kind::Default, None, t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.retry_providers(cx))
-                                })),
-                        )
-                        .into_any_element(),
-                    Load::Ready(list) => div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap_2()
-                        .children(list.into_iter().enumerate().map(|(ix, provider)| {
-                            let label = format!("Continue with {}", provider.name);
-                            widgets::button(("provider", ix), &label, Kind::Default, None, t)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let provider = provider.clone();
-                                    this.store.update(cx, |s, cx| s.begin_sign_in(provider, cx));
-                                }))
-                        }))
-                        .into_any_element(),
-                });
-            }
-            Flow::Starting(name) => {
-                body = body.child(widgets::note(format!("Contacting Flathub for {name}…"), t))
-            }
-            Flow::Completing(_) => body = body.child(widgets::note("Signing in…", t)),
-            Flow::Waiting(pending) => body = body.child(self.paste_step(&pending, t, cx)),
-        }
-        if let Some(error) = error {
-            body = body.child(div().text_sm().text_color(t.danger).child(error));
-        }
-        body.into_any_element()
-    }
-
-    /// The second step: the browser is open on the provider; the user brings back the address.
-    fn paste_step(&mut self, pending: &Pending, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let step = |n: &str, text: String| {
-            div()
-                .flex()
-                .gap_3()
-                .text_sm()
-                .text_color(t.fg_2)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(16.0))
-                        .text_color(t.muted)
-                        .child(format!("{n}.")),
-                )
-                .child(div().flex_1().child(text))
-        };
-        let field = div()
-            .flex()
-            .items_center()
-            .h(px(36.0))
-            .px_3()
-            .rounded_md()
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .child(div().flex_1().min_w_0().child(input::field(
-                "signin-address",
-                &self.signin_input,
-                "https://flathub.org/login/…",
-                t,
-            )));
+        let open = widgets::button("open-bookmarks", "Open bookmarks", Kind::Default, None, t)
+            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Bookmarks, cx)));
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(step("1", format!("Your browser opened {}. Sign in there and allow Flathub access.", pending.provider.name)))
-            .child(step(
-                "2",
-                "The browser then lands on a flathub.org page. It may say the login failed; that is expected. Copy that page’s address from the address bar.".into(),
-            ))
-            .child(step("3", "Paste it here (an empty box uses the clipboard) and finish.".into()))
-            .child(field)
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(widgets::button("finish-sign-in", "Finish sign-in", Kind::Primary, None, t).on_click(cx.listener(|this, _, _, cx| {
-                        let typed = this.signin_input.read(cx).as_str().trim().to_string();
-                        let pasted = if typed.is_empty() { cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default() } else { typed };
-                        this.signin_input.update(cx, |s, cx| s.emplace("", cx));
-                        this.store.update(cx, |s, cx| s.finish_sign_in(pasted, cx));
-                    })))
-                    .child(
-                        widgets::button("reopen-browser", "Open the browser again", Kind::Default, None, t)
-                            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reopen_sign_in(cx)))),
+            .gap(px(28.0))
+            .child(who)
+            .child(settings_group(
+                "Bookmarks",
+                Some(
+                    "They are the favorites of your flathub.org account, kept in sync. The session \
+                     is stored in the system keyring (or a private file when there is none) and \
+                     renewed whenever you use it.",
+                ),
+                vec![
+                    setting_row(
+                        "Your bookmarks",
+                        Some(summary),
+                        false,
+                        false,
+                        open.into_any_element(),
+                        t,
                     )
-                    .child(widgets::button("cancel-sign-in", "Cancel", Kind::Default, None, t).on_click(cx.listener(|this, _, _, cx| {
-                        this.signin_input.update(cx, |s, cx| s.emplace("", cx));
-                        this.store.update(cx, |s, cx| s.cancel_sign_in(cx));
-                    }))),
-            )
+                    .into_any_element(),
+                ],
+                t,
+            ))
             .into_any_element()
     }
 
-    pub fn render_bookmarks(
+    /// The sign-in page: the banner to show under the header, if any, and the body.
+    fn sign_in_body(
         &mut self,
         window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
+    ) -> (Option<Div>, AnyElement) {
+        let (flow, providers, error) = {
+            let a = &self.store.read(cx).accounts;
+            (a.flow.clone(), a.providers.clone(), a.error.clone())
+        };
+        let mut banner = None;
+        let mut body = div().flex().flex_col().gap(px(28.0)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(widgets::section_header("Sign in to Flathub", None, t))
+                .child(widgets::note(
+                    "Bookmark apps and keep them in sync with flathub.org.",
+                    t,
+                )),
+        );
+        match flow {
+            Flow::Idle => {
+                body = body.child(match providers {
+                    Load::Loading => settings_skeleton("Sign in with", 6, 3, t),
+                    Load::Failed(e) => {
+                        let retry =
+                            widgets::button("retry-providers", "Try again", Kind::Default, None, t)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| s.retry_providers(cx))
+                                }));
+                        banner = Some(widgets::banner(
+                            Tone::Danger,
+                            "Couldn't reach Flathub.",
+                            &e,
+                            vec![retry.into_any_element()],
+                            PAGE_PAD,
+                            t,
+                        ));
+                        widgets::empty_state(
+                            "user",
+                            "Sign-in methods are not available right now.",
+                            "Check your connection, then try again.",
+                            None,
+                            t,
+                        )
+                        .into_any_element()
+                    }
+                    Load::Ready(list) if list.is_empty() => widgets::empty_state(
+                        "user",
+                        "Flathub offers no sign-in methods right now.",
+                        "Try again a little later.",
+                        None,
+                        t,
+                    )
+                    .into_any_element(),
+                    Load::Ready(list) => {
+                        let rows = list
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, provider)| {
+                                let name = provider.name.clone();
+                                let button = widgets::button(
+                                    ("provider", ix),
+                                    "Continue",
+                                    Kind::Default,
+                                    None,
+                                    t,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let provider = provider.clone();
+                                    this.store.update(cx, |s, cx| s.begin_sign_in(provider, cx));
+                                }));
+                                setting_row(
+                                    name,
+                                    Some("Opens your browser".to_string()),
+                                    false,
+                                    false,
+                                    button.into_any_element(),
+                                    t,
+                                )
+                                .into_any_element()
+                            })
+                            .collect();
+                        settings_group("Sign in with", None, rows, t)
+                    }
+                });
+            }
+            Flow::Starting(name) => {
+                body = body.child(settings_group(
+                    "Sign in with",
+                    None,
+                    vec![
+                        setting_row(
+                            format!("Contacting Flathub for {name}…"),
+                            None,
+                            false,
+                            false,
+                            div().into_any_element(),
+                            t,
+                        )
+                        .into_any_element(),
+                    ],
+                    t,
+                ))
+            }
+            Flow::Completing(_) => {
+                body = body.child(settings_group(
+                    "Sign in with",
+                    None,
+                    vec![
+                        setting_row(
+                            "Signing in…",
+                            None,
+                            false,
+                            false,
+                            div().into_any_element(),
+                            t,
+                        )
+                        .into_any_element(),
+                    ],
+                    t,
+                ))
+            }
+            Flow::Waiting(pending) => body = body.child(self.paste_step(&pending, window, t, cx)),
+        }
+        if let Some(error) = error {
+            // Waiting: the user may paste again or open the browser again.
+            let actions = if matches!(self.store.read(cx).accounts.flow, Flow::Waiting(_)) {
+                vec![
+                    widgets::button(
+                        "reopen-browser-banner",
+                        "Open the browser",
+                        Kind::Default,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.reopen_sign_in(cx))
+                    }))
+                    .into_any_element(),
+                ]
+            } else {
+                Vec::new()
+            };
+            banner = Some(widgets::banner(
+                Tone::Danger,
+                "Sign-in didn't work.",
+                &error,
+                actions,
+                PAGE_PAD,
+                t,
+            ));
+        }
+        (banner, body.into_any_element())
+    }
+
+    /// The second step: the browser is open on the provider; the user brings back the address.
+    fn paste_step(
+        &mut self,
+        pending: &Pending,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let step = |n: &str, text: String| {
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.0))
+                        .rounded_full()
+                        .bg(t.surface_3)
+                        .text_size(px(text::XS))
+                        .text_color(t.fg_2)
+                        .num()
+                        .child(n.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(text::BASE))
+                        .text_color(t.fg_2)
+                        .child(text),
+                )
+        };
+        let finish = |this: &mut Emporio, cx: &mut Context<Emporio>| {
+            let typed = this.signin_input.read(cx).as_str().trim().to_string();
+            let pasted = if typed.is_empty() {
+                cx.read_from_clipboard()
+                    .and_then(|c| c.text())
+                    .unwrap_or_default()
+            } else {
+                typed
+            };
+            this.signin_input.update(cx, |s, cx| s.emplace("", cx));
+            this.store.update(cx, |s, cx| s.finish_sign_in(pasted, cx));
+        };
+        let steps = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .on_action(cx.listener(move |this, _: &input::Enter, _, cx| finish(this, cx)))
+            .child(step(
+                "1",
+                format!(
+                    "Your browser opened {}. Sign in there and allow Flathub access.",
+                    pending.provider.name
+                ),
+            ))
+            .child(step(
+                "2",
+                "The browser then lands on a flathub.org page. It may say the login failed; that is expected. Copy that page’s address from the address bar.".into(),
+            ))
+            .child(step(
+                "3",
+                "Paste it here (an empty box uses the clipboard) and finish.".into(),
+            ))
+            .child(input::framed(
+                "signin-address",
+                &self.signin_input,
+                "https://flathub.org/login/…",
+                window,
+                t,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        widgets::button("finish-sign-in", "Finish sign-in", Kind::Primary, None, t)
+                            .on_click(cx.listener(move |this, _, _, cx| finish(this, cx))),
+                    )
+                    .child(
+                        widgets::button(
+                            "reopen-browser",
+                            "Open the browser again",
+                            Kind::Default,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.reopen_sign_in(cx))
+                        })),
+                    )
+                    .child(
+                        widgets::button("cancel-sign-in", "Cancel", Kind::Ghost, None, t)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.signin_input.update(cx, |s, cx| s.emplace("", cx));
+                                this.store.update(cx, |s, cx| s.cancel_sign_in(cx));
+                            })),
+                    ),
+            );
+        settings_group(
+            &format!("Finish signing in with {}", pending.provider.name),
+            None,
+            vec![steps.into_any_element()],
+            t,
+        )
+    }
+
+    pub fn render_bookmarks(
+        &mut self,
+        _window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let favorites = self.store.read(cx).accounts.favorites.clone();
-        let refresh = widgets::chip("refresh-bookmarks", "Refresh", None, false, t).on_click(
-            cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_favorites(cx))),
-        );
-        let (title, body) = match favorites {
-            Load::Loading => (
-                "Bookmarks".to_string(),
-                div()
-                    .px(px(PAGE_PAD))
-                    .child(widgets::note("Loading your bookmarks…", t))
-                    .into_any_element(),
-            ),
-            Load::Failed(e) => (
-                "Bookmarks".to_string(),
-                div()
-                    .px(px(PAGE_PAD))
-                    .child(widgets::note(
-                        format!("Your bookmarks could not be loaded: {e}"),
-                        t,
-                    ))
-                    .into_any_element(),
-            ),
+        let mut banner = None;
+        let mut actions = Vec::new();
+        let body = match favorites {
+            Load::Loading => div()
+                .flex()
+                .flex_col()
+                .px(px(PAGE_PAD))
+                .children((0..6).map(|ix| widgets::skeleton_row(ix, t.bg, t)))
+                .into_any_element(),
+            Load::Failed(e) => {
+                let retry = widgets::button("retry-bookmarks", "Try again", Kind::Default, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.reload_favorites(cx))
+                    }));
+                banner = Some(widgets::banner(
+                    Tone::Danger,
+                    "Couldn't load your bookmarks.",
+                    &e,
+                    vec![retry.into_any_element()],
+                    PAGE_PAD,
+                    t,
+                ));
+                div().into_any_element()
+            }
             Load::Ready(list) => {
                 let ids: Vec<String> = {
                     let store = self.store.read(cx);
@@ -748,17 +895,55 @@ impl Emporio {
                         .map(|f| f.app_id.clone())
                         .collect()
                 };
-                let cards: Vec<Card> = ids.iter().map(|id| self.bookmark_card(id, cx)).collect();
-                let title = format!("Bookmarks · {}", cards.len());
-                let body = if cards.is_empty() {
+                actions.push(
                     div()
-                        .px(px(PAGE_PAD))
-                        .child(widgets::note("No bookmarks yet. Use the bookmark button on an app’s page to keep it here.", t))
-                        .into_any_element()
+                        .text_size(px(text::SM))
+                        .text_color(t.muted)
+                        .num()
+                        .child(match ids.len() {
+                            1 => "1 app".to_string(),
+                            n => format!("{n} apps"),
+                        })
+                        .into_any_element(),
+                );
+                actions.push(
+                    widgets::icon_button(
+                        "refresh-bookmarks",
+                        "refresh",
+                        "Refresh bookmarks",
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.reload_favorites(cx))
+                    }))
+                    .into_any_element(),
+                );
+                if ids.is_empty() {
+                    widgets::empty_state(
+                        "bookmark",
+                        "No bookmarks yet.",
+                        "Bookmark an app from its page and it will wait here.",
+                        None,
+                        t,
+                    )
+                    .into_any_element()
                 } else {
-                    self.grid_list("bookmarks-grid", cards, window, cx)
-                };
-                (title, body)
+                    let ids = Rc::new(ids);
+                    uniform_list(
+                        "bookmarks-list",
+                        ids.len(),
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            let t = Theme::get(cx);
+                            range
+                                .map(|ix| this.bookmark_row(ix, &ids[ix], &t, cx))
+                                .collect()
+                        }),
+                    )
+                    .flex_1()
+                    .w_full()
+                    .into_any_element()
+                }
             }
         };
         div()
@@ -766,31 +951,128 @@ impl Emporio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header(&title, vec![refresh.into_any_element()], t, cx))
+            .child(self.header("Bookmarks", actions, t, cx))
+            .children(banner)
             .child(body)
             .into_any_element()
     }
 
-    /// The card of a bookmarked app: from the catalog, else fetched from Flathub.
-    fn bookmark_card(&mut self, id: &str, cx: &mut Context<Self>) -> Card {
+    /// One bookmark: the app's icon first, its name and what it is, the tag, and the
+    /// way to take the bookmark away. The app is the catalog's, else fetched from Flathub.
+    fn bookmark_row(
+        &mut self,
+        ix: usize,
+        id: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = self.store.update(cx, |s, cx| s.curated_app(id, cx));
-        match state {
-            Load::Ready(app) => Card::from(app.as_ref()),
-            Load::Loading => Card {
-                id: id.to_string(),
-                name: id.to_string(),
-                summary: "Loading…".into(),
-                icon: None,
-                verified: false,
-            },
-            Load::Failed(_) => Card {
-                id: id.to_string(),
-                name: id.to_string(),
-                summary: "Not available on Flathub".into(),
-                icon: None,
-                verified: false,
-            },
-        }
+        let app = match state {
+            Load::Ready(app) => app,
+            Load::Loading => {
+                return widgets::skeleton_row(ix, t.bg, t)
+                    .px(px(PAGE_PAD))
+                    .into_any_element();
+            }
+            Load::Failed(_) => {
+                return self.bookmark_line(
+                    ix,
+                    id,
+                    id.to_string(),
+                    "Not available on Flathub".into(),
+                    None,
+                    None,
+                    t,
+                    cx,
+                );
+            }
+        };
+        let summary = match &app.developer {
+            Some(dev) if !app.summary.is_empty() => format!("{dev} · {}", app.summary),
+            Some(dev) => dev.clone(),
+            None => app.summary.clone(),
+        };
+        let tag = self.app_tag(("bm-tag", ix), &app, TagSize::Sm, t.bg, t, cx);
+        let icon = self.store.update(cx, |s, cx| s.icon(app.icon.as_ref(), cx));
+        self.bookmark_line(ix, id, app.name.clone(), summary, icon, tag, t, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bookmark_line(
+        &mut self,
+        ix: usize,
+        id: &str,
+        name: String,
+        summary: String,
+        icon: Option<std::path::PathBuf>,
+        tag: Option<AnyElement>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (open, remove) = (id.to_string(), id.to_string());
+        let hover = t.surface_2;
+        let info = widgets::focusable(
+            div()
+                .id(("bm-open", ix))
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .h_full()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.open_app(&open, cx)))
+                .child(widgets::app_icon(icon, &name, metric::ICON_SM, t))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(text::BASE))
+                                .font_weight(weight::STRONG)
+                                .text_color(t.fg)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(text::SM))
+                                .text_color(t.muted)
+                                .child(summary),
+                        ),
+                ),
+            t,
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(metric::H_ROW_APP))
+            .px(px(PAGE_PAD))
+            .border_b_1()
+            .border_color(t.border_soft)
+            .hover(move |s| s.bg(hover))
+            .child(info)
+            .children(tag)
+            .child(
+                widgets::icon_button(
+                    ("bm-remove", ix),
+                    "bookmark-filled",
+                    "Remove bookmark",
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .update(cx, |s, cx| s.toggle_bookmark(&remove, cx))
+                })),
+            )
+            .into_any_element()
     }
 
     /// The bookmark toggle of an app page; only for signed-in users and Flathub apps.

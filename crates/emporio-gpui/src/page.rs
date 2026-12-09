@@ -1,53 +1,112 @@
-//! The app page: header with the primary action, screenshots, description, releases, details.
+//! The app page: header band with the primary tag, metadata strip, screenshot carousel, and
+//! two columns (About, What's new, Safety, Add-ons | Details, Links). The same page is the
+//! confirmation for apps opened from a `.flatpakref` or `.flatpak` file.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use emporio_core::{App, Block, Scope, UrlKind, transaction::Op};
+use emporio_core::{
+    App, Block, Scope, UrlKind, install::Origin, overrides::Target, transaction::Op,
+};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledImage, Window, anchored, deferred, div, img, point, px, relative,
 };
 
 use crate::{
-    app::{Emporio, PAGE_PAD},
-    details::AppInfo,
+    app::{Emporio, Page},
+    details::{AppInfo, Extras},
     store::{JobState, Load},
-    theme::{Theme, WidthClass},
-    widgets::{self, Kind},
+    theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
+    widgets::{self, Kind, TagSize, TagState, Tone},
 };
+
+/// Paragraphs of the description shown before "Show more".
+const ABOUT_SHOWN: usize = 3;
+/// How long a copy action says "Copied".
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 fn url_label(kind: UrlKind) -> &'static str {
     match kind {
-        UrlKind::Homepage => "Homepage",
+        UrlKind::Homepage => "Website",
         UrlKind::BugTracker => "Report an issue",
         UrlKind::Donation => "Donate",
         UrlKind::Help => "Help",
         UrlKind::Translate => "Translate",
         UrlKind::VcsBrowser => "Source code",
         UrlKind::Contact => "Contact",
-        UrlKind::Other => "Website",
+        UrlKind::Other => "More information",
     }
 }
 
 fn scope_label(scope: Scope) -> &'static str {
     match scope {
-        Scope::User => "user",
-        Scope::System => "system",
+        Scope::User => "User",
+        Scope::System => "System",
     }
 }
 
+/// `2.8M`, `12K`, `640`.
+fn short_count(n: u64) -> String {
+    let (value, unit) = if n >= 1_000_000_000 {
+        (n as f64 / 1e9, "B")
+    } else if n >= 1_000_000 {
+        (n as f64 / 1e6, "M")
+    } else if n >= 1_000 {
+        (n as f64 / 1e3, "K")
+    } else {
+        return n.to_string();
+    };
+    if value < 10.0 {
+        format!("{}{unit}", format!("{value:.1}").trim_end_matches(".0"))
+    } else {
+        format!("{value:.0}{unit}")
+    }
+}
+
+/// Unix seconds as `2 Nov 2026`.
+fn date_long(unix: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let iso = widgets::date(unix);
+    let mut parts = iso.split('-').map(|p| p.parse::<usize>().unwrap_or(0));
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(y), Some(m @ 1..=12), Some(d)) => format!("{d} {} {y}", MONTHS[m - 1]),
+        _ => iso,
+    }
+}
+
+/// `GPL-3.0+ AND LGPL-3.0+` as the headline `GPL-3.0+` and the remainder `and LGPL-3.0+`.
+fn license_parts(license: &str) -> (String, Option<String>) {
+    let license = license.trim();
+    if license.starts_with("LicenseRef-proprietary") {
+        return ("Proprietary".into(), None);
+    }
+    for sep in [" AND ", " and "] {
+        if let Some((first, rest)) = license.split_once(sep) {
+            return (
+                first.trim().to_string(),
+                Some(format!("and {}", rest.trim())),
+            );
+        }
+    }
+    (license.to_string(), None)
+}
+
+/// Description paragraphs and lists: 14/1.6 on the reading measure.
 fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_3()
+        .max_w(px(metric::MEASURE))
+        .text_size(px(text::BASE))
+        .line_height(relative(1.6))
+        .text_color(t.fg_2)
         .children(blocks.iter().map(|b| {
             match b {
-                Block::Paragraph(text) => div()
-                    .text_sm()
-                    .text_color(t.fg_2)
-                    .child(text.clone())
-                    .into_any_element(),
+                Block::Paragraph(text) => div().child(text.clone()).into_any_element(),
                 Block::List { ordered, items } => div()
                     .flex()
                     .flex_col()
@@ -62,29 +121,110 @@ fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
                         div()
                             .flex()
                             .gap_2()
-                            .text_sm()
-                            .text_color(t.fg_2)
-                            .child(div().flex_none().text_color(t.muted).child(marker))
-                            .child(div().flex_1().child(item.clone()))
+                            .child(div().flex_none().text_color(t.meta).child(marker))
+                            .child(div().flex_1().min_w_0().child(item.clone()))
                     }))
                     .into_any_element(),
             }
         }))
 }
 
-fn detail(label: &str, value: impl IntoElement, t: &Theme) -> impl IntoElement {
-    div()
+/// A row of the Details card: label left, value right.
+fn kv(label: &str, value: impl IntoElement, first: bool, t: &Theme) -> impl IntoElement {
+    let mut row = div()
         .flex()
+        .items_center()
         .gap_4()
-        .text_sm()
+        .min_h(px(36.))
+        .py(px(6.))
+        .text_size(px(text::SM))
         .child(
             div()
                 .flex_none()
-                .w(px(110.0))
                 .text_color(t.muted)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().text_color(t.fg_2).child(value))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .items_center()
+                .gap_2()
+                .text_right()
+                .text_color(t.fg)
+                .child(value),
+        );
+    if !first {
+        row = row.border_t_1().border_color(t.border_soft);
+    }
+    row
+}
+
+/// A cell of the metadata strip: label, headline value, one line under it.
+fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        // Top-aligned so the labels share a baseline whether or not a cell has a third line.
+        .pt(px(16.))
+        .gap(px(2.))
+        .min_w_0()
+        .child(
+            div()
+                .text_size(px(text::MICRO))
+                .font_weight(weight::STRONG)
+                .text_color(t.muted)
+                .child(label.to_string()),
+        )
+        .child(value)
+        .children(sub.map(|s| {
+            div()
+                .truncate()
+                .text_size(px(text::XS))
+                .text_color(t.muted)
+                .child(s)
+        }))
+}
+
+fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+    div()
+        .truncate()
+        .text_size(px(text::LG))
+        .font_weight(weight::STRONG)
+        .text_color(color)
+        .num()
+        .child(value.into())
+}
+
+fn menu_item(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: &str,
+    color: Rgba,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    let (hover, pressed) = (t.surface_3, t.bg);
+    widgets::focusable(
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(metric::H_CONTROL))
+            .px_3()
+            .rounded(px(metric::RADIUS_SM))
+            .text_size(px(text::SM))
+            .font_weight(weight::MEDIUM)
+            .text_color(color)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .child(widgets::icon(icon, 16., color))
+            .child(label.to_string()),
+        t,
+    )
 }
 
 impl Emporio {
@@ -95,41 +235,186 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let class = WidthClass::of(window);
         let state = self.store.read(cx).apps.get(id).cloned();
-        let body = match state {
-            None | Some(Load::Loading) => div()
-                .px(px(PAGE_PAD))
-                .child(widgets::note("Loading…", t))
-                .into_any_element(),
-            Some(Load::Failed(e)) => div()
-                .px(px(PAGE_PAD))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(t.fg)
-                        .child(format!("{id} could not be loaded.")),
-                )
-                .child(widgets::note(e, t))
-                .into_any_element(),
-            Some(Load::Ready(app)) => self.app_body(&app, window, t, cx),
+        let (content, dialog) = match state {
+            None | Some(Load::Loading) => (self.app_skeleton(class, window, t), None),
+            Some(Load::Failed(e)) => (self.app_failed(id, &e, class, t, cx), None),
+            Some(Load::Ready(app)) => (
+                self.app_body(&app, window, t, cx),
+                self.uninstall_dialog(&app, window, t, cx),
+            ),
         };
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.header("", Vec::new(), t, cx))
             .child(
                 div()
                     .id("app-page")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(body),
+                    .child(content),
             )
+            .children(dialog)
             .into_any_element()
+    }
+
+    /// The page's column: centred, at most `CONTENT_MAX` wide, with the page padding.
+    fn page_column(&self, class: WidthClass, body: impl IntoElement) -> gpui::Div {
+        div().w_full().flex().justify_center().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(metric::PAGE_PAD))
+                .w_full()
+                .max_w(px(metric::CONTENT_MAX))
+                .px(px(class.page_pad()))
+                .pt_5()
+                .pb(px(48.))
+                .child(body),
+        )
+    }
+
+    /// The details fetch failed: a banner with the cause and the way out.
+    fn app_failed(
+        &mut self,
+        id: &str,
+        error: &str,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let retry_id = id.to_string();
+        let retry = widgets::button("app-retry", "Retry", Kind::Primary, None, t).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.apps.remove(&retry_id);
+                    s.open_app(&retry_id, cx);
+                    cx.notify();
+                });
+            }),
+        );
+        let repos = widgets::button("app-repos", "Open Repositories", Kind::Default, None, t)
+            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Remotes, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .child(widgets::banner(
+                Tone::Danger,
+                &format!("Couldn’t load {id}."),
+                error,
+                vec![repos.into_any_element(), retry.into_any_element()],
+                class.page_pad(),
+                t,
+            ))
+            .child(widgets::empty_state(
+                "package",
+                "This app isn’t available right now",
+                "Check your connection and the repositories, then try again.",
+                None,
+                t,
+            ))
+            .into_any_element()
+    }
+
+    /// The page while the app loads: the final geometry in skeleton blocks.
+    fn app_skeleton(&self, class: WidthClass, window: &Window, t: &Theme) -> AnyElement {
+        let compact = class == WidthClass::Compact;
+        let icon = if compact { 72. } else { metric::ICON_XL };
+        let sk = |id: &'static str, w: f32, h: f32, r: f32| widgets::skeleton(id, px(w), h, r, t);
+        let header = div()
+            .flex()
+            .gap_5()
+            .child(sk("sk-icon", icon, icon, icon * metric::RADIUS_ICON))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(sk("sk-name", 280., 32., 6.))
+                    .child(sk("sk-dev", 160., 14., 4.))
+                    .child(sk("sk-summary", 380., 16., 4.))
+                    .child(div().pt_1().child(widgets::skeleton_tag(
+                        "sk-tag",
+                        TagSize::Lg,
+                        t.panel,
+                        t,
+                    ))),
+            );
+        let cells = div()
+            .flex()
+            .flex_wrap()
+            .gap_6()
+            .py_4()
+            .border_t_1()
+            .border_b_1()
+            .border_color(t.border)
+            .children((0..4usize).map(|i| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w(px(120.))
+                    .child(widgets::skeleton(("sk-label", i), px(50.), 11., 3., t))
+                    .child(widgets::skeleton(("sk-value", i), px(96.), 20., 4., t))
+                    .child(widgets::skeleton(("sk-sub", i), px(70.), 12., 3., t))
+            }));
+        let width = self.content_width(window, class);
+        let shot = widgets::skeleton(
+            "sk-shot",
+            px(width.min(metric::MEASURE)),
+            if compact { 220. } else { metric::H_SHOT },
+            metric::RADIUS_LG,
+            t,
+        );
+        let lines = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(sk("sk-about", 120., 20., 4.))
+            .child(widgets::skeleton(
+                "sk-l1",
+                px(width.min(metric::MEASURE)),
+                14.,
+                4.,
+                t,
+            ))
+            .child(widgets::skeleton(
+                "sk-l2",
+                px(width.min(metric::MEASURE) * 0.9),
+                14.,
+                4.,
+                t,
+            ))
+            .child(widgets::skeleton(
+                "sk-l3",
+                px(width.min(metric::MEASURE) * 0.6),
+                14.,
+                4.,
+                t,
+            ));
+        self.page_column(
+            class,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(metric::PAGE_PAD))
+                .child(header)
+                .child(cells)
+                .child(shot)
+                .child(lines),
+        )
+        .into_any_element()
+    }
+
+    /// Width the page content gets: the content column minus the page padding, capped.
+    fn content_width(&self, window: &Window, class: WidthClass) -> f32 {
+        (f32::from(window.viewport_size().width) - class.sidebar()).min(metric::CONTENT_MAX)
+            - 2. * class.page_pad()
     }
 
     fn app_body(
@@ -139,295 +424,144 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let icon = self.store.update(cx, |s, cx| s.icon(app.icon.as_ref(), cx));
-        let mut title = div().flex().items_center().gap_2().child(
-            div()
-                .text_size(px(26.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(t.fg)
-                .child(app.name.clone()),
-        );
-        if app.verified {
-            title = title.child(widgets::icon("verified", 20.0, t.accent));
-        }
-        let mut heading = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .child(title);
-        if let Some(dev) = &app.developer {
-            heading = heading.child(div().text_sm().text_color(t.muted).child(dev.clone()));
-        }
-        heading = heading.child(div().pt_1().text_color(t.fg_2).child(app.summary.clone()));
-
-        let bookmark = self.bookmark_button(app, t, cx);
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap(px(28.0))
-            .px(px(PAGE_PAD))
-            .pb(px(40.0))
-            .max_w(px(960.0))
-            .child(
-                div()
-                    .flex()
-                    .gap_5()
-                    .child(widgets::app_icon(icon, &app.name, 96.0, t))
-                    .child(heading)
-                    .children(bookmark),
-            );
-        let eol = app
-            .eol
-            .as_ref()
-            .filter(|_| !self.store.read(cx).dist.policy.eol_overridden(&app.id));
-        if let Some(reason) = eol {
-            page = page.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(t.surface)
-                    .border_1()
-                    .border_color(t.warn)
-                    .text_sm()
-                    .text_color(t.warn)
-                    .child(format!("End of life: {reason}")),
-            );
-        }
+        let class = WidthClass::of(window);
         let info = self.store.update(cx, |s, cx| s.app_info(app, cx));
-        page = page.child(self.actions(app, t, cx));
-        if !app.screenshots.is_empty() {
-            page = page.child(self.screenshots(app, window, t, cx));
-        }
+        let banner = self.page_banner(app, class, t, cx);
+        let header = self.header_band(app, &info, class, t, cx);
+        let strip = self.strip(app, &info, class, t, cx);
+        let shots = (!app.screenshots.is_empty()).then(|| self.carousel(app, window, class, t, cx));
+
+        let mut left = div().flex().flex_col().gap(px(metric::PAGE_PAD)).min_w_0();
         if !app.description.is_empty() {
-            page = page.child(self.block("About", blocks(&app.description, t), t));
-        }
-        page = page.child(self.safety_section(app, &info, t, cx));
-        if let Some(addons) = self.addons_section(app, &info, t, cx) {
-            page = page.child(addons);
+            left = left.child(self.about(app, t, cx));
         }
         if !app.releases.is_empty() {
-            let releases =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .children(app.releases.iter().take(3).map(|r| {
-                        let heading = match r.timestamp {
-                            Some(ts) => format!("Version {} · {}", r.version, widgets::date(ts)),
-                            None => format!("Version {}", r.version),
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(heading),
-                            )
-                            .child(blocks(&r.description, t))
-                    }));
-            page = page.child(self.block("What’s new", releases, t));
+            left = left.child(self.whats_new(app, t, cx));
         }
-        page.child(self.block("Details", self.details(app, &info, t, cx), t))
-            .into_any_element()
-    }
-
-    pub(crate) fn block(&self, title: &str, body: impl IntoElement, t: &Theme) -> impl IntoElement {
+        left = left.child(self.safety_section(app, &info, t, cx));
+        if let Some(addons) = self.addons_section(app, &info, t, cx) {
+            left = left.child(addons);
+        }
+        let mut aside = div().flex().flex_col().gap_4().min_w_0();
+        let details = self.details(app, t, cx);
+        aside = aside.child(self.block("Details", details, t));
+        if !app.urls.is_empty() {
+            aside = aside.child(self.links(app, t, cx));
+        }
+        let columns = if class == WidthClass::Expanded {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(48.))
+                .child(left.flex_1().max_w(px(metric::MEASURE)))
+                .child(aside.flex_none().w(px(metric::W_ASIDE)))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(metric::PAGE_PAD))
+                .child(left)
+                .child(aside)
+        };
+        let column = self.page_column(
+            class,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(metric::PAGE_PAD))
+                .child(header)
+                .children(strip)
+                .children(shots)
+                .child(columns),
+        );
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(widgets::section_title(title, t))
-            .child(body)
+            .children(banner)
+            .child(column)
+            .into_any_element()
     }
 
-    /// Install / Open / Update / Remove, or the progress of the queued job.
-    fn actions(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// One banner at the top of the page, most severe first: end of life, where updates
+    /// come from, or that the app is only a file so far.
+    fn page_banner(
+        &mut self,
+        app: &Arc<App>,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pad = class.page_pad();
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
-        if let Some(job) = store.job_for(&app.id) {
-            let (job_id, label, percent, speed) = match &job.state {
-                JobState::Running {
-                    step,
-                    percent,
-                    speed,
-                } => (
-                    job.id,
-                    step.clone().unwrap_or_else(|| job.title.clone()),
-                    *percent,
-                    speed.clone(),
-                ),
-                _ => (job.id, format!("{} (queued)", job.title), None, None),
-            };
-            let status = match (percent, speed) {
-                (Some(p), Some(s)) => format!("{label} · {p}% · {s}"),
-                (Some(p), None) => format!("{label} · {p}%"),
-                _ => label,
-            };
-            return div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .gap_2()
-                        .child(div().text_sm().text_color(t.fg_2).child(status))
-                        .child(widgets::progress(percent, t)),
-                )
-                .child(
-                    widgets::button("cancel", "Cancel", Kind::Default, None, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.cancel(job_id, cx))
-                        }),
-                    ),
-                )
-                .into_any_element();
-        }
-
         let installed = store.installed_app(&app.id).cloned();
-        let has_update = store.update_for(&app.id).is_some();
-        let target = store
-            .install_target(app)
-            .map(|(scope, remote)| (scope, remote.to_string()));
-        // Opened from a file: a bundle, else a flatpakref.
-        let from_file = store
-            .bundles
-            .get(&app.id)
-            .map(|loaded| Op::InstallBundle {
-                file: loaded.file.clone(),
-                id: app.id.clone(),
-                scope: Scope::User,
-            })
-            .or_else(|| {
-                store.refs.get(&app.id).map(|loaded| Op::InstallRef {
-                    file: loaded.file.clone(),
-                    id: app.id.clone(),
-                    scope: Scope::User,
-                })
-            });
-        let origin_note = installed.as_ref().and_then(|r| store.origin_notice(r));
-        // A file-installed app can be replaced by the remote's build, which then updates.
-        let reinstall = installed
+        if let Some(reason) = app
+            .eol
             .as_ref()
-            .filter(|_| origin_note.is_some())
-            .and_then(|r| {
-                let remote = store.reinstall_target(r)?;
-                let title = remote.title.clone().unwrap_or_else(|| remote.name.clone());
-                Some((remote.name.clone(), title, r.clone()))
-            });
-        let mut row = div().flex().items_center().gap_3();
-        match (installed, from_file) {
-            // Install from the file, which brings its own remotes.
-            (None, Some(op)) => {
-                let title = format!("Installing {}", app.name);
-                row = row.child(
-                    widgets::button("install", "Install", Kind::Primary, blocked.clone(), t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enqueue(op.clone(), title.clone(), cx);
-                        })),
-                );
-            }
-            (None, None) => {
-                let disabled = blocked.clone().or_else(|| {
-                    target.is_none().then(|| {
-                        SharedString::from(format!("The remote “{}” is not configured", app.remote))
-                    })
-                });
-                let button = widgets::button("install", "Install", Kind::Primary, disabled, t);
-                row = row.child(match target {
-                    Some((scope, remote)) => {
-                        let (id, branch, title) = (
-                            app.id.clone(),
-                            app.branch().to_string(),
-                            format!("Installing {}", app.name),
-                        );
-                        button.on_click(cx.listener(move |this, _, _, cx| {
-                            let op = Op::Install {
-                                remote: remote.clone(),
-                                id: id.clone(),
-                                branch: branch.clone(),
-                                scope,
-                            };
-                            this.enqueue(op, title.clone(), cx);
-                        }))
-                    }
-                    None => button,
-                });
-            }
-            (Some(r), _) => {
-                if has_update {
-                    let (id, scope, title) =
-                        (app.id.clone(), r.scope, format!("Updating {}", app.name));
-                    row = row.child(
-                        widgets::button("update", "Update", Kind::Primary, blocked.clone(), t)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.enqueue(
-                                    Op::Update {
-                                        ids: vec![id.clone()],
-                                        scope,
-                                    },
-                                    title.clone(),
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                let (id, scope) = (app.id.clone(), r.scope);
-                let open_kind = if has_update {
-                    Kind::Default
-                } else {
-                    Kind::Primary
-                };
-                row = row.child(
-                    widgets::button("open", "Open", open_kind, blocked.clone(), t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
-                        }),
-                    ),
-                );
-                let (id, branch, scope, title) = (
-                    app.id.clone(),
-                    r.branch.clone(),
-                    r.scope,
-                    format!("Removing {}", app.name),
-                );
-                row = row.child(
-                    widgets::button("remove", "Remove", Kind::Danger, blocked.clone(), t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.enqueue(
-                                Op::Uninstall {
-                                    id: id.clone(),
-                                    branch: branch.clone(),
-                                    scope,
-                                },
-                                title.clone(),
-                                cx,
-                            );
-                        }),
-                    ),
-                );
-            }
+            .filter(|_| !store.dist.policy.eol_overridden(&app.id))
+        {
+            return Some(
+                widgets::banner(
+                    Tone::Warn,
+                    "This app is no longer maintained.",
+                    reason,
+                    Vec::new(),
+                    pad,
+                    t,
+                )
+                .into_any_element(),
+            );
         }
-        let Some(note) = origin_note else {
-            return row.into_any_element();
+        let Some(r) = installed else {
+            let note = if let Some(loaded) = store.bundles.get(&app.id) {
+                Some(match &loaded.info.origin {
+                    Some(origin) => format!(
+                        "Exported from {origin}. Check what it can access, then install it."
+                    ),
+                    None => "Check what it can access, then install it.".to_string(),
+                })
+            } else {
+                store
+                    .refs
+                    .get(&app.id)
+                    .map(|loaded| match &loaded.info.url {
+                        Some(url) => {
+                            format!("It installs from {url}. Check what it can access first.")
+                        }
+                        None => "Check what it can access, then install it.".to_string(),
+                    })
+            };
+            return note.map(|body| {
+                widgets::banner(
+                    Tone::Info,
+                    "From a file on this computer.",
+                    &body,
+                    Vec::new(),
+                    pad,
+                    t,
+                )
+                .into_any_element()
+            });
         };
-        let mut notice = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(div().text_sm().text_color(t.warn).child(note));
-        if let Some((remote, title, r)) = reinstall {
+        let notice = store.origin_notice(&r)?;
+        let reinstall = (store.origin_of(&r) == Origin::File)
+            .then(|| store.reinstall_target(&r))
+            .flatten()
+            .map(|remote| {
+                (
+                    remote.name.clone(),
+                    remote.title.clone().unwrap_or_else(|| remote.name.clone()),
+                )
+            });
+        let tone = if store.origin_of(&r) == Origin::File {
+            Tone::Info
+        } else {
+            Tone::Warn
+        };
+        let mut actions = Vec::new();
+        if let Some((remote, title)) = reinstall {
             let job_title = format!("Reinstalling {}", app.name);
-            notice = notice.child(
+            actions.push(
                 widgets::button(
                     "reinstall",
                     &format!("Get updates from {title}"),
@@ -443,144 +577,1245 @@ impl Emporio {
                         scope: r.scope,
                     };
                     this.enqueue(op, job_title.clone(), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        Some(widgets::banner(tone, &notice, "", actions, pad, t).into_any_element())
+    }
+
+    fn set_flag(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| {
+            s.details.set_open(key, on);
+            cx.notify();
+        });
+    }
+
+    /// Shows `key` for a moment, for "Copied" feedback.
+    fn flash(&mut self, key: String, cx: &mut Context<Self>) {
+        self.set_flag(&key, true, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            this.update(cx, |this, cx| this.set_flag(&key, false, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    // Header band
+
+    fn header_band(
+        &mut self,
+        app: &Arc<App>,
+        info: &Option<Load<Arc<AppInfo>>>,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = class == WidthClass::Compact;
+        let icon_size = if compact { 72. } else { metric::ICON_XL };
+        let icon = self.store.update(cx, |s, cx| s.icon(app.icon.as_ref(), cx));
+
+        let mut title = div().flex().items_center().gap_2().child(
+            div()
+                .min_w_0()
+                .line_clamp(2)
+                .text_size(px(if compact { text::XL } else { text::XXL }))
+                .line_height(relative(1.15))
+                .font_weight(weight::STRONG)
+                .text_color(t.fg)
+                .child(app.name.clone()),
+        );
+        if app.verified {
+            title = title.child(widgets::with_tooltip(
+                div()
+                    .id("verified")
+                    .flex_none()
+                    .child(widgets::icon("verified", 20., t.muted)),
+                "Verified by Flathub",
+            ));
+        }
+        let mut meta = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .text_size(px(text::BASE));
+        if let Some(dev) = &app.developer {
+            meta = meta.child(
+                div()
+                    .truncate()
+                    .font_weight(weight::STRONG)
+                    .text_color(t.fg)
+                    .child(dev.clone()),
+            );
+        }
+        if let Some(category) = app.categories.first() {
+            meta = meta.child(div().flex_none().text_color(t.muted).child(format!(
+                "{}{category}",
+                if app.developer.is_some() { "· " } else { "" }
+            )));
+        }
+        let download = match info {
+            Some(Load::Ready(info)) => info.download_size,
+            _ => None,
+        };
+        let primary = self.primary_action(app, download, compact, t, cx);
+        let mut actions = div().flex().items_center().gap_2().child(primary);
+        if let Some(bookmark) = self.bookmark_button(app, t, cx) {
+            actions = actions.child(bookmark);
+        }
+        actions = actions.child(self.more_menu(app, t, cx));
+        let location = self.install_line(app, cx);
+
+        let mut text_col = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .child(title)
+            .child(meta);
+        if !app.summary.is_empty() {
+            text_col = text_col.child(
+                div()
+                    .line_clamp(2)
+                    .text_size(px(text::MD))
+                    .text_color(t.fg_2)
+                    .child(app.summary.clone()),
+            );
+        }
+        text_col = text_col.child(div().pt_2().child(actions));
+        let location_line = |l: String| div().text_size(px(text::XS)).text_color(t.meta).child(l);
+        let side = if compact {
+            text_col = text_col.children(location.map(location_line));
+            None
+        } else {
+            location
+        };
+        let mut row = div()
+            .flex()
+            .items_start()
+            .gap(px(if compact { 16. } else { 24. }))
+            .child(widgets::app_icon(icon, &app.name, icon_size, t))
+            .child(text_col);
+        row = row.children(side.map(|l| {
+            div()
+                .flex_none()
+                .max_w(px(280.))
+                .pt_2()
+                .text_right()
+                .text_size(px(text::XS))
+                .text_color(t.meta)
+                .child(l)
+        }));
+        row.into_any_element()
+    }
+
+    /// "System install · from Flathub (stable)": where the tag will put the app, or where it is.
+    fn install_line(&self, app: &Arc<App>, cx: &Context<Self>) -> Option<String> {
+        let store = self.store.read(cx);
+        let title_of = |name: &str| {
+            store
+                .remotes
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.title.clone())
+                .unwrap_or_else(|| name.to_string())
+        };
+        if let Some(r) = store.installed_app(&app.id) {
+            let from = match store.origin_of(r) {
+                Origin::File => "a file".to_string(),
+                _ => format!("{} ({})", title_of(&r.origin), r.branch),
+            };
+            return Some(format!("{} install · from {from}", scope_label(r.scope)));
+        }
+        if store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id) {
+            return Some(format!(
+                "{} install · from a file",
+                scope_label(Scope::User)
+            ));
+        }
+        let (scope, remote) = store.install_target(app)?;
+        Some(format!(
+            "{} install · from {} ({})",
+            scope_label(scope),
+            title_of(remote),
+            app.branch()
+        ))
+    }
+
+    /// The header's large tag, with what else the state needs: Open next to an Update, the
+    /// running job's step and Cancel, the reason of a failure.
+    fn primary_action(
+        &mut self,
+        app: &Arc<App>,
+        download: Option<u64>,
+        full: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocked = self.blocked(cx);
+        let store = self.store.read(cx);
+        let id = app.id.clone();
+        let installed = store.installed_app(&id).cloned();
+        let from_file = store
+            .bundles
+            .get(&id)
+            .map(|loaded| Op::InstallBundle {
+                file: loaded.file.clone(),
+                id: id.clone(),
+                scope: Scope::User,
+            })
+            .or_else(|| {
+                store.refs.get(&id).map(|loaded| Op::InstallRef {
+                    file: loaded.file.clone(),
+                    id: id.clone(),
+                    scope: Scope::User,
+                })
+            });
+        let target = store
+            .install_target(app)
+            .map(|(scope, remote)| (scope, remote.to_string()));
+        let retry = store
+            .failed_job_for(&id)
+            .map(|j| (j.op.clone(), j.title.clone()));
+        let failure = store.failed_job_for(&id).and_then(|j| match &j.state {
+            JobState::Failed(why) => Some(why.clone()),
+            _ => None,
+        });
+        let running = store.job_for(&id).map(|j| {
+            let status = match &j.state {
+                JobState::Running { step, speed, .. } => {
+                    let step = step.clone().unwrap_or_else(|| j.title.clone());
+                    match speed {
+                        Some(speed) => format!("{step} · {speed}"),
+                        None => step,
+                    }
+                }
+                _ => "Waiting for other jobs".to_string(),
+            };
+            (j.id, status)
+        });
+        let state = match store.tag_state(&id) {
+            TagState::Get { .. } if installed.is_none() && from_file.is_some() => {
+                TagState::Install { solid: true }
+            }
+            TagState::Get { .. } => TagState::Get { solid: true },
+            TagState::Update { .. } => TagState::Update { solid: true },
+            other => other,
+        };
+        let source = store
+            .remotes
+            .iter()
+            .find(|r| r.name == app.remote)
+            .and_then(|r| r.title.clone())
+            .unwrap_or_else(|| app.remote.clone());
+
+        let mut run: Option<(Op, String)> = None;
+        let mut launch = None;
+        let mut disabled = blocked.clone();
+        let mut tip = String::new();
+        match state {
+            TagState::Install { .. } => {
+                run = from_file.map(|op| (op, format!("Installing {}", app.name)));
+                tip = format!("Install {} from the file", app.name);
+            }
+            TagState::Get { .. } => {
+                tip = match download {
+                    Some(bytes) => {
+                        format!(
+                            "Install {} from {source}, {}",
+                            app.name,
+                            widgets::bytes(bytes)
+                        )
+                    }
+                    None => format!("Install {} from {source}", app.name),
+                };
+                match target {
+                    Some((scope, remote)) => {
+                        run = Some((
+                            Op::Install {
+                                remote,
+                                id: id.clone(),
+                                branch: app.branch().to_string(),
+                                scope,
+                            },
+                            format!("Installing {}", app.name),
+                        ));
+                    }
+                    None => {
+                        disabled = disabled.or_else(|| {
+                            Some(SharedString::from(format!(
+                                "The remote “{}” is not configured",
+                                app.remote
+                            )))
+                        });
+                    }
+                }
+            }
+            TagState::Update { .. } => {
+                tip = format!("Update {}", app.name);
+                run = installed.as_ref().map(|r| {
+                    (
+                        Op::Update {
+                            ids: vec![id.clone()],
+                            scope: r.scope,
+                        },
+                        format!("Updating {}", app.name),
+                    )
+                });
+            }
+            TagState::Open => {
+                tip = format!("Open {}", app.name);
+                launch = installed.as_ref().map(|r| (id.clone(), r.scope));
+            }
+            TagState::Failed => {
+                tip = format!("Try again: {}", app.name);
+                run = retry;
+            }
+            _ => {}
+        }
+
+        let mut tag = widgets::tag("app-tag", state, TagSize::Lg, t.panel, disabled.clone(), t);
+        if full {
+            tag = tag.w_full();
+        }
+        let tag: AnyElement = if disabled.is_some() {
+            tag.into_any_element()
+        } else if let Some((op, title)) = run {
+            widgets::with_tooltip(tag, tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.enqueue(op.clone(), title.clone(), cx);
+                }))
+                .into_any_element()
+        } else if let Some((id, scope)) = launch {
+            widgets::with_tooltip(tag, tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
+                }))
+                .into_any_element()
+        } else {
+            tag.into_any_element()
+        };
+
+        let mut row = div().flex().items_center().gap_3();
+        row = if full {
+            row.flex_1().child(div().flex_1().child(tag))
+        } else {
+            row.child(tag)
+        };
+        if let Some(r) = installed.filter(|_| !matches!(state, TagState::Open) && running.is_none())
+        {
+            let id = id.clone();
+            row = row.child(
+                widgets::button("open", "Open", Kind::Default, blocked.clone(), t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.launch(&id, r.scope, cx))
+                    }),
+                ),
+            );
+        }
+        if let Some((job_id, status)) = running {
+            row = row
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(text::XS))
+                        .text_color(t.muted)
+                        .child(status),
+                )
+                .child(
+                    widgets::button("cancel", "Cancel", Kind::Ghost, None, t).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.cancel(job_id, cx))
+                        }),
+                    ),
+                );
+        } else if let Some(why) = failure.filter(|_| matches!(state, TagState::Failed)) {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .text_size(px(text::XS))
+                    .text_color(t.danger)
+                    .child(widgets::icon("warning", 12., t.danger))
+                    .child(div().min_w_0().truncate().child(why)),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// The ⋯ menu: Permissions, copy actions, flathub.org, Uninstall.
+    fn more_menu(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("menu:{}", app.id);
+        let open = self.store.read(cx).details.is_open(&key);
+        let toggle_key = key.clone();
+        let button = widgets::icon_button("app-more", "dots", "More", None, t).on_click(
+            cx.listener(move |this, _, _, cx| {
+                let open = this.store.read(cx).details.is_open(&toggle_key);
+                this.set_flag(&toggle_key, !open, cx);
+            }),
+        );
+        let mut wrap = div().relative().child(button);
+        if !open {
+            return wrap.into_any_element();
+        }
+        let store = self.store.read(cx);
+        let installed = store.installed_app(&app.id).cloned();
+        let from_file = store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id);
+        let busy = store.job_for(&app.id).is_some();
+        let copied = |what: &str| store.details.is_open(&format!("copied:{}:{what}", app.id));
+        let (cmd_copied, id_copied) = (copied("cmd"), copied("id"));
+
+        let mut menu = div()
+            .absolute()
+            .top(px(metric::H_CONTROL + 4.))
+            .right_0()
+            .flex()
+            .flex_col()
+            .w(px(232.))
+            .p_1()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface_2)
+            .shadow(t.shadow_pop.to_vec())
+            .occlude();
+        if installed.is_some() {
+            let (id, close) = (app.id.clone(), key.clone());
+            menu = menu.child(
+                menu_item("menu-permissions", "lock", "Permissions", t.fg, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_flag(&close, false, cx);
+                        this.open_permissions(Target::App(id.clone()), cx);
+                    }),
+                ),
+            );
+        }
+        if !from_file {
+            let command = format!("flatpak install {} {}", app.remote, app.id);
+            let flash = format!("copied:{}:cmd", app.id);
+            menu = menu.child(
+                menu_item(
+                    "menu-copy-command",
+                    if cmd_copied { "check" } else { "copy" },
+                    if cmd_copied {
+                        "Copied"
+                    } else {
+                        "Copy install command"
+                    },
+                    t.fg,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                    this.flash(flash.clone(), cx);
                 })),
             );
         }
+        let (copy_id, flash) = (app.id.clone(), format!("copied:{}:id", app.id));
+        menu = menu.child(
+            menu_item(
+                "menu-copy-id",
+                if id_copied { "check" } else { "copy" },
+                if id_copied { "Copied" } else { "Copy app ID" },
+                t.fg,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
+                this.flash(flash.clone(), cx);
+            })),
+        );
+        if app.remote == "flathub" {
+            let (url, close) = (format!("https://flathub.org/apps/{}", app.id), key.clone());
+            menu = menu.child(
+                menu_item("menu-flathub", "external", "Open on flathub.org", t.fg, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_flag(&close, false, cx);
+                        cx.open_url(&url);
+                    }),
+                ),
+            );
+        }
+        if installed.is_some() && !busy {
+            let (confirm, close) = (format!("uninstall:{}", app.id), key.clone());
+            menu = menu.child(div().my_1().h(px(1.)).bg(t.border)).child(
+                menu_item("menu-uninstall", "close", "Uninstall…", t.danger, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_flag(&close, false, cx);
+                        this.set_flag(&confirm, true, cx);
+                    }),
+                ),
+            );
+        }
+        let close = key;
+        wrap = wrap
+            .child(
+                deferred(
+                    anchored()
+                        .position(point(px(0.), px(0.)))
+                        .child(self.scrim_catcher(
+                            "menu-scrim",
+                            None,
+                            cx.listener(move |this, _, _, cx| this.set_flag(&close, false, cx)),
+                        )),
+                )
+                .priority(1),
+            )
+            .child(deferred(menu).priority(2));
+        wrap.into_any_element()
+    }
+
+    /// A transparent (or `overlay`-tinted) layer over the whole window that runs `on_down`.
+    fn scrim_catcher(
+        &self,
+        id: &'static str,
+        tint: Option<Rgba>,
+        on_down: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> Stateful<gpui::Div> {
+        let mut layer = div()
+            .id(id)
+            .w(px(4000.))
+            .h(px(4000.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, on_down);
+        if let Some(tint) = tint {
+            layer = layer.bg(tint);
+        }
+        layer
+    }
+
+    /// The confirmation of Uninstall: a dialog over a scrim.
+    fn uninstall_dialog(
+        &mut self,
+        app: &Arc<App>,
+        _window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = format!("uninstall:{}", app.id);
+        let store = self.store.read(cx);
+        if !store.details.is_open(&key) {
+            return None;
+        }
+        let r = store.installed_app(&app.id).cloned()?;
+        let cancel_key = key.clone();
+        let cancel = widgets::button("uninstall-cancel", "Cancel", Kind::Default, None, t)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_flag(&cancel_key, false, cx)));
+        let (id, branch, scope, title) = (
+            app.id.clone(),
+            r.branch.clone(),
+            r.scope,
+            format!("Removing {}", app.name),
+        );
+        let confirm_key = key.clone();
+        let (solid, solid_on) = (t.danger, t.panel);
+        let confirm = widgets::focusable(
+            div()
+                .id("uninstall-confirm")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(metric::H_CONTROL))
+                .px(px(14.))
+                .rounded(px(metric::RADIUS_SM))
+                .bg(solid)
+                .text_color(solid_on)
+                .text_size(px(text::SM))
+                .font_weight(weight::STRONG)
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.9))
+                .child("Uninstall"),
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_flag(&confirm_key, false, cx);
+            this.enqueue(
+                Op::Uninstall {
+                    id: id.clone(),
+                    branch: branch.clone(),
+                    scope,
+                },
+                title.clone(),
+                cx,
+            );
+        }));
+        let dialog = div()
+            .id("uninstall-dialog")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .max_w(px(480.))
+            .p_5()
+            .rounded(px(metric::RADIUS_LG))
+            .bg(t.surface)
+            .shadow(t.shadow_dialog.to_vec())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(px(text::LG))
+                    .font_weight(weight::STRONG)
+                    .text_color(t.fg)
+                    .child(format!("Uninstall {}?", app.name)),
+            )
+            .child(
+                div()
+                    .text_size(px(text::BASE))
+                    .text_color(t.fg_2)
+                    .child(format!(
+                        "It is removed from this computer. Its settings and data stay in ~/.var/app/{}.",
+                        app.id
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .child(cancel)
+                    .child(confirm),
+            );
+        let close = key;
+        Some(
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .id("uninstall-scrim")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .w(px(4000.))
+                        .h(px(4000.))
+                        .bg(t.overlay)
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| this.set_flag(&close, false, cx)),
+                        )
+                        .child(dialog),
+                ),
+            )
+            .priority(3)
+            .into_any_element(),
+        )
+    }
+
+    // Metadata strip
+
+    fn strip(
+        &mut self,
+        app: &Arc<App>,
+        info: &Option<Load<Arc<AppInfo>>>,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut cells: Vec<gpui::Div> = Vec::new();
+
+        // Safety: the level first, so it is seen without scrolling.
+        match info {
+            Some(Load::Ready(info)) => {
+                let (icon, color) = crate::safety::rating_style(info.safety.rating, t);
+                let sub = info.safety.findings.first().map_or_else(
+                    || "No access beyond the sandbox".to_string(),
+                    |f| f.title.clone(),
+                );
+                cells.push(cell(
+                    "Safety",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(widgets::icon(icon, 20., color))
+                        .child(strip_value(info.safety.rating.label(), color))
+                        .into_any_element(),
+                    Some(sub),
+                    t,
+                ));
+            }
+            Some(Load::Loading) => cells.push(cell(
+                "Safety",
+                widgets::skeleton("strip-safety", px(110.), 20., 4., t).into_any_element(),
+                None,
+                t,
+            )),
+            _ => {}
+        }
+
+        // Downloads, from Flathub's stats.
+        if app.remote == "flathub" {
+            let extras = self.store.update(cx, |s, cx| s.extras(&app.id, cx));
+            self.extras_cells(&extras, &mut cells, t);
+        }
+
+        // Size: on disk when installed, else what Flathub says it takes.
+        let installed = self.store.read(cx).installed_app(&app.id).cloned();
+        if let Some(r) = &installed {
+            match self.store.update(cx, |s, cx| s.disk_size(r, cx)) {
+                Load::Ready(bytes) => cells.push(cell(
+                    "Size on disk",
+                    strip_value(widgets::bytes(bytes), t.fg).into_any_element(),
+                    None,
+                    t,
+                )),
+                Load::Loading => cells.push(cell(
+                    "Size on disk",
+                    widgets::skeleton("strip-size", px(80.), 20., 4., t).into_any_element(),
+                    None,
+                    t,
+                )),
+                Load::Failed(_) => {}
+            }
+        } else if let Some(Load::Ready(info)) = info
+            && let Some(bytes) = info.download_size
+        {
+            cells.push(cell(
+                "Download size",
+                strip_value(widgets::bytes(bytes), t.fg).into_any_element(),
+                info.installed_size
+                    .map(|b| format!("{} on disk", widgets::bytes(b))),
+                t,
+            ));
+        }
+
+        if let Some(license) = &app.license {
+            let (head, rest) = license_parts(license);
+            cells.push(cell(
+                "License",
+                strip_value(head, t.fg).into_any_element(),
+                rest,
+                t,
+            ));
+        }
+
+        if let Some(release) = app.releases.first() {
+            match (release.timestamp, release.version.is_empty()) {
+                (Some(ts), has_no_version) => cells.push(cell(
+                    "Updated",
+                    strip_value(date_long(ts), t.fg).into_any_element(),
+                    (!has_no_version).then(|| format!("version {}", release.version)),
+                    t,
+                )),
+                (None, false) => cells.push(cell(
+                    "Version",
+                    strip_value(release.version.clone(), t.fg).into_any_element(),
+                    None,
+                    t,
+                )),
+                (None, true) => {}
+            }
+        }
+        // The age rating arrives with the other Flathub figures; keep it last.
+        if let Some(age) = self.age_cell(app, cx, t) {
+            cells.push(age);
+        }
+        if cells.is_empty() {
+            return None;
+        }
+
+        let strip = match class {
+            WidthClass::Expanded => div()
+                .flex()
+                .border_t_1()
+                .border_b_1()
+                .border_color(t.border)
+                .children(cells.into_iter().enumerate().map(|(i, c)| {
+                    let c = c
+                        .flex_1()
+                        .h(px(metric::H_META_CELL))
+                        .pl(px(if i == 0 { 0. } else { 16. }))
+                        .pr_2();
+                    if i == 0 {
+                        c
+                    } else {
+                        c.border_l_1().border_color(t.border_soft)
+                    }
+                }))
+                .into_any_element(),
+            WidthClass::Medium => div()
+                .id("meta-strip")
+                .flex()
+                .overflow_x_scroll()
+                .border_t_1()
+                .border_b_1()
+                .border_color(t.border)
+                .children(cells.into_iter().enumerate().map(|(i, c)| {
+                    let c = c
+                        .flex_none()
+                        .w(px(172.))
+                        .h(px(metric::H_META_CELL))
+                        .pl(px(if i == 0 { 0. } else { 16. }))
+                        .pr_2();
+                    if i == 0 {
+                        c
+                    } else {
+                        c.border_l_1().border_color(t.border_soft)
+                    }
+                }))
+                .into_any_element(),
+            WidthClass::Compact => div()
+                .flex()
+                .flex_wrap()
+                .border_t_1()
+                .border_b_1()
+                .border_color(t.border)
+                .children(cells.into_iter().enumerate().map(|(i, c)| {
+                    let mut c = c.w(relative(0.5)).h(px(metric::H_META_CELL)).pr_2();
+                    if i % 2 == 1 {
+                        c = c.pl_4().border_l_1().border_color(t.border_soft);
+                    }
+                    if i >= 2 {
+                        c = c.border_t_1().border_color(t.border_soft);
+                    }
+                    c
+                }))
+                .into_any_element(),
+        };
+        Some(strip)
+    }
+
+    /// Downloads, and the loading placeholder of both Flathub-only cells.
+    fn extras_cells(&self, extras: &Load<Arc<Extras>>, cells: &mut Vec<gpui::Div>, t: &Theme) {
+        match extras {
+            Load::Loading => cells.push(cell(
+                "Downloads",
+                widgets::skeleton("strip-downloads", px(70.), 20., 4., t).into_any_element(),
+                None,
+                t,
+            )),
+            Load::Ready(extras) => {
+                if let Some(n) = extras.installs {
+                    cells.push(cell(
+                        "Downloads",
+                        strip_value(short_count(n), t.fg).into_any_element(),
+                        Some("all time".to_string()),
+                        t,
+                    ));
+                }
+            }
+            Load::Failed(_) => {}
+        }
+    }
+
+    fn age_cell(&mut self, app: &App, cx: &mut Context<Self>, t: &Theme) -> Option<gpui::Div> {
+        if app.remote != "flathub" {
+            return None;
+        }
+        let Load::Ready(extras) = self.store.update(cx, |s, cx| s.extras(&app.id, cx)) else {
+            return None;
+        };
+        let age = extras.age.as_ref()?;
+        let sub = match age.flags {
+            0 => "no content flags".to_string(),
+            1 => "1 content flag".to_string(),
+            n => format!("{n} content flags"),
+        };
+        Some(cell(
+            "Age rating",
+            strip_value(format!("{}+", age.minimum_age), t.fg).into_any_element(),
+            Some(sub),
+            t,
+        ))
+    }
+
+    // Screenshots
+
+    fn carousel(
+        &mut self,
+        app: &Arc<App>,
+        window: &Window,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let n = app.screenshots.len();
+        let cur = self.shot.min(n - 1);
+        let height = if class == WidthClass::Compact {
+            220.
+        } else {
+            metric::H_SHOT
+        };
+        let slide_max = self.content_width(window, class).min(metric::MEASURE);
+
+        let mut track = div().flex().gap_4().overflow_hidden().h(px(height));
+        for (ix, shot) in app.screenshots.iter().enumerate().skip(cur).take(3) {
+            // The slide in view is loaded in full; the ones peeking in from the right at
+            // thumbnail size.
+            let url = if ix == cur {
+                shot.full.as_str()
+            } else {
+                shot.thumbnail.as_deref().unwrap_or(&shot.full)
+            };
+            let path = self.store.update(cx, |s, cx| s.image(url, cx));
+            let mut slide = div()
+                .id(("shot", ix))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(height))
+                .max_w(px(slide_max))
+                .rounded(px(metric::RADIUS_LG))
+                .overflow_hidden()
+                .bg(t.art)
+                .child(match path {
+                    Some(path) => img(path)
+                        .h(px(height))
+                        .max_w(px(slide_max))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(slide_max))
+                        .h(px(height))
+                        .child(widgets::icon("image", 48., t.art_fg))
+                        .into_any_element(),
+                });
+            if ix != cur {
+                slide = slide
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shot = ix;
+                        cx.notify();
+                    }));
+            }
+            track = track.child(slide);
+        }
+
+        let arrow = |id: &'static str, icon: &'static str, label: &'static str| {
+            widgets::with_tooltip(
+                widgets::focusable(
+                    div()
+                        .id(id)
+                        .absolute()
+                        .top(px(height / 2. - 18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .rounded_full()
+                        .bg(t.media_ctrl)
+                        .cursor_pointer()
+                        .child(widgets::icon(icon, 18., t.media_ctrl_fg)),
+                    t,
+                ),
+                label,
+            )
+        };
+        let mut stage = div().relative().w_full().child(track);
+        if cur > 0 {
+            stage = stage.child(
+                arrow("shot-prev", "chevron-left", "Previous screenshot")
+                    .left(px(12.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shot = cur - 1;
+                        cx.notify();
+                    })),
+            );
+        }
+        if cur + 1 < n {
+            stage = stage.child(
+                arrow("shot-next", "chevron-right", "Next screenshot")
+                    .right(px(12.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shot = cur + 1;
+                        cx.notify();
+                    })),
+            );
+        }
+        let caption = app.screenshots[cur].caption.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(stage)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .text_size(px(text::XS))
+                    .text_color(t.muted)
+                    .child(div().flex_1().min_w_0().truncate().children(caption))
+                    .child(div().flex_none().mono().child(format!("{} / {n}", cur + 1))),
+            )
+            .into_any_element()
+    }
+
+    // Left column
+
+    fn about(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("about:{}", app.id);
+        let all = self.store.read(cx).details.is_open(&key);
+        let long = app.description.len() > ABOUT_SHOWN;
+        let shown = if all || !long {
+            &app.description[..]
+        } else {
+            &app.description[..ABOUT_SHOWN]
+        };
+        let mut body = div().flex().flex_col().gap_2().child(blocks(shown, t));
+        if long {
+            body = body.child(self.expander(
+                "about-toggle",
+                if all { "Show less" } else { "Show more" },
+                if all { "chevron-up" } else { "chevron-down" },
+                key,
+                t,
+                cx,
+            ));
+        }
+        self.block("About", body, t).into_any_element()
+    }
+
+    /// A ghost button with a trailing chevron that flips the section flag `key`.
+    fn expander(
+        &self,
+        id: &'static str,
+        label: &str,
+        icon: &'static str,
+        key: String,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hover = t.surface_2;
+        div()
+            .flex()
+            .child(
+                widgets::focusable(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(metric::H_CONTROL_SM))
+                        .px_2()
+                        .rounded(px(metric::RADIUS_SM))
+                        .text_size(px(text::SM))
+                        .font_weight(weight::MEDIUM)
+                        .text_color(t.fg_2)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(label.to_string())
+                        .child(widgets::icon(icon, 14., t.muted)),
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let open = this.store.read(cx).details.is_open(&key);
+                    this.set_flag(&key, !open, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn whats_new(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("releases:{}", app.id);
+        let all = self.store.read(cx).details.is_open(&key);
+        let count = if all { app.releases.len() } else { 1 };
+        let releases =
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .children(app.releases.iter().take(count).map(|r| {
+                    let mut head = div().flex().items_baseline().gap_3().child(
+                        div()
+                            .mono()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.fg)
+                            .child(r.version.clone()),
+                    );
+                    if let Some(ts) = r.timestamp {
+                        head = head.child(
+                            div()
+                                .num()
+                                .text_size(px(text::SM))
+                                .text_color(t.muted)
+                                .child(date_long(ts)),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(head)
+                        .children((!r.description.is_empty()).then(|| blocks(&r.description, t)))
+                }));
+        let mut body = div().flex().flex_col().gap_3().child(releases);
+        if app.releases.len() > 1 {
+            body = body.child(self.expander(
+                "releases-toggle",
+                if all { "Latest only" } else { "All versions" },
+                if all { "chevron-up" } else { "chevron-right" },
+                key,
+                t,
+                cx,
+            ));
+        }
+        self.block("What’s new", body, t).into_any_element()
+    }
+
+    pub(crate) fn block(&self, title: &str, body: impl IntoElement, t: &Theme) -> gpui::Div {
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(row)
-            .child(notice)
+            .child(widgets::section_title(title, t))
+            .child(body)
+    }
+
+    // Right column
+
+    fn details(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let installed = store.installed_app(&app.id).cloned();
+        let from_file = store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id);
+        let title_of = |name: &str| {
+            store
+                .remotes
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.title.clone())
+                .unwrap_or_else(|| name.to_string())
+        };
+        let source = match &installed {
+            Some(r) if store.origin_of(r) == Origin::File => "A file on this computer".to_string(),
+            Some(r) => format!("{} · {}", title_of(&r.origin), r.branch),
+            None if from_file => "A file on this computer".to_string(),
+            None => format!("{} · {}", title_of(&app.remote), app.branch()),
+        };
+        let scope = match &installed {
+            Some(r) => Some(r.scope),
+            None if from_file => Some(Scope::User),
+            None => store.install_target(app).map(|(scope, _)| scope),
+        };
+
+        let mut rows: Vec<(&str, AnyElement)> = Vec::new();
+        let plain = |s: String| div().min_w_0().truncate().child(s).into_any_element();
+        let mono = |s: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .mono()
+                .text_size(px(text::XS))
+                .child(s)
+                .into_any_element()
+        };
+        if let Some(dev) = &app.developer {
+            rows.push(("Developer", plain(dev.clone())));
+        }
+        if let Some(version) = app
+            .releases
+            .first()
+            .map(|r| r.version.clone())
+            .filter(|v| !v.is_empty())
+        {
+            rows.push(("Version", mono(version)));
+        }
+        if let Some(license) = &app.license {
+            rows.push(("License", plain(license.clone())));
+        }
+        rows.push(("Source", plain(source)));
+        if let Some(scope) = scope {
+            rows.push(("Installation", plain(scope_label(scope).to_string())));
+        }
+        if let Some(runtime) = &app.runtime {
+            rows.push(("Runtime", mono(runtime.clone())));
+        }
+        if let Some(bundle) = &app.bundle {
+            rows.push(("Ref", mono(bundle.clone())));
+        }
+        let copied = store.details.is_open(&format!("copied:{}:detail", app.id));
+        let (copy_id, flash) = (app.id.clone(), format!("copied:{}:detail", app.id));
+        let hover = t.surface_3;
+        let id_value = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(mono(app.id.clone()))
+            .child(widgets::with_tooltip(
+                widgets::focusable(
+                    div()
+                        .id("copy-id")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded(px(metric::RADIUS_XS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(widgets::icon(
+                            if copied { "check" } else { "copy" },
+                            14.,
+                            if copied { t.success } else { t.muted },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
+                            this.flash(flash.clone(), cx);
+                        })),
+                    t,
+                ),
+                "Copy app ID",
+            ))
+            .into_any_element();
+        rows.push(("App ID", id_value));
+
+        div()
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_1()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface)
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(i, (label, value))| kv(label, value, i == 0, t)),
+            )
             .into_any_element()
     }
 
-    fn screenshots(
-        &mut self,
-        app: &Arc<App>,
-        window: &Window,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let shot = self.shot.min(app.screenshots.len() - 1);
-        let selected = &app.screenshots[shot];
-        let big_path = self.store.update(cx, |s, cx| s.image(&selected.full, cx));
-        let width = f32::from(window.viewport_size().width)
-            - WidthClass::of(window).sidebar()
-            - 2.0 * PAGE_PAD;
-        let stage = div()
+    fn links(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hover = t.surface_2;
+        div()
             .flex()
-            .items_center()
-            .justify_center()
-            .w_full()
-            .h(px((width.min(960.0) * 0.5625).clamp(240.0, 540.0)))
-            .rounded_lg()
+            .flex_col()
+            .px_1()
+            .py_1()
+            .rounded(px(metric::RADIUS_MD))
             .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .overflow_hidden()
-            .child(match big_path {
-                Some(path) => img(path)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                None => widgets::note("Loading screenshot…", t).into_any_element(),
-            });
-        let mut section = div().flex().flex_col().gap_3().child(stage);
-        if let Some(caption) = &selected.caption {
-            section = section.child(widgets::note(caption.clone(), t));
-        }
-        if app.screenshots.len() > 1 {
-            let mut strip = div().flex().flex_wrap().gap_2();
-            for (ix, s) in app.screenshots.iter().enumerate() {
-                let path = self.store.update(cx, |st, cx| {
-                    st.image(s.thumbnail.as_deref().unwrap_or(&s.full), cx)
-                });
-                let hover = t.surface_2;
-                strip = strip.child(
+            .children(app.urls.iter().enumerate().map(|(ix, (kind, url))| {
+                let target = url.clone();
+                let row = widgets::focusable(
                     div()
-                        .id(("shot", ix))
+                        .id(("url", ix))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .w(px(160.0))
-                        .h(px(90.0))
-                        .rounded_md()
-                        .bg(t.surface)
-                        .border_2()
-                        .border_color(if ix == shot { t.accent } else { t.border })
-                        .overflow_hidden()
+                        .gap_3()
+                        .h(px(38.))
+                        .px_3()
+                        .rounded(px(metric::RADIUS_SM))
+                        .text_size(px(text::SM))
+                        .text_color(t.fg)
                         .cursor_pointer()
-                        .hover(move |st| st.bg(hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.shot = ix;
-                            cx.notify();
-                        }))
-                        .children(path.map(|p| img(p).size_full().object_fit(ObjectFit::Cover))),
+                        .hover(move |s| s.bg(hover))
+                        .child(div().flex_1().min_w_0().truncate().child(url_label(*kind)))
+                        .child(widgets::icon("external", 14., t.muted))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target))),
+                    t,
                 );
-            }
-            section = section.child(strip);
-        }
-        section.into_any_element()
-    }
-
-    fn details(
-        &self,
-        app: &Arc<App>,
-        info: &Option<Load<Arc<AppInfo>>>,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut rows = div().flex().flex_col().gap_2();
-        if let Some(license) = &app.license {
-            rows = rows.child(detail("License", license.clone(), t));
-        }
-        rows = rows.child(detail("Remote", app.remote.clone(), t));
-        if let Some(bundle) = &app.bundle {
-            rows = rows.child(detail("Ref", bundle.clone(), t));
-        }
-        if let Some(runtime) = &app.runtime {
-            rows = rows.child(detail("Runtime", runtime.clone(), t));
-        }
-        let installed = self.store.read(cx).installed_app(&app.id).cloned();
-        if let Some(r) = &installed {
-            rows = rows.child(detail(
-                "Installed",
-                format!("{} ({}, from {})", r.branch, scope_label(r.scope), r.origin),
-                t,
-            ));
-            let size = match self.store.update(cx, |s, cx| s.disk_size(r, cx)) {
-                Load::Ready(bytes) => Some(widgets::bytes(bytes)),
-                Load::Loading => Some("Calculating…".to_string()),
-                Load::Failed(_) => None,
-            };
-            if let Some(size) = size {
-                rows = rows.child(detail("Size on disk", size, t));
-            }
-        } else if let Some(Load::Ready(info)) = info {
-            if let Some(bytes) = info.download_size {
-                rows = rows.child(detail("Download size", widgets::bytes(bytes), t));
-            }
-            if let Some(bytes) = info.installed_size {
-                rows = rows.child(detail("Installed size", widgets::bytes(bytes), t));
-            }
-        }
-        for (ix, (kind, url)) in app.urls.iter().enumerate() {
-            let target = url.clone();
-            let hover = t.accent;
-            rows = rows.child(detail(
-                url_label(*kind),
-                div()
-                    .id(("url", ix))
-                    .truncate()
-                    .text_color(t.accent)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(hover).underline())
-                    .child(url.clone())
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target))),
-                t,
-            ));
-        }
-        rows
+                widgets::with_tooltip(row, url.clone())
+            }))
+            .into_any_element()
     }
 }

@@ -10,16 +10,16 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px,
 };
 
 use crate::{
     app::Emporio,
     details::AppInfo,
-    store::{JobState, Load, Store},
-    theme::Theme,
-    widgets::{self, Kind},
+    store::{Load, Store},
+    theme::{Theme, metric, text, weight},
+    widgets::{self, Kind, TagSize, TagState},
 };
 
 /// Add-ons listed before "Show all".
@@ -92,35 +92,51 @@ impl Emporio {
                     r.kind == RefKind::Runtime && r.id == addon.id && r.branch == addon.branch()
                 })
                 .cloned();
-            let job = store.job_for(&addon.id).map(|j| match &j.state {
-                JobState::Running { step, percent, .. } => match (step, percent) {
-                    (Some(step), Some(p)) => format!("{step} {p}%"),
-                    (Some(step), None) => step.clone(),
-                    (None, Some(p)) => format!("{} {p}%", j.title),
-                    (None, None) => j.title.clone(),
-                },
-                _ => format!("{} (queued)", j.title),
-            });
+            let state = if store.job_for(&addon.id).is_some() {
+                Some(store.tag_state(&addon.id))
+            } else if store.failed_job_for(&addon.id).is_some() {
+                Some(TagState::Failed)
+            } else {
+                None
+            };
+            let retry = store
+                .failed_job_for(&addon.id)
+                .map(|j| (j.op.clone(), j.title.clone()));
             let dest = target(store, addon, scope);
-            rows.push((ix, addon.clone(), installed, job, dest));
+            rows.push((ix, addon.clone(), installed, state, retry, dest));
         }
         let hidden = chosen.len() - shown;
 
         let mut list = div()
             .flex()
             .flex_col()
-            .rounded_lg()
+            .rounded(px(metric::RADIUS_MD))
             .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
             .overflow_hidden();
-        for (ix, addon, installed, job, dest) in rows {
-            let action: AnyElement = match (job, installed) {
-                (Some(status), _) => div()
-                    .text_sm()
-                    .text_color(t.muted)
-                    .child(status)
-                    .into_any_element(),
+        for (ix, addon, installed, state, retry, dest) in rows {
+            let action: AnyElement = match (state, installed) {
+                (Some(TagState::Failed), _) => {
+                    let tag = widgets::tag(
+                        ("addon-retry", ix),
+                        TagState::Failed,
+                        TagSize::Sm,
+                        t.surface,
+                        blocked.clone(),
+                        t,
+                    );
+                    match retry {
+                        Some((op, title)) => tag
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.enqueue(op.clone(), title.clone(), cx);
+                            }))
+                            .into_any_element(),
+                        None => tag.into_any_element(),
+                    }
+                }
+                (Some(state), _) => {
+                    widgets::tag(("addon-job", ix), state, TagSize::Sm, t.surface, None, t)
+                        .into_any_element()
+                }
                 (None, Some(r)) => {
                     let (id, branch, scope, title) = (
                         addon.id.clone(),
@@ -128,25 +144,44 @@ impl Emporio {
                         r.scope,
                         format!("Removing {}", addon.name),
                     );
-                    widgets::button(
-                        ("addon-remove", ix),
-                        "Remove",
-                        Kind::Danger,
-                        blocked.clone(),
-                        t,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.enqueue(
-                            Op::Uninstall {
-                                id: id.clone(),
-                                branch: branch.clone(),
-                                scope,
-                            },
-                            title.clone(),
-                            cx,
-                        );
-                    }))
-                    .into_any_element()
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(text::SM))
+                                .font_weight(weight::MEDIUM)
+                                .text_color(t.success)
+                                .child(widgets::icon("check", 14., t.success))
+                                .child("Installed"),
+                        )
+                        .child(
+                            widgets::button(
+                                ("addon-remove", ix),
+                                "Remove",
+                                Kind::Ghost,
+                                blocked.clone(),
+                                t,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.enqueue(
+                                        Op::Uninstall {
+                                            id: id.clone(),
+                                            branch: branch.clone(),
+                                            scope,
+                                        },
+                                        title.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                        .into_any_element()
                 }
                 (None, None) => {
                     let disabled = blocked.clone().or_else(|| {
@@ -157,10 +192,11 @@ impl Emporio {
                             ))
                         })
                     });
-                    let button = widgets::button(
+                    let tag = widgets::tag(
                         ("addon-install", ix),
-                        "Install",
-                        Kind::Default,
+                        TagState::Get { solid: false },
+                        TagSize::Sm,
+                        t.surface,
                         disabled,
                         t,
                     );
@@ -172,7 +208,7 @@ impl Emporio {
                                 format!("Installing {}", addon.name),
                             );
                             let arch = addon.arch().unwrap_or(arch).to_string();
-                            button
+                            widgets::with_tooltip(tag, format!("Install {}", addon.name))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let op = Op::InstallRuntime {
                                         remote: remote.clone(),
@@ -185,21 +221,23 @@ impl Emporio {
                                 }))
                                 .into_any_element()
                         }
-                        None => button.into_any_element(),
+                        None => tag.into_any_element(),
                     }
                 }
             };
-            let mut text = div().flex().flex_col().flex_1().min_w_0().child(
+            let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
+                    .truncate()
+                    .text_size(px(text::BASE))
+                    .font_weight(weight::MEDIUM)
                     .text_color(t.fg)
                     .child(addon.name.clone()),
             );
             if !addon.summary.is_empty() {
-                text = text.child(
+                text_col = text_col.child(
                     div()
-                        .text_xs()
+                        .truncate()
+                        .text_size(px(text::SM))
                         .text_color(t.muted)
                         .child(addon.summary.clone()),
                 );
@@ -209,12 +247,22 @@ impl Emporio {
                 .items_center()
                 .gap_3()
                 .px_4()
-                .py_3()
-                .child(widgets::icon("package", 22.0, t.muted))
-                .child(text)
+                .h(px(metric::H_ROW_APP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(metric::ICON_XS))
+                        .rounded(px(metric::ICON_XS * metric::RADIUS_ICON))
+                        .bg(t.art)
+                        .child(widgets::icon("package", 16., t.art_fg)),
+                )
+                .child(text_col)
                 .child(div().flex_none().child(action));
             if ix > 0 {
-                row = row.border_t_1().border_color(t.border);
+                row = row.border_t_1().border_color(t.border_soft);
             }
             list = list.child(row);
         }
@@ -227,14 +275,14 @@ impl Emporio {
                 format!("Show all {} add-ons", chosen.len())
             };
             section = section.child(div().flex().child(
-                widgets::chip("addons-toggle", &label, None, false, t).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                widgets::button("addons-toggle", &label, Kind::Ghost, None, t).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {
                             s.details.toggle(&key);
                             cx.notify();
                         });
-                    },
-                )),
+                    }),
+                ),
             ));
         }
         Some(self.block("Add-ons", section, t).into_any_element())

@@ -4,10 +4,14 @@
 //! Every change is written to the override file at once, as `flatpak override --user` would;
 //! it applies the next time the app starts.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use emporio_core::{
-    RefKind, Scope, Update, install,
+    Icon, RefKind, Scope, Update, install,
     overrides::{self, Bus, Editor, Flag, Grant, Target},
     permissions::{BusPolicy, FsMode},
     portal::{PERMISSIONS, PortalState},
@@ -15,8 +19,8 @@ use emporio_core::{
     transaction::{self, Op},
 };
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 use crate::{
@@ -24,8 +28,8 @@ use crate::{
     input::{self, InputState},
     portal_store,
     store::{Load, Store},
-    theme::Theme,
-    widgets::{self, Kind},
+    theme::{FiguresExt, Theme, metric, text, weight},
+    widgets::{self, Kind, Tone},
 };
 
 /// (scope, app id, installed commit): an update or a new override makes a new key.
@@ -369,71 +373,112 @@ fn bus_label(policy: BusPolicy) -> &'static str {
     }
 }
 
-/// A row of a settings card: title, optional subtitle, a "changed" mark, the control.
-fn setting_row(
-    title: String,
-    subtitle: Option<String>,
+// ───────────────────── the settings column, shared with Repositories and Account ─────────────────────
+
+/// Width of the readable column of the settings pages.
+const COLUMN: f32 = 720.0;
+
+/// The scrolling body of a settings page: one column of at most [`COLUMN`] px.
+pub(crate) fn settings_scroll(id: &'static str, body: impl IntoElement) -> AnyElement {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(28.0))
+                .px(px(PAGE_PAD))
+                .pt(px(4.0))
+                .pb(px(40.0))
+                .max_w(px(COLUMN + 2.0 * PAGE_PAD))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// A row of a settings group: label and hint on the left, the control on the right. `mono`
+/// sets the label in the identifier face (paths, bus names, variables).
+pub(crate) fn setting_row(
+    title: impl Into<SharedString>,
+    hint: Option<String>,
+    mono: bool,
     changed: bool,
     control: AnyElement,
     t: &Theme,
-) -> impl IntoElement {
-    let mut text = div()
+) -> Div {
+    let title = div()
+        .min_w_0()
+        .truncate()
+        .text_size(px(text::BASE))
+        .font_weight(weight::MEDIUM)
+        .text_color(t.fg)
+        .child(title.into());
+    let title = if mono {
+        title.mono().text_size(px(text::SM))
+    } else {
+        title
+    };
+    let mut label = div()
         .flex()
         .flex_col()
         .flex_1()
-        // Below this the control moves to its own line.
-        .min_w(px(240.0))
+        .min_w_0()
         .gap(px(2.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_sm()
-                .text_color(t.fg)
-                .child(div().truncate().child(title))
+                .child(title)
                 .children(changed.then(|| {
                     div()
                         .flex_none()
                         .px(px(6.0))
                         .rounded_full()
                         .bg(t.accent_tint)
-                        .text_xs()
-                        .text_color(t.fg_2)
-                        .child("changed")
+                        .text_size(px(text::MICRO))
+                        .font_weight(weight::STRONG)
+                        .text_color(t.accent_fg)
+                        .child("Changed")
                 })),
         );
-    if let Some(subtitle) = subtitle {
-        text = text.child(
-            div()
-                .truncate()
-                .text_xs()
-                .text_color(t.muted)
-                .child(subtitle),
-        );
+    if let Some(hint) = hint {
+        let hint = div()
+            .truncate()
+            .text_size(px(text::SM))
+            .text_color(t.muted)
+            .child(hint);
+        label = label.child(if mono { hint.mono() } else { hint });
     }
     div()
         .flex()
-        .flex_wrap()
         .items_center()
-        .justify_end()
-        .gap_x_4()
-        .gap_y_2()
+        .gap_4()
+        .min_h(px(56.0))
         .px_4()
-        .py(px(10.0))
+        .py_3()
         .border_t_1()
-        .border_color(t.border)
-        .child(text)
-        .child(control)
+        .border_color(t.border_soft)
+        .child(label)
+        .child(div().flex().flex_none().items_center().child(control))
 }
 
-/// A titled card of rows; the first row's top border is hidden by the card's.
-fn card(title: &str, note: Option<&str>, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
+/// A titled group of rows on a surface card; the first row's top border is hidden by the
+/// card's. `note` is the one-sentence explanation under the title.
+pub(crate) fn settings_group(
+    title: &str,
+    note: Option<&str>,
+    rows: Vec<AnyElement>,
+    t: &Theme,
+) -> AnyElement {
     let mut heading = div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(widgets::section_title(title, t));
+        .child(widgets::section_header(title, None, t));
     if let Some(note) = note {
         heading = heading.child(widgets::note(note.to_string(), t));
     }
@@ -446,80 +491,126 @@ fn card(title: &str, note: Option<&str>, rows: Vec<AnyElement>, t: &Theme) -> An
             div()
                 .flex()
                 .flex_col()
-                .mt(px(-1.0))
-                .rounded_lg()
+                .rounded(px(metric::RADIUS_MD))
                 .bg(t.surface)
                 .border_1()
-                .border_color(t.border)
+                .border_color(t.border_soft)
                 .overflow_hidden()
-                .children(rows),
+                .child(div().flex().flex_col().mt(px(-1.0)).children(rows)),
         )
         .into_any_element()
 }
 
-/// Segmented choice: one chip per option, the current one selected.
+/// A group standing for rows that are loading: the shape of `n` setting rows.
+pub(crate) fn settings_skeleton(title: &str, key: usize, n: usize, t: &Theme) -> AnyElement {
+    let rows = (0..n)
+        .map(|i| {
+            let ix = key * 100 + i;
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .min_h(px(56.0))
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(t.border_soft)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .child(widgets::skeleton(
+                            ("sk-set-a", ix),
+                            relative(0.4),
+                            12.,
+                            4.,
+                            t,
+                        ))
+                        .child(widgets::skeleton(
+                            ("sk-set-b", ix),
+                            relative(0.6),
+                            10.,
+                            4.,
+                            t,
+                        )),
+                )
+                .child(widgets::skeleton(("sk-set-c", ix), px(28.0), 16., 8., t))
+                .into_any_element()
+        })
+        .collect();
+    settings_group(title, None, rows, t)
+}
+
+/// Segmented choice: one segment per option, the current one selected.
 fn segments<T: Copy + PartialEq + 'static>(
     id: &str,
     options: &[(T, &'static str)],
     current: T,
-    on_pick: impl Fn(T, &mut Emporio, &mut Context<Emporio>) + Clone + 'static,
+    on_pick: impl Fn(T, &mut Emporio, &mut Context<Emporio>) + 'static,
     t: &Theme,
     cx: &mut Context<Emporio>,
 ) -> AnyElement {
+    let values: Vec<T> = options.iter().map(|(v, _)| *v).collect();
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let selected = values.iter().position(|v| *v == current).unwrap_or(0);
+    let this = cx.entity();
+    // The parent's id scopes the segments' ids: every row can use the same ones.
     div()
-        .flex()
-        .flex_none()
-        .gap_1()
-        .children(options.iter().enumerate().map(|(ix, (value, label))| {
-            let value = *value;
-            let on_pick = on_pick.clone();
-            widgets::chip(
-                SharedString::from(format!("{id}-{ix}")),
-                label,
-                None,
-                value == current,
-                t,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| on_pick(value, this, cx)))
-        }))
+        .id(SharedString::from(id.to_string()))
+        .child(widgets::segmented(
+            "segment",
+            &labels,
+            selected,
+            t,
+            move |ix, _, cx| {
+                let value = values[ix];
+                this.update(cx, |this, cx| on_pick(value, this, cx));
+            },
+        ))
         .into_any_element()
 }
 
-/// A text field with an Add button.
+/// A text field with an Add button; Enter adds too.
 fn add_row(
     id: &'static str,
     state: &Entity<InputState>,
     placeholder: &'static str,
     on_add: impl Fn(String, &mut Emporio, &mut Context<Emporio>) + 'static,
+    window: &Window,
     t: &Theme,
     cx: &mut Context<Emporio>,
 ) -> AnyElement {
-    let field_state = state.clone();
+    let on_add = Rc::new(on_add);
+    let submit = {
+        let (state, on_add) = (state.clone(), on_add.clone());
+        move |this: &mut Emporio, cx: &mut Context<Emporio>| {
+            let text = state.read(cx).as_str().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            state.update(cx, |s, cx| s.emplace("", cx));
+            on_add(text, this, cx);
+        }
+    };
+    let on_enter = submit.clone();
     div()
         .flex()
         .items_center()
         .gap_3()
+        .min_h(px(56.0))
         .px_4()
-        .py(px(10.0))
+        .py_3()
         .border_t_1()
-        .border_color(t.border)
+        .border_color(t.border_soft)
+        .on_action(cx.listener(move |this, _: &input::Enter, _, cx| on_enter(this, cx)))
         .child(
             div()
-                .flex()
                 .flex_1()
-                .items_center()
-                .h(px(32.0))
-                .px_3()
-                .rounded_md()
-                .bg(t.panel)
-                .border_1()
-                .border_color(t.border)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(input::field(id, state, placeholder, t)),
-                ),
+                .min_w_0()
+                .child(input::framed(id, state, placeholder, window, t, cx)),
         )
         .child(
             widgets::button(
@@ -529,14 +620,7 @@ fn add_row(
                 None,
                 t,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let text = field_state.read(cx).as_str().trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                field_state.update(cx, |s, cx| s.emplace("", cx));
-                on_add(text, this, cx);
-            })),
+            .on_click(cx.listener(move |this, _, _, cx| submit(this, cx))),
         )
         .into_any_element()
 }
@@ -564,6 +648,7 @@ impl Emporio {
     pub fn render_permissions(
         &mut self,
         target: &Target,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -576,8 +661,8 @@ impl Emporio {
         let reset_target = target.clone();
         let reset = widgets::button(
             "reset-permissions",
-            "Reset",
-            Kind::Danger,
+            "Reset to defaults",
+            Kind::Default,
             (!changed).then(|| SharedString::from("Nothing was changed")),
             t,
         )
@@ -588,10 +673,36 @@ impl Emporio {
             }
         }));
         let header = self.header(&title, vec![reset.into_any_element()], t, cx);
+        let mut banner = None;
         let body = match state {
-            Load::Loading => widgets::note("Loading…", t).into_any_element(),
-            Load::Failed(e) => widgets::note(e, t).into_any_element(),
-            Load::Ready(editor) => self.permissions_body(&editor, t, cx),
+            Load::Loading => div()
+                .flex()
+                .flex_col()
+                .gap(px(28.0))
+                .child(settings_skeleton("Network", 1, 3, t))
+                .child(settings_skeleton("Sockets", 2, 4, t))
+                .into_any_element(),
+            Load::Failed(e) => {
+                let retry_target = target.clone();
+                let retry =
+                    widgets::button("retry-permissions", "Try again", Kind::Default, None, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.reload_permissions(&retry_target);
+                                cx.notify();
+                            });
+                        }));
+                banner = Some(widgets::banner(
+                    Tone::Danger,
+                    "Couldn't read the permissions.",
+                    &e,
+                    vec![retry.into_any_element()],
+                    PAGE_PAD,
+                    t,
+                ));
+                div().into_any_element()
+            }
+            Load::Ready(editor) => self.permissions_body(&editor, window, t, cx),
         };
         div()
             .flex()
@@ -599,29 +710,15 @@ impl Emporio {
             .flex_1()
             .min_h_0()
             .child(header)
-            .child(
-                div()
-                    .id("permissions-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(28.0))
-                            .px(px(PAGE_PAD))
-                            .pb(px(40.0))
-                            .max_w(px(960.0))
-                            .child(body),
-                    ),
-            )
+            .children(banner)
+            .child(settings_scroll("permissions-page", body))
             .into_any_element()
     }
 
     fn permissions_body(
         &mut self,
         editor: &Arc<Editor>,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -631,7 +728,7 @@ impl Emporio {
                 "Changes here apply to every app, below each app's own changes. They take effect the next time an app starts."
             }
             Target::App(_) => {
-                "Changes are saved as your overrides and take effect the next time the app starts. “Reset” goes back to what the app asks for."
+                "Changes are saved as your overrides and take effect the next time the app starts. “Reset to defaults” goes back to what the app asks for."
             }
         };
         let mut page = div()
@@ -640,21 +737,114 @@ impl Emporio {
             .gap(px(28.0))
             .child(widgets::note(intro, t));
         if let Target::App(id) = &target {
-            page = page.child(rating(id, editor, t));
+            page = page.child(self.app_summary(id, editor, t, cx));
         }
         for flag in Flag::ALL {
             page = page.child(self.flag_card(editor, flag, t, cx));
         }
-        page = page.child(self.path_card(editor, t, cx));
-        page = page.child(self.persistent_card(editor, t, cx));
-        page = page.child(self.env_card(editor, t, cx));
+        page = page.child(self.path_card(editor, window, t, cx));
+        page = page.child(self.persistent_card(editor, window, t, cx));
+        page = page.child(self.env_card(editor, window, t, cx));
         for bus in [Bus::Session, Bus::System] {
-            page = page.child(self.bus_card(editor, bus, t, cx));
+            page = page.child(self.bus_card(editor, bus, window, t, cx));
         }
-        if let Target::App(id) = &target {
-            page = page.child(self.portal_card(id, t, cx));
+        match &target {
+            Target::App(id) => page = page.child(self.portal_card(id, t, cx)),
+            Target::Global => page = page.child(self.app_list(t, cx)),
         }
         page.into_any_element()
+    }
+
+    /// The installed apps, each opening its own permissions.
+    fn app_list(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut apps: Vec<(String, String, Option<Icon>)> = {
+            let s = self.store.read(cx);
+            let mut seen = HashSet::new();
+            s.installed
+                .iter()
+                .filter(|r| r.kind == RefKind::App && seen.insert(r.id.clone()))
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        s.name_of(&r.id),
+                        s.known_app(&r.id).and_then(|a| a.icon.clone()),
+                    )
+                })
+                .collect()
+        };
+        apps.sort_by_key(|(_, name, _)| name.to_lowercase());
+        if apps.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .child(widgets::section_header("Permissions per app", None, t))
+                .child(widgets::empty_state(
+                    "shield-check",
+                    "No apps installed yet.",
+                    "Install an app and its permissions will be listed here.",
+                    None,
+                    t,
+                ))
+                .into_any_element();
+        }
+        let hover = t.surface_2;
+        let rows = apps
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (id, name, icon))| {
+                let path = self.store.update(cx, |s, cx| s.icon(icon.as_ref(), cx));
+                let open = id.clone();
+                widgets::focusable(
+                    div()
+                        .id(("perm-app", ix))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .min_h(px(56.0))
+                        .px_4()
+                        .border_t_1()
+                        .border_color(t.border_soft)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_permissions(Target::App(open.clone()), cx)
+                        }))
+                        .child(widgets::app_icon(path, &name, metric::ICON_XS, t))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(text::BASE))
+                                        .font_weight(weight::MEDIUM)
+                                        .text_color(t.fg)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .mono()
+                                        .text_size(px(text::XS))
+                                        .text_color(t.muted)
+                                        .child(id),
+                                ),
+                        )
+                        .child(widgets::icon("chevron-right", 16., t.muted)),
+                    t,
+                )
+                .into_any_element()
+            })
+            .collect();
+        settings_group(
+            "Permissions per app",
+            Some("Pick an app to change what only that app may do."),
+            rows,
+            t,
+        )
     }
 
     fn flag_card(
@@ -677,18 +867,24 @@ impl Emporio {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(&target, |e| e.set_flag(flag, &name, on), cx)
                 }));
-                let (title, subtitle) = match row.label {
-                    Some(label) => (label.to_string(), Some(row.name)),
-                    None => (row.name, None),
+                let (title, hint, mono) = match row.label {
+                    Some(label) => (label.to_string(), Some(row.name), false),
+                    None => (row.name, None, true),
                 };
-                setting_row(title, subtitle, row.changed, toggle.into_any_element(), t)
+                setting_row(title, hint, mono, row.changed, toggle.into_any_element(), t)
                     .into_any_element()
             })
             .collect();
-        card(flag.title(), None, rows, t)
+        settings_group(flag.title(), None, rows, t)
     }
 
-    fn path_card(&mut self, editor: &Editor, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn path_card(
+        &mut self,
+        editor: &Editor,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let options: Vec<(Option<FsMode>, &'static str)> =
             FS_MODES.iter().map(|m| (*m, fs_mode_label(*m))).collect();
         let mut rows: Vec<AnyElement> = editor
@@ -708,8 +904,8 @@ impl Emporio {
                     t,
                     cx,
                 );
-                let subtitle = (row.label != row.path).then(|| row.path.clone());
-                setting_row(row.label, subtitle, row.changed, control, t).into_any_element()
+                let hint = (row.label != row.path).then(|| row.path.clone());
+                setting_row(row.label, hint, false, row.changed, control, t).into_any_element()
             })
             .collect();
         let target = editor.target.clone();
@@ -722,10 +918,11 @@ impl Emporio {
                 Ok((path, mode)) => this.edit(&target, |e| e.set_path(&path, Some(mode)), cx),
                 Err(e) => reject(this, e, cx),
             },
+            window,
             t,
             cx,
         ));
-        card(
+        settings_group(
             "Filesystem",
             Some("Folders outside the sandbox. “Create” also makes the folder when it is missing."),
             rows,
@@ -736,6 +933,7 @@ impl Emporio {
     fn persistent_card(
         &mut self,
         editor: &Editor,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -759,8 +957,15 @@ impl Emporio {
                     }))
                     .into_any_element()
                 };
-                setting_row(format!("~/{}", row.path), None, row.changed, control, t)
-                    .into_any_element()
+                setting_row(
+                    format!("~/{}", row.path),
+                    None,
+                    true,
+                    row.changed,
+                    control,
+                    t,
+                )
+                .into_any_element()
             })
             .collect();
         let target = editor.target.clone();
@@ -773,10 +978,11 @@ impl Emporio {
                 Ok(path) => this.edit(&target, |e| e.set_persistent(&path, true), cx),
                 Err(e) => reject(this, e, cx),
             },
+            window,
             t,
             cx,
         ));
-        card(
+        settings_group(
             "Persistent folders",
             Some("Folders of the sandbox's home kept in the app's own data."),
             rows,
@@ -784,7 +990,13 @@ impl Emporio {
         )
     }
 
-    fn env_card(&mut self, editor: &Editor, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn env_card(
+        &mut self,
+        editor: &Editor,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut rows: Vec<AnyElement> = editor
             .env_rows()
             .into_iter()
@@ -808,11 +1020,11 @@ impl Emporio {
                     this.edit(&target, |e| e.set_env(&name, value), cx)
                 }))
                 .into_any_element();
-                let subtitle = Some(match &row.value {
+                let hint = Some(match &row.value {
                     Some(value) => format!("= {value}"),
                     None => "unset".to_string(),
                 });
-                setting_row(row.name, subtitle, row.changed, control, t).into_any_element()
+                setting_row(row.name, hint, true, row.changed, control, t).into_any_element()
             })
             .collect();
         let target = editor.target.clone();
@@ -825,16 +1037,18 @@ impl Emporio {
                 Ok((name, value)) => this.edit(&target, |e| e.set_env(&name, Some(value)), cx),
                 Err(e) => reject(this, e, cx),
             },
+            window,
             t,
             cx,
         ));
-        card("Environment", None, rows, t)
+        settings_group("Environment", None, rows, t)
     }
 
     fn bus_card(
         &mut self,
         editor: &Editor,
         bus: Bus,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -856,7 +1070,7 @@ impl Emporio {
                     t,
                     cx,
                 );
-                setting_row(row.name, None, row.changed, control, t).into_any_element()
+                setting_row(row.name, None, true, row.changed, control, t).into_any_element()
             })
             .collect();
         let target = editor.target.clone();
@@ -872,10 +1086,11 @@ impl Emporio {
                 Ok(name) => this.edit(&target, |e| e.set_bus(bus, &name, BusPolicy::Talk), cx),
                 Err(e) => reject(this, e, cx),
             },
+            window,
             t,
             cx,
         ));
-        card(
+        settings_group(
             bus.title(),
             Some("D-Bus names the app may see, talk to or own. New names are added with Talk."),
             rows,
@@ -887,25 +1102,33 @@ impl Emporio {
         let state = self.store.update(cx, |s, cx| s.portal(id, cx));
         let states = match state {
             Load::Ready(states) => states,
-            Load::Loading => {
-                return card("Portals", None, vec![], t);
-            }
+            Load::Loading => return settings_skeleton("Portals", 3, 4, t),
             Load::Failed(e) => {
-                return card(
-                    "Portals",
-                    None,
-                    vec![
-                        setting_row(
-                            "The permission store is not available".into(),
-                            Some(e),
-                            false,
-                            div().into_any_element(),
+                let app = id.to_string();
+                let retry = widgets::button("retry-portal", "Try again", Kind::Default, None, t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.perms.portal.remove(&app);
+                            cx.notify();
+                        });
+                    }));
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(widgets::section_header("Portals", None, t))
+                    .child(
+                        widgets::banner(
+                            Tone::Warn,
+                            "The permission store is not available.",
+                            &e,
+                            vec![retry.into_any_element()],
+                            16.0,
                             t,
                         )
-                        .into_any_element(),
-                    ],
-                    t,
-                );
+                        .rounded(px(metric::RADIUS_MD)),
+                    )
+                    .into_any_element();
             }
         };
         let options = [
@@ -939,13 +1162,14 @@ impl Emporio {
                     permission.label.to_string(),
                     Some(permission.description.to_string()),
                     false,
+                    false,
                     control,
                     t,
                 )
                 .into_any_element()
             })
             .collect();
-        card(
+        settings_group(
             "Portals",
             Some(
                 "Answers to the questions apps ask through the desktop. “Ask” lets the app ask again.",
@@ -990,9 +1214,8 @@ impl Emporio {
                 .gap_3()
                 .px_3()
                 .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(t.warn)
+                .rounded(px(metric::RADIUS_SM))
+                .bg(t.warn_tint)
                 .child(
                     div()
                         .pt(px(1.0))
@@ -1007,14 +1230,14 @@ impl Emporio {
                         .gap_1()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.warn)
-                                .child("This update asks for new permissions"),
+                                .text_size(px(text::SM))
+                                .font_weight(weight::STRONG)
+                                .text_color(t.fg)
+                                .child("This update asks for new permissions."),
                         )
                         .children(grants.iter().map(|g| {
                             div()
-                                .text_xs()
+                                .text_size(px(text::XS))
                                 .text_color(t.fg_2)
                                 .child(format!("• {}", g.label()))
                         })),
@@ -1023,36 +1246,92 @@ impl Emporio {
                 .into_any_element(),
         )
     }
-}
 
-/// The live safety rating of what the editor grants.
-fn rating(id: &str, editor: &Editor, t: &Theme) -> AnyElement {
-    let safety = safety::classify(id, &editor.effective());
-    let (icon, color) = crate::safety::rating_style(safety.rating, t);
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_4()
-        .py_3()
-        .rounded_lg()
-        .bg(t.surface)
-        .border_1()
-        .border_color(t.border)
-        .child(widgets::icon(icon, 28.0, color))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(safety.rating.label()),
-                )
-                .child(div().text_sm().text_color(t.muted).child(safety.summary())),
-        )
-        .into_any_element()
+    /// The app's name and ID, and the live safety rating of what the editor grants.
+    fn app_summary(
+        &mut self,
+        id: &str,
+        editor: &Editor,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon = self
+            .store
+            .read(cx)
+            .known_app(id)
+            .and_then(|a| a.icon.clone());
+        let path = self.store.update(cx, |s, cx| s.icon(icon.as_ref(), cx));
+        let name = self.store.read(cx).name_of(id);
+        let safety = safety::classify(id, &editor.effective());
+        let (glyph, color) = crate::safety::rating_style(safety.rating, t);
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border_soft)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_4()
+                    .child(widgets::app_icon(path, &name, metric::ICON_MD, t))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(text::MD))
+                                    .font_weight(weight::STRONG)
+                                    .text_color(t.fg)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .mono()
+                                    .text_size(px(text::XS))
+                                    .text_color(t.muted)
+                                    .child(id.to_string()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(t.border_soft)
+                    .child(widgets::icon(glyph, 24.0, color))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(weight::STRONG)
+                                    .text_color(color)
+                                    .child(safety.rating.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(text::SM))
+                                    .text_color(t.muted)
+                                    .child(safety.summary()),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
 }

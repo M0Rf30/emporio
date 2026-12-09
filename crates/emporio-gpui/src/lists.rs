@@ -1,352 +1,1268 @@
-//! Installed, Updates and Queue pages.
+//! Installed, Updates and Activity: the table pages of the design system.
+//!
+//! Installed and Updates are virtualised `list`s under a fixed column header; their
+//! sort/filter result is cached in [`Lists`] and only rebuilt when [`Store::lists_rev`], the
+//! filter or the sort changes. Activity is a short, session-long page and scrolls as a whole.
 
-use emporio_core::{RefKind, Scope, overrides::Target, transaction::Op};
+use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
+
+use emporio_core::{
+    App, Block, InstalledRef, RefKind, Scope, Update, install::Origin, overrides::Target,
+    transaction::Op,
+};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    Anchor, AnyElement, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListState, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, list, px,
 };
 
 use crate::{
-    app::{Emporio, PAGE_PAD},
-    store::{Job, JobState},
-    theme::Theme,
-    widgets::{self, Kind},
+    app::{Emporio, PAGE_PAD, Page},
+    input::{self, InputState, TextChanged},
+    store::{Finished, Job, JobState, Outcome, Store, op_touches, unix_now},
+    theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
+    widgets::{self, Kind, TagSize, TagState, Tone},
 };
+
+/// Extra inset of a row's content from the page padding, so a selected row's tint has room.
+const ROW_IN: f32 = 8.;
+const ROW_H: f32 = 64.;
+const GAP: f32 = 12.;
+const W_VERSION: f32 = 150.;
+const W_SIZE: f32 = 84.;
+const W_SOURCE: f32 = 150.;
+const W_TAG: f32 = 96.;
+const W_MORE: f32 = 32.;
+const W_STATUS: f32 = 120.;
+const W_TIME: f32 = 56.;
+
+// ───────────────────────────── state ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortKey {
+    Name,
+    Version,
+    Size,
+    Source,
+}
+
+/// One line of the installed list: a letter header or a ref (index into `Store::installed`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Group(char),
+    Row(usize),
+}
+
+/// Identity of an installed ref across reloads.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RefId {
+    scope: Scope,
+    id: String,
+    branch: String,
+}
+
+impl RefId {
+    fn of(r: &InstalledRef) -> Self {
+        Self {
+            scope: r.scope,
+            id: r.id.clone(),
+            branch: r.branch.clone(),
+        }
+    }
+
+    fn of_update(u: &Update) -> Self {
+        Self {
+            scope: u.scope,
+            id: u.id.clone(),
+            branch: u.branch.clone(),
+        }
+    }
+
+    fn is(&self, r: &InstalledRef) -> bool {
+        self.scope == r.scope && self.id == r.id && self.branch == r.branch
+    }
+}
+
+type InstalledSig = (u64, String, SortKey, bool, bool);
+
+/// Page-local state of the three list pages.
+pub struct Lists {
+    pub filter: Entity<InputState>,
+    sort: SortKey,
+    ascending: bool,
+    installed_sig: Option<InstalledSig>,
+    entries: Vec<Entry>,
+    /// Count and size of the refs of the shown kind, before filtering.
+    kind_count: usize,
+    kind_size: u64,
+    /// Every ref of the shown kind has a computed size.
+    kind_size_known: bool,
+    installed_state: ListState,
+    selected: Option<RefId>,
+    menu: Option<RefId>,
+    cols: Cols,
+    update_sig: Option<u64>,
+    /// Indices into `Store::updates`, by app name.
+    update_rows: Vec<usize>,
+    updates_state: ListState,
+    selected_update: Option<RefId>,
+    notes: HashSet<RefId>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Which optional columns fit.
+#[derive(Clone, Copy)]
+struct Cols {
+    version: bool,
+    size: bool,
+    source: bool,
+}
+
+impl Lists {
+    pub fn new(window: &mut Window, cx: &mut Context<Emporio>) -> Self {
+        let filter = input::new_state(cx);
+        let handle = input::focus_handle(&filter, cx);
+        let subscriptions = vec![
+            // Escape blurs the field; keep the key bindings reachable.
+            cx.on_focus_out(&handle, window, |this, _, window, cx| {
+                window.focus(&this.focus, cx)
+            }),
+            cx.subscribe(&filter, |_, _, _: &TextChanged, cx| cx.notify()),
+        ];
+        let state = || ListState::new(0, ListAlignment::Top, px(600.));
+        Self {
+            filter,
+            sort: SortKey::Name,
+            ascending: true,
+            installed_sig: None,
+            entries: Vec::new(),
+            kind_count: 0,
+            kind_size: 0,
+            kind_size_known: true,
+            installed_state: state(),
+            selected: None,
+            menu: None,
+            cols: Cols {
+                version: true,
+                size: true,
+                source: true,
+            },
+            update_sig: None,
+            update_rows: Vec::new(),
+            updates_state: state(),
+            selected_update: None,
+            notes: HashSet::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn rebuild_installed(&mut self, s: &Store, query: &str, runtimes: bool) {
+        struct Key {
+            ix: usize,
+            name: String,
+            version: String,
+            size: u64,
+            source: String,
+        }
+        let mut count = 0;
+        let mut size = 0;
+        let mut known = true;
+        let mut rows: Vec<Key> = Vec::new();
+        for (ix, r) in s.installed.iter().enumerate() {
+            if (r.kind == RefKind::Runtime) != runtimes {
+                continue;
+            }
+            count += 1;
+            let meta = s.ref_meta.get(&r.commit);
+            match meta {
+                Some(m) => size += m.size,
+                None => known = false,
+            }
+            let name = s.name_of(&r.id);
+            if !query.is_empty() {
+                let app = s.known_app(&r.id);
+                let hit = name.to_lowercase().contains(query)
+                    || r.id.to_lowercase().contains(query)
+                    || app.is_some_and(|a| {
+                        a.summary.to_lowercase().contains(query)
+                            || a.developer
+                                .as_deref()
+                                .is_some_and(|d| d.to_lowercase().contains(query))
+                    });
+                if !hit {
+                    continue;
+                }
+            }
+            rows.push(Key {
+                ix,
+                name: name.to_lowercase(),
+                version: version_of(r, meta.and_then(|m| m.version.as_deref())),
+                size: meta.map_or(0, |m| m.size),
+                source: source_text(s, r),
+            });
+        }
+        let by_name = |a: &Key, b: &Key| a.name.cmp(&b.name).then(a.ix.cmp(&b.ix));
+        rows.sort_by(|a, b| {
+            let ord = match self.sort {
+                SortKey::Name => a.name.cmp(&b.name),
+                SortKey::Version => natural_cmp(&a.version, &b.version),
+                SortKey::Size => a.size.cmp(&b.size),
+                SortKey::Source => a.source.cmp(&b.source),
+            };
+            let ord = if self.ascending { ord } else { ord.reverse() };
+            ord.then_with(|| by_name(a, b))
+        });
+        let mut entries = Vec::with_capacity(rows.len() + 32);
+        let mut letter = None;
+        for row in &rows {
+            if self.sort == SortKey::Name {
+                let l = row
+                    .name
+                    .chars()
+                    .next()
+                    .filter(|c| c.is_alphabetic())
+                    .map_or('#', |c| c.to_uppercase().next().unwrap_or(c));
+                if letter != Some(l) {
+                    entries.push(Entry::Group(l));
+                    letter = Some(l);
+                }
+            }
+            entries.push(Entry::Row(row.ix));
+        }
+        self.kind_count = count;
+        self.kind_size = size;
+        self.kind_size_known = known;
+        if entries != self.entries {
+            let state = &self.installed_state;
+            if entries.len() == self.entries.len() {
+                state.remeasure();
+            } else {
+                // Keep the scroll position across a filter keystroke or a reload.
+                let top = state.logical_scroll_top();
+                state.reset(entries.len());
+                state.scroll_to(gpui::ListOffset {
+                    item_ix: top.item_ix.min(entries.len().saturating_sub(1)),
+                    offset_in_item: top.offset_in_item,
+                });
+            }
+            self.entries = entries;
+        }
+    }
+
+    fn sort_by(&mut self, key: SortKey) {
+        if self.sort == key {
+            self.ascending = !self.ascending;
+        } else {
+            self.sort = key;
+            self.ascending = key != SortKey::Size;
+        }
+    }
+}
+
+// ───────────────────────────── helpers ─────────────────────────────
 
 fn scope_label(scope: Scope) -> &'static str {
     match scope {
-        Scope::User => "user",
-        Scope::System => "system",
+        Scope::User => "User",
+        Scope::System => "System",
     }
 }
 
-/// A list row: icon, title and subtitle on the left, `right` on the right.
-fn row(
-    id: impl Into<gpui::ElementId>,
-    icon: AnyElement,
+/// The version to show: what the deploy says, else a runtime's branch.
+fn version_of(r: &InstalledRef, shipped: Option<&str>) -> String {
+    match (shipped, r.kind) {
+        (Some(v), _) => v.to_string(),
+        (None, RefKind::Runtime) => r.branch.clone(),
+        (None, RefKind::App) => String::new(),
+    }
+}
+
+/// `Flathub · System`; a ref installed from a file has no remote worth naming.
+fn source_text(s: &Store, r: &InstalledRef) -> String {
+    match s.origin_of(r) {
+        Origin::File => "From file".into(),
+        _ => {
+            let remote = s
+                .remotes
+                .iter()
+                .find(|x| x.scope == r.scope && x.name == r.origin)
+                .and_then(|x| x.title.clone())
+                .unwrap_or_else(|| r.origin.clone());
+            if remote.is_empty() {
+                scope_label(r.scope).to_string()
+            } else {
+                format!("{remote} · {}", scope_label(r.scope))
+            }
+        }
+    }
+}
+
+/// Numbers inside strings compare by value: `1.9` < `1.10`.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    fn chunks(s: &str) -> impl Iterator<Item = (bool, &str)> {
+        let mut rest = s;
+        std::iter::from_fn(move || {
+            let first = rest.chars().next()?;
+            let digit = first.is_ascii_digit();
+            let end = rest
+                .find(|c: char| c.is_ascii_digit() != digit)
+                .unwrap_or(rest.len());
+            let (head, tail) = rest.split_at(end);
+            rest = tail;
+            Some((digit, head))
+        })
+    }
+    let (mut x, mut y) = (chunks(a), chunks(b));
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some((true, p)), Some((true, q))) => {
+                let (p, q) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
+                let ord = p.len().cmp(&q.len()).then_with(|| p.cmp(q));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some((_, p)), Some((_, q))) => {
+                let ord = p.cmp(q);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+/// `developer · summary` of a catalog entry; never the app id.
+fn subtitle(app: Option<&App>) -> String {
+    let Some(app) = app else {
+        return String::new();
+    };
+    [app.developer.as_deref().unwrap_or(""), app.summary.as_str()]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Seconds the local clock is ahead of UTC, asked of `date` once.
+fn utc_offset() -> i64 {
+    static OFFSET: LazyLock<i64> = LazyLock::new(|| {
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|z| {
+                let z = z.trim();
+                let sign = if z.starts_with('-') { -1 } else { 1 };
+                let digits = z.trim_start_matches(['+', '-']);
+                let h: i64 = digits.get(0..2)?.parse().ok()?;
+                let m: i64 = digits.get(2..4)?.parse().ok()?;
+                Some(sign * (h * 3600 + m * 60))
+            })
+            .unwrap_or(0)
+    });
+    *OFFSET
+}
+
+fn local(unix: i64) -> i64 {
+    unix + utc_offset()
+}
+
+/// `14:32` in local time.
+fn clock(unix: i64) -> String {
+    let day_secs = local(unix).rem_euclid(86_400);
+    format!("{:02}:{:02}", day_secs / 3600, day_secs % 3600 / 60)
+}
+
+/// `Today`, `Yesterday`, else the date.
+fn day_label(unix: i64, now: i64) -> String {
+    let (day, today) = (
+        local(unix).div_euclid(86_400),
+        local(now).div_euclid(86_400),
+    );
+    match today - day {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => widgets::date(local(unix)),
+    }
+}
+
+/// The app an operation is about, when it is about exactly one.
+fn op_id(op: &Op) -> Option<&str> {
+    match op {
+        Op::Install { id, .. }
+        | Op::InstallRef { id, .. }
+        | Op::InstallBundle { id, .. }
+        | Op::Reinstall { id, .. }
+        | Op::InstallRuntime { id, .. }
+        | Op::Uninstall { id, .. } => Some(id),
+        Op::Update { ids, .. } if ids.len() == 1 => Some(&ids[0]),
+        _ => None,
+    }
+}
+
+fn op_scope(op: &Op) -> Scope {
+    match op {
+        Op::Install { scope, .. }
+        | Op::Update { scope, .. }
+        | Op::Uninstall { scope, .. }
+        | Op::InstallRef { scope, .. }
+        | Op::InstallBundle { scope, .. }
+        | Op::Reinstall { scope, .. }
+        | Op::InstallRuntime { scope, .. }
+        | Op::RemoteAdd { scope, .. }
+        | Op::RemoteDelete { scope, .. }
+        | Op::RemoteEnable { scope, .. } => *scope,
+    }
+}
+
+/// Past and progressive verb of an operation.
+fn op_verbs(op: &Op) -> (&'static str, &'static str) {
+    match op {
+        Op::Update { .. } => ("Updated", "Updating"),
+        Op::Uninstall { .. } => ("Removed", "Removing"),
+        Op::RemoteAdd { .. } => ("Added", "Adding"),
+        Op::RemoteDelete { .. } => ("Removed", "Removing"),
+        Op::RemoteEnable { .. } => ("Changed", "Changing"),
+        _ => ("Installed", "Installing"),
+    }
+}
+
+/// A failure in plain words when it is one we know, else what `flatpak` said.
+fn plain_error(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    let known = if low.contains("no space left") || low.contains("not enough disk space") {
+        Some("Not enough disk space.")
+    } else if low.contains("not authorized")
+        || low.contains("authorization")
+        || low.contains("dismissed")
+        || low.contains("polkit")
+    {
+        Some("Authorization was cancelled. System installs ask for your password.")
+    } else if low.contains("could not resolve host")
+        || low.contains("network is unreachable")
+        || low.contains("temporary failure in name resolution")
+    {
+        Some("Couldn’t reach the network.")
+    } else if low.contains("checksum") {
+        Some("The download did not match its checksum.")
+    } else if low.contains("failed to connect") || low.contains("connection refused") {
+        Some("The repository could not be reached.")
+    } else {
+        None
+    };
+    known.map_or_else(|| raw.trim().to_string(), str::to_string)
+}
+
+fn cols_for(window: &Window) -> Cols {
+    let avail =
+        f32::from(window.viewport_size().width) - WidthClass::of(window).sidebar() - 2. * PAGE_PAD;
+    Cols {
+        version: avail >= 560.,
+        size: avail >= 700.,
+        source: avail >= 860.,
+    }
+}
+
+/// Title, muted count line, and page actions on the right.
+fn title_row(
     title: &str,
-    subtitle: String,
-    right: Vec<AnyElement>,
+    count: Option<String>,
+    actions: Vec<AnyElement>,
     t: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+) -> impl IntoElement {
     div()
-        .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(t.surface)
-        .border_1()
-        .border_color(t.border)
-        .child(icon)
+        .h(px(72.))
+        .px(px(PAGE_PAD))
         .child(
             div()
                 .flex()
-                .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.0))
+                .items_baseline()
+                .gap_3()
                 .child(
                     div()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_none()
+                        .text_size(px(text::XL))
+                        .font_weight(weight::STRONG)
                         .text_color(t.fg)
                         .child(title.to_string()),
                 )
-                .child(
+                .children(count.map(|c| {
                     div()
                         .truncate()
-                        .text_xs()
+                        .text_size(px(text::BASE))
                         .text_color(t.muted)
-                        .child(subtitle),
-                ),
+                        .child(c)
+                })),
         )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .children(right),
-        )
+        .children(actions)
 }
 
-fn empty(title: &str, hint: impl Into<SharedString>, t: &Theme) -> impl IntoElement {
+/// The skeleton of a list that is still loading.
+fn skeleton_rows(t: &Theme) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .items_center()
-        .gap_1()
-        .pt(px(80.0))
-        .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg_2)
-                .child(title.to_string()),
-        )
-        .child(widgets::note(hint, t))
-}
-
-fn page(header: impl IntoElement, body: impl IntoElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .child(header)
-        .child(
-            div()
-                .id("list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(body),
-        )
+        .px(px(PAGE_PAD + ROW_IN))
+        .children((0..8).map(|ix| widgets::skeleton_row(ix, t.panel, t)))
         .into_any_element()
 }
 
-fn list() -> gpui::Div {
+fn column_header(
+    cells: Vec<AnyElement>,
+    show: &[bool],
+    trailing: f32,
+    t: &Theme,
+) -> impl IntoElement {
+    let _ = show;
     div()
         .flex()
-        .flex_col()
-        .gap_2()
-        .px(px(PAGE_PAD))
-        .pb(px(PAGE_PAD))
+        .flex_none()
+        .items_center()
+        .gap(px(GAP))
+        .h(px(28.))
+        .mx(px(PAGE_PAD))
+        .px(px(ROW_IN))
+        .border_b_1()
+        .border_color(t.border_soft)
+        .child(div().flex_none().w(px(metric::ICON_SM)))
+        .children(cells)
+        .child(div().flex_none().w(px(trailing)))
 }
 
-fn status(job: &Job) -> String {
-    match &job.state {
-        JobState::Queued => "Waiting for the current operation".into(),
-        JobState::Running {
-            step,
-            percent,
-            speed,
-        } => {
-            let mut s = step.clone().unwrap_or_else(|| "Starting…".into());
-            if let Some(p) = percent {
-                s.push_str(&format!(" · {p}%"));
-            }
-            if let Some(speed) = speed {
-                s.push_str(&format!(" · {speed}"));
-            }
-            s
-        }
-        JobState::Done => "Done".into(),
-        JobState::Failed(e) => e.clone(),
-        JobState::Cancelled => "Cancelled".into(),
+fn header_label(label: &'static str, t: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(text::MICRO))
+        .font_weight(weight::STRONG)
+        .text_color(t.muted)
+        .child(label)
+}
+
+/// A sortable column header; the arrow shows on the active one.
+fn sort_header(
+    label: &'static str,
+    key: SortKey,
+    lists: &Lists,
+    right: bool,
+    t: &Theme,
+    cx: &mut Context<Emporio>,
+) -> gpui::Stateful<gpui::Div> {
+    let active = lists.sort == key;
+    let mut el = header_label(label, t);
+    if right {
+        el = el.justify_end();
     }
+    if active {
+        el = el.text_color(t.fg).child(widgets::icon(
+            if lists.ascending {
+                "arrow-up"
+            } else {
+                "chevron-down"
+            },
+            11.,
+            t.fg,
+        ));
+    }
+    let hover = t.fg;
+    widgets::focusable(
+        el.id(("sort", key as usize))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover)),
+        t,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.lists.sort_by(key);
+        cx.notify();
+    }))
+}
+
+fn fixed(w: f32) -> gpui::Div {
+    div().flex_none().w(px(w))
 }
 
 impl Emporio {
-    fn ref_icon(&mut self, id: &str, name: &str, cx: &mut Context<Self>, t: &Theme) -> AnyElement {
+    fn ref_icon(
+        &mut self,
+        id: &str,
+        name: &str,
+        size: f32,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> AnyElement {
         let path = self.store.update(cx, |s, cx| {
             let icon = s.known_app(id).and_then(|a| a.icon.clone());
             s.icon(icon.as_ref(), cx)
         });
-        widgets::app_icon(path, name, 44.0, t)
+        widgets::app_icon(path, name, size, t)
     }
 
-    pub fn render_installed(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    // ───────────────────────────── Installed ─────────────────────────────
+
+    pub fn render_installed(
+        &mut self,
+        window: &mut Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let blocked = self.blocked(cx);
-        let show_runtimes = self.show_runtimes;
-        let store = self.store.read(cx);
-        let mut refs: Vec<_> = store
-            .installed
-            .iter()
-            .filter(|r| show_runtimes || r.kind == RefKind::App)
-            .cloned()
-            .collect();
-        refs.sort_by_key(|r| {
-            (
-                r.kind == RefKind::Runtime,
-                store.name_of(&r.id).to_lowercase(),
-            )
-        });
-        let ready = store.ready;
-        let in_catalog: Vec<bool> = refs
-            .iter()
-            .map(|r| store.known_app(&r.id).is_some())
-            .collect();
-        let states: Vec<_> = refs
-            .iter()
-            .map(|r| {
-                (
-                    store.job_for(&r.id).map(status_of),
-                    store.update_for(&r.id).is_some(),
+        let runtimes = self.show_runtimes;
+        let query = self.lists.filter.read(cx).as_str().trim().to_lowercase();
+        self.lists.cols = cols_for(window);
+        let store = self.store.clone();
+        let (ready, busy) = {
+            let s = store.read(cx);
+            let sig = (
+                s.lists_rev,
+                query.clone(),
+                self.lists.sort,
+                self.lists.ascending,
+                runtimes,
+            );
+            if self.lists.installed_sig.as_ref() != Some(&sig) {
+                self.lists.rebuild_installed(s, &query, runtimes);
+                self.lists.installed_sig = Some(sig);
+            }
+            (s.ready, s.ref_meta_busy)
+        };
+        let lists = &self.lists;
+        let kind_word = if runtimes { "runtime" } else { "app" };
+        let count = if !ready {
+            None
+        } else {
+            let shown = lists
+                .entries
+                .iter()
+                .filter(|e| matches!(e, Entry::Row(_)))
+                .count();
+            let mut text = if query.is_empty() {
+                format!(
+                    "{} {kind_word}{}",
+                    lists.kind_count,
+                    if lists.kind_count == 1 { "" } else { "s" }
                 )
-            })
-            .collect();
-        let names: Vec<String> = refs.iter().map(|r| store.name_of(&r.id)).collect();
-        let origin_notes: Vec<Option<String>> =
-            refs.iter().map(|r| store.origin_notice(r)).collect();
+            } else {
+                format!("{shown} of {} {kind_word}s", lists.kind_count)
+            };
+            if lists.kind_count > 0 && lists.kind_size_known && !busy {
+                text.push_str(&format!(" · {} on disk", widgets::bytes(lists.kind_size)));
+            }
+            Some(text)
+        };
 
-        let toggle = widgets::chip("runtimes", "Show runtimes", None, show_runtimes, t).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.show_runtimes = !this.show_runtimes;
-                cx.notify();
-            }),
-        );
-        let from_file = widgets::button(
-            "install-file",
-            "Install from file…",
-            Kind::Default,
-            blocked.clone(),
+        let focused = input::is_focused(&lists.filter, window, cx);
+        let filter = widgets::field_frame(focused, metric::H_CONTROL, t)
+            .w(px(240.))
+            .min_w(px(140.))
+            .child(widgets::icon("search", 16., t.muted))
+            .child(div().flex_1().min_w_0().child(input::field(
+                "installed-filter",
+                &lists.filter,
+                if runtimes {
+                    "Filter installed runtimes"
+                } else {
+                    "Filter installed apps"
+                },
+                t,
+            )))
+            .into_any_element();
+        let kinds = widgets::segmented(
+            "installed-kind",
+            &["Apps", "Runtimes"],
+            usize::from(runtimes),
             t,
+            {
+                let this = cx.entity();
+                move |ix, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.show_runtimes = ix == 1;
+                        cx.notify();
+                    })
+                }
+            },
         )
-        .on_click(cx.listener(|this, _, _, cx| this.choose_file_to_open(cx)));
-        let header = self.header(
-            "Installed",
-            vec![from_file.into_any_element(), toggle.into_any_element()],
-            t,
-            cx,
-        );
+        .into_any_element();
+        let title = title_row("Installed", count, vec![filter, kinds], t);
 
-        let mut body = list();
-        if refs.is_empty() {
-            let (title, hint) = if ready {
+        let body: AnyElement = if !ready {
+            skeleton_rows(t)
+        } else if lists.kind_count == 0 {
+            let (icon, title, hint) = if runtimes {
                 (
+                    "package",
+                    "No runtimes installed",
+                    "Runtimes arrive with the apps that need them.",
+                )
+            } else {
+                (
+                    "installed",
                     "Nothing installed yet",
                     "Apps you install from Explore show up here.",
                 )
-            } else {
-                ("Loading…", "")
             };
-            return page(header, body.child(empty(title, hint, t)));
-        }
-        for (ix, r) in refs.into_iter().enumerate() {
-            let name = &names[ix];
-            let (job, has_update) = &states[ix];
-            let icon = self.ref_icon(&r.id, name, cx, t);
-            let subtitle = format!(
-                "{} · {} · {} · {}",
-                r.id,
-                r.branch,
-                scope_label(r.scope),
-                origin_notes[ix].as_deref().unwrap_or(&r.origin)
-            );
-            let mut right: Vec<AnyElement> = Vec::new();
-            if let Some(job) = job {
-                right.push(widgets::note(job.clone(), t).into_any_element());
-            } else {
-                if *has_update {
-                    let (id, scope, title) = (r.id.clone(), r.scope, format!("Updating {name}"));
-                    right.push(
-                        widgets::button(
-                            ("update", ix),
-                            "Update",
-                            Kind::Primary,
-                            blocked.clone(),
-                            t,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enqueue(
-                                Op::Update {
-                                    ids: vec![id.clone()],
-                                    scope,
-                                },
-                                title.clone(),
-                                cx,
-                            );
-                        }))
-                        .into_any_element(),
-                    );
-                }
-                if r.kind == RefKind::App {
-                    let (id, scope) = (r.id.clone(), r.scope);
-                    right.push(
-                        widgets::button(("open", ix), "Open", Kind::Default, blocked.clone(), t)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
-                            }))
-                            .into_any_element(),
-                    );
-                    let id = r.id.clone();
-                    right.push(
-                        widgets::button(("permissions", ix), "Permissions", Kind::Default, None, t)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_permissions(Target::App(id.clone()), cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                let (id, branch, scope, title) = (
-                    r.id.clone(),
-                    r.branch.clone(),
-                    r.scope,
-                    format!("Removing {name}"),
-                );
-                right.push(
-                    widgets::button(("remove", ix), "Remove", Kind::Danger, blocked.clone(), t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enqueue(
-                                Op::Uninstall {
-                                    id: id.clone(),
-                                    branch: branch.clone(),
-                                    scope,
-                                },
-                                title.clone(),
-                                cx,
-                            );
-                        }))
-                        .into_any_element(),
-                );
-            }
-            let mut item = row(("installed", ix), icon, name, subtitle, right, t);
-            if in_catalog[ix] && r.kind == RefKind::App {
-                let id = r.id.clone();
-                let hover = t.surface_2;
-                item = item
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_app(&id, cx)));
-            }
-            body = body.child(item);
-        }
-        page(header, body)
-    }
-
-    pub fn render_updates(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let blocked = self.blocked(cx);
-        let store = self.store.read(cx);
-        let updates = store.updates.clone();
-        let (checking, error, flatpak, ready) = (
-            store.updates_checking,
-            store.updates_error.clone(),
-            store.flatpak,
-            store.ready,
-        );
-        let names: Vec<String> = updates.iter().map(|u| store.name_of(&u.id)).collect();
-        let busy: Vec<bool> = updates
-            .iter()
-            .map(|u| store.job_for(&u.id).is_some())
-            .collect();
-
-        let mut actions = vec![
-            widgets::button(
-                "recheck",
-                if checking {
-                    "Checking…"
-                } else {
-                    "Check again"
-                },
-                Kind::Default,
-                blocked
-                    .clone()
-                    .or(checking.then(|| "Already checking".into())),
+            let action = (!runtimes).then(|| {
+                widgets::button("browse", "Browse apps", Kind::Default, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Explore, cx)))
+                    .into_any_element()
+            });
+            widgets::empty_state(icon, title, hint, action, t).into_any_element()
+        } else if lists.entries.is_empty() {
+            let action = widgets::button("clear-filter", "Clear filter", Kind::Default, None, t)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.lists.filter.update(cx, |f, cx| f.emplace("", cx))
+                }))
+                .into_any_element();
+            widgets::empty_state(
+                "search",
+                &format!("No {kind_word}s match “{query}”"),
+                "",
+                Some(action),
                 t,
             )
-            .on_click(
-                cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_updates(cx))),
+            .into_any_element()
+        } else {
+            list(
+                lists.installed_state.clone(),
+                cx.processor(|this, ix, window, cx| this.installed_item(ix, window, cx)),
             )
-            .into_any_element(),
-        ];
-        if !updates.is_empty() {
-            actions.push(
-                widgets::button(
+            .flex_1()
+            .w_full()
+            .into_any_element()
+        };
+
+        let header = (ready && lists.kind_count > 0).then(|| {
+            let mut cells: Vec<AnyElement> = vec![
+                sort_header("Name", SortKey::Name, lists, false, t, cx)
+                    .flex_1()
+                    .min_w_0()
+                    .into_any_element(),
+            ];
+            let c = lists.cols;
+            if c.version {
+                cells.push(
+                    sort_header("Version", SortKey::Version, lists, false, t, cx)
+                        .w(px(W_VERSION))
+                        .flex_none()
+                        .into_any_element(),
+                );
+            }
+            if c.size {
+                cells.push(
+                    sort_header("Size", SortKey::Size, lists, true, t, cx)
+                        .w(px(W_SIZE))
+                        .flex_none()
+                        .into_any_element(),
+                );
+            }
+            if c.source {
+                cells.push(
+                    sort_header("Source", SortKey::Source, lists, false, t, cx)
+                        .w(px(W_SOURCE))
+                        .flex_none()
+                        .into_any_element(),
+                );
+            }
+            column_header(cells, &[], W_TAG + W_MORE + GAP, t)
+        });
+        let _ = blocked;
+        page(title, header, body)
+    }
+
+    fn installed_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let _ = window;
+        let t = Theme::get(cx);
+        match self.lists.entries.get(ix).copied() {
+            Some(Entry::Group(letter)) => div()
+                .flex()
+                .items_end()
+                .h(px(32.))
+                .pb(px(4.))
+                .px(px(PAGE_PAD + ROW_IN))
+                .text_size(px(text::XS))
+                .font_weight(weight::STRONG)
+                .text_color(t.muted)
+                .child(letter.to_string())
+                .into_any_element(),
+            Some(Entry::Row(i)) => self.installed_row(ix, i, &t, cx),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn installed_row(
+        &mut self,
+        ix: usize,
+        i: usize,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocked = self.blocked(cx);
+        let store = self.store.clone();
+        let (
+            r,
+            name,
+            sub,
+            shipped,
+            new_version,
+            state,
+            in_catalog,
+            size,
+            source,
+            from_file,
+            failed_op,
+        ) = {
+            let s = store.read(cx);
+            let Some(r) = s.installed.get(i).cloned() else {
+                return div().h(px(ROW_H)).into_any_element();
+            };
+            let app = s.known_app(&r.id);
+            let sub = match r.kind {
+                RefKind::App => subtitle(app),
+                RefKind::Runtime => format!("Runtime · {}", r.arch),
+            };
+            let meta = s.ref_meta.get(&r.commit);
+            let shipped = meta.and_then(|m| m.version.clone());
+            let new_version = s.update_for(&r.id).and_then(|_| {
+                app.and_then(|a| a.releases.first())
+                    .map(|rel| rel.version.clone())
+            });
+            let state = s.tag_state(&r.id);
+            let failed_op = (state == TagState::Failed)
+                .then(|| {
+                    s.history
+                        .iter()
+                        .rev()
+                        .find(|f| {
+                            matches!(f.outcome, Outcome::Failed(_)) && op_touches(&f.op, &r.id)
+                        })
+                        .map(|f| (f.op.clone(), f.title.clone()))
+                })
+                .flatten();
+            (
+                r.clone(),
+                s.name_of(&r.id),
+                sub,
+                shipped,
+                new_version,
+                state,
+                s.known_app(&r.id).is_some(),
+                meta.map(|m| m.size),
+                source_text(s, &r),
+                s.origin_of(&r) == Origin::File,
+                failed_op,
+            )
+        };
+        let cols = self.lists.cols;
+        let rid = RefId::of(&r);
+        let selected = self.lists.selected.as_ref() == Some(&rid);
+        let menu_open = self.lists.menu.as_ref() == Some(&rid);
+        let is_app = r.kind == RefKind::App;
+        let has_page = is_app && in_catalog;
+        let icon = self.ref_icon(&r.id, &name, metric::ICON_SM, cx, t);
+
+        // Version: `5.2 → 5.3` when an update brings a different one.
+        let installed_v = version_of(&r, shipped.as_deref());
+        let version = match new_version.filter(|n| *n != installed_v && !installed_v.is_empty()) {
+            Some(new) => div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_color(t.muted).child(installed_v))
+                .child(widgets::icon("chevron-right", 11., t.meta))
+                .child(div().text_color(t.fg).child(new)),
+            None => div().text_color(t.fg_2).child(installed_v),
+        };
+
+        let behind = if selected { t.accent_tint } else { t.panel };
+        let tag = if is_app || state != TagState::Open {
+            let (id, scope, branch, title_name) =
+                (r.id.clone(), r.scope, r.branch.clone(), name.clone());
+            let _ = branch;
+            let tag = widgets::tag(
+                ("itag", ix),
+                state,
+                TagSize::Sm,
+                behind,
+                blocked
+                    .clone()
+                    .filter(|_| matches!(state, TagState::Update { .. } | TagState::Failed)),
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                match state {
+                    TagState::Open => this.store.update(cx, |s, cx| s.launch(&id, scope, cx)),
+                    TagState::Update { .. } => this.enqueue(
+                        Op::Update {
+                            ids: vec![id.clone()],
+                            scope,
+                        },
+                        format!("Updating {title_name}"),
+                        cx,
+                    ),
+                    TagState::Failed => {
+                        if let Some((op, title)) = failed_op.clone() {
+                            this.enqueue(op, title, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }));
+            Some(tag.into_any_element())
+        } else {
+            None
+        };
+
+        let more = self.row_menu(ix, &r, &name, has_page, menu_open, blocked, t, cx);
+
+        let mut inner = div()
+            .id(("inst", ix))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .h_full()
+            .px(px(ROW_IN))
+            .rounded(px(metric::RADIUS_TAG))
+            .border_1()
+            .border_color(if selected {
+                t.accent
+            } else {
+                crate::theme::clear()
+            })
+            .when_bg(selected, t.accent_tint)
+            .child(icon)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.fg)
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::SM))
+                            .text_color(t.muted)
+                            .child(sub),
+                    ),
+            );
+        if cols.version {
+            inner = inner.child(
+                fixed(W_VERSION)
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .mono()
+                    .child(version),
+            );
+        }
+        if cols.size {
+            inner = inner.child(
+                fixed(W_SIZE)
+                    .flex()
+                    .justify_end()
+                    .text_size(px(text::XS))
+                    .mono()
+                    .text_color(t.muted)
+                    .children(size.map(widgets::bytes)),
+            );
+        }
+        if cols.source {
+            inner = inner.child(fixed(W_SOURCE).flex().items_center().child(if from_file {
+                widgets::status_badge(Some("file-plus"), "From file", Tone::Info, t)
+                    .into_any_element()
+            } else {
+                div()
+                    .truncate()
+                    .text_size(px(text::SM))
+                    .text_color(t.muted)
+                    .child(source)
+                    .into_any_element()
+            }));
+        }
+        inner = inner
+            .child(fixed(W_TAG).flex().justify_end().children(tag))
+            .child(more);
+        if !selected {
+            inner = inner.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(ROW_IN))
+                    .right(px(ROW_IN))
+                    .h(px(1.))
+                    .bg(t.border_soft),
+            );
+            let hover = t.surface_2;
+            inner = inner.hover(move |s| s.bg(hover));
+        }
+        let id = r.id.clone();
+        let inner = inner.on_click(cx.listener(move |this, _, _, cx| {
+            this.lists.selected = Some(rid.clone());
+            this.lists.menu = None;
+            if has_page {
+                this.open_app(&id, cx);
+            } else {
+                cx.notify();
+            }
+        }));
+        let inner = if has_page {
+            inner.cursor_pointer()
+        } else {
+            inner
+        };
+        div()
+            .h(px(ROW_H))
+            .px(px(PAGE_PAD))
+            .child(inner)
+            .into_any_element()
+    }
+
+    /// The ⋯ button of a row and, when open, its menu.
+    #[allow(clippy::too_many_arguments)]
+    fn row_menu(
+        &mut self,
+        ix: usize,
+        r: &InstalledRef,
+        name: &str,
+        has_page: bool,
+        open: bool,
+        blocked: Option<SharedString>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rid = RefId::of(r);
+        let button = widgets::icon_button(("more", ix), "dots", "More", None, t).on_click({
+            let rid = rid.clone();
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.lists.menu = if this.lists.menu.as_ref() == Some(&rid) {
+                    None
+                } else {
+                    Some(rid.clone())
+                };
+                this.lists.selected = Some(rid.clone());
+                cx.notify();
+            })
+        });
+        let mut wrap = div().relative().flex_none().child(button);
+        if open {
+            let item = |id: &'static str, icon: &'static str, label: &str, color: gpui::Rgba| {
+                let hover = t.surface_3;
+                div()
+                    .id((id, ix))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded(px(metric::RADIUS_XS))
+                    .text_size(px(text::SM))
+                    .text_color(color)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(widgets::icon(icon, 16., color))
+                    .child(label.to_string())
+            };
+            let (id, scope, branch) = (r.id.clone(), r.scope, r.branch.clone());
+            let mut menu = div()
+                .flex()
+                .flex_col()
+                .w(px(200.))
+                .p_1()
+                .rounded(px(metric::RADIUS_MD))
+                .bg(t.surface_2)
+                .border_1()
+                .border_color(t.border)
+                .shadow(t.shadow_pop.to_vec())
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.lists.menu = None;
+                    cx.notify();
+                }));
+            if r.kind == RefKind::App {
+                let id = id.clone();
+                menu = menu.child(item("m-open", "play", "Open", t.fg).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.lists.menu = None;
+                        this.store.update(cx, |s, cx| s.launch(&id, scope, cx));
+                    },
+                )));
+            }
+            if has_page {
+                let id = id.clone();
+                menu = menu.child(item("m-details", "info", "Details", t.fg).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.lists.menu = None;
+                        this.open_app(&id, cx);
+                    }),
+                ));
+            }
+            if r.kind == RefKind::App {
+                let id = id.clone();
+                menu = menu.child(item("m-perms", "lock", "Permissions", t.fg).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.lists.menu = None;
+                        this.open_permissions(Target::App(id.clone()), cx);
+                    }),
+                ));
+            }
+            {
+                let id = id.clone();
+                menu = menu.child(item("m-copy", "copy", "Copy app ID", t.fg).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.lists.menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                        cx.notify();
+                    }),
+                ));
+            }
+            let remove = item(
+                "m-remove",
+                "close",
+                "Remove",
+                if blocked.is_some() { t.meta } else { t.danger },
+            );
+            let title = format!("Removing {name}");
+            menu = menu.child(match blocked {
+                Some(reason) => widgets::with_tooltip(remove, reason),
+                None => remove.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.lists.menu = None;
+                    this.enqueue(
+                        Op::Uninstall {
+                            id: id.clone(),
+                            branch: branch.clone(),
+                            scope,
+                        },
+                        title.clone(),
+                        cx,
+                    );
+                })),
+            });
+            wrap = wrap.child(
+                div().absolute().right_0().top(px(34.)).child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .child(menu),
+                )),
+            );
+        }
+        wrap.into_any_element()
+    }
+
+    // ───────────────────────────── Updates ─────────────────────────────
+
+    pub fn render_updates(
+        &mut self,
+        window: &mut Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocked = self.blocked(cx);
+        self.lists.cols = cols_for(window);
+        let store = self.store.clone();
+        let (
+            count,
+            total,
+            all_sized,
+            checking,
+            error,
+            flatpak,
+            ready,
+            checked,
+            any_file,
+            running_all,
+        ) = {
+            let s = store.read(cx);
+            if self.lists.update_sig != Some(s.lists_rev) {
+                let mut rows: Vec<usize> = (0..s.updates.len()).collect();
+                rows.sort_by_cached_key(|&i| s.name_of(&s.updates[i].id).to_lowercase());
+                self.lists.update_rows = rows;
+                self.lists.update_sig = Some(s.lists_rev);
+                self.lists.updates_state.reset(self.lists.update_rows.len());
+            }
+            (
+                s.updates.len(),
+                s.updates
+                    .iter()
+                    .filter_map(|u| u.download_size)
+                    .sum::<u64>(),
+                s.updates.iter().all(|u| u.download_size.is_some()),
+                s.updates_checking,
+                s.updates_error.clone(),
+                s.flatpak,
+                s.ready,
+                s.updates_checked,
+                s.installed.iter().any(|r| s.origin_of(r) == Origin::File),
+                s.jobs.iter().find_map(|j| match (&j.op, &j.state) {
+                    (Op::Update { ids, .. }, JobState::Running { percent, .. })
+                        if ids.is_empty() =>
+                    {
+                        Some(percent.unwrap_or(0))
+                    }
+                    _ => None,
+                }),
+            )
+        };
+
+        let recheck = widgets::button(
+            "recheck",
+            if checking { "Checking…" } else { "Check now" },
+            Kind::Default,
+            blocked
+                .clone()
+                .or(checking.then(|| "Already checking".into())),
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_updates(cx))))
+        .into_any_element();
+        let mut actions = vec![recheck];
+        if count > 0 {
+            actions.push(match running_all {
+                Some(percent) => widgets::tag(
+                    "update-all-running",
+                    TagState::Installing {
+                        percent,
+                        updating: true,
+                    },
+                    TagSize::Md,
+                    t.panel,
+                    None,
+                    t,
+                )
+                .into_any_element(),
+                None => widgets::button(
                     "update-all",
                     "Update all",
                     Kind::Primary,
@@ -357,43 +1273,202 @@ impl Emporio {
                     this.store.update(cx, |s, cx| s.enqueue_update_all(cx))
                 }))
                 .into_any_element(),
-            );
+            });
         }
-        let header = self.header("Updates", actions, t, cx);
-
-        let mut body = list();
-        if updates.is_empty() {
-            let (title, hint) = match (&error, ready && !flatpak, checking) {
-                (_, true, _) => ("Cannot check for updates", widgets::NO_FLATPAK.to_string()),
-                (Some(e), _, _) => ("Could not check for updates", e.clone()),
-                (None, _, true) => ("Checking for updates…", String::new()),
-                _ => ("Everything is up to date", String::new()),
-            };
-            return page(header, body.child(empty(title, hint, t)));
-        }
-        for (ix, u) in updates.into_iter().enumerate() {
-            let icon = self.ref_icon(&u.id, &names[ix], cx, t);
-            let mut subtitle = format!(
-                "{} · {} · {} · {}",
-                u.id,
-                u.branch,
-                scope_label(u.scope),
-                u.remote
-            );
-            if let Some(size) = u.download_size {
-                subtitle.push_str(&format!(" · {}", widgets::bytes(size)));
+        let summary = (count > 0).then(|| {
+            let mut text = format!("{count} update{}", if count == 1 { "" } else { "s" });
+            if all_sized {
+                text.push_str(&format!(" · {}", widgets::bytes(total)));
             }
-            let (id, scope, title) = (u.id.clone(), u.scope, format!("Updating {}", names[ix]));
-            let button = widgets::button(
-                ("update", ix),
-                "Update",
-                Kind::Default,
-                blocked
-                    .clone()
-                    .or(busy[ix].then(|| "Already queued".into())),
+            text
+        });
+        let title = title_row("Updates", summary, actions, t);
+
+        let mut banner = None;
+        if let Some(e) = &error {
+            banner = Some(
+                widgets::banner(
+                    Tone::Danger,
+                    "Could not check for updates.",
+                    e,
+                    Vec::new(),
+                    PAGE_PAD,
+                    t,
+                )
+                .into_any_element(),
+            );
+        }
+
+        let body: AnyElement = if count == 0 {
+            if ready && !flatpak {
+                widgets::empty_state(
+                    "updates",
+                    "Cannot check for updates",
+                    widgets::NO_FLATPAK,
+                    None,
+                    t,
+                )
+                .into_any_element()
+            } else if checking || !ready {
+                skeleton_rows(t)
+            } else if error.is_some() {
+                widgets::empty_state(
+                    "updates",
+                    "Updates are unknown",
+                    "Your apps are unchanged. Try again in a moment.",
+                    None,
+                    t,
+                )
+                .into_any_element()
+            } else {
+                let hint = checked.map_or(String::new(), |at| {
+                    format!("Last checked {}.", clock_or_day(at))
+                });
+                let hint = if any_file {
+                    format!("{hint} Apps installed from a file don’t receive updates.")
+                        .trim()
+                        .to_string()
+                } else {
+                    hint
+                };
+                widgets::empty_state("check", "Everything is up to date", &hint, None, t)
+                    .into_any_element()
+            }
+        } else {
+            list(
+                self.lists.updates_state.clone(),
+                cx.processor(|this, ix, _, cx| this.update_item(ix, cx)),
+            )
+            .flex_1()
+            .w_full()
+            .into_any_element()
+        };
+
+        let c = self.lists.cols;
+        let header = (count > 0).then(|| {
+            let mut cells: Vec<AnyElement> = vec![
+                header_label("Name", t)
+                    .flex_1()
+                    .min_w_0()
+                    .into_any_element(),
+            ];
+            if c.version {
+                cells.push(
+                    header_label("Version", t)
+                        .w(px(W_VERSION))
+                        .flex_none()
+                        .into_any_element(),
+                );
+            }
+            if c.size {
+                cells.push(
+                    header_label("Update size", t)
+                        .w(px(W_SIZE + 16.))
+                        .flex_none()
+                        .justify_end()
+                        .into_any_element(),
+                );
+            }
+            column_header(cells, &[], W_TAG + W_MORE + GAP, t)
+        });
+        let footer_note = (count > 0 && any_file).then(|| {
+            widgets::note(
+                "No updates are available for apps installed from a file.",
                 t,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+        });
+        let mut content = div().flex().flex_col().flex_1().min_h_0();
+        content = content
+            .child(title)
+            .children(banner)
+            .children(header)
+            .child(body)
+            .children(footer_note.map(|n| div().flex_none().px(px(PAGE_PAD)).py_2().child(n)));
+        content.into_any_element()
+    }
+
+    fn update_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = Theme::get(cx);
+        let blocked = self.blocked(cx);
+        let store = self.store.clone();
+        let Some(&i) = self.lists.update_rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let (u, name, sub, installed_v, new_v, notes, state) = {
+            let s = store.read(cx);
+            let Some(u) = s.updates.get(i).cloned() else {
+                return div().into_any_element();
+            };
+            let app = s.known_app(&u.id);
+            let installed = s
+                .installed
+                .iter()
+                .find(|r| r.scope == u.scope && r.id == u.id && r.branch == u.branch);
+            let installed_v = installed
+                .map(|r| {
+                    version_of(
+                        r,
+                        s.ref_meta.get(&r.commit).and_then(|m| m.version.as_deref()),
+                    )
+                })
+                .filter(|v| !v.is_empty());
+            let release = app
+                .and_then(|a| a.releases.first())
+                .filter(|rel| installed_v.as_deref() != Some(rel.version.as_str()));
+            let new_v = release.map(|rel| rel.version.clone());
+            let notes = release
+                .filter(|rel| !rel.description.is_empty())
+                .map(|rel| (rel.version.clone(), rel.description.clone()));
+            let sub = match u.kind {
+                RefKind::App => subtitle(app),
+                RefKind::Runtime => format!("Runtime · {}", u.arch),
+            };
+            (
+                u.clone(),
+                s.name_of(&u.id),
+                sub,
+                installed_v,
+                new_v,
+                notes,
+                s.tag_state(&u.id),
+            )
+        };
+        let rid = RefId::of_update(&u);
+        let selected = self.lists.selected_update.as_ref() == Some(&rid);
+        let expanded = notes.is_some() && self.lists.notes.contains(&rid);
+        let cols = self.lists.cols;
+        let icon = self.ref_icon(&u.id, &name, metric::ICON_SM, cx, &t);
+        let busy = !matches!(state, TagState::Update { .. });
+
+        let version = match (installed_v, new_v) {
+            (Some(old), Some(new)) => div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_color(t.muted).child(old))
+                .child(widgets::icon("chevron-right", 11., t.meta))
+                .child(div().text_color(t.fg).child(new)),
+            (None, Some(new)) => div().text_color(t.fg).child(new),
+            (Some(old), None) => div().text_color(t.muted).child(old),
+            (None, None) => div(),
+        };
+
+        let (id, scope, title) = (u.id.clone(), u.scope, format!("Updating {name}"));
+        let tag = widgets::tag(
+            ("utag", ix),
+            if busy {
+                state
+            } else {
+                TagState::Update { solid: false }
+            },
+            TagSize::Sm,
+            if selected { t.accent_tint } else { t.panel },
+            blocked.clone().filter(|_| !busy),
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if matches!(state, TagState::Update { .. }) {
                 this.enqueue(
                     Op::Update {
                         ids: vec![id.clone()],
@@ -402,117 +1477,728 @@ impl Emporio {
                     title.clone(),
                     cx,
                 );
-            }));
-            let grants = if busy[ix] {
-                None
+            }
+        }));
+
+        let more: AnyElement = if notes.is_some() {
+            let rid = rid.clone();
+            widgets::icon_button(
+                ("notes", ix),
+                if expanded {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                if expanded {
+                    "Hide release notes"
+                } else {
+                    "Show release notes"
+                },
+                None,
+                &t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if !this.lists.notes.remove(&rid) {
+                    this.lists.notes.insert(rid.clone());
+                }
+                this.lists.updates_state.remeasure_items(ix..ix + 1);
+                cx.notify();
+            }))
+            .into_any_element()
+        } else {
+            fixed(W_MORE).into_any_element()
+        };
+
+        let mut row = div()
+            .id(("urow", ix))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .h(px(ROW_H))
+            .px(px(ROW_IN))
+            .rounded(px(metric::RADIUS_TAG))
+            .border_1()
+            .border_color(if selected {
+                t.accent
             } else {
-                self.update_grants_note(ix, &u, blocked.clone(), t, cx)
-            };
-            let item = row(
-                ("update-row", ix),
-                icon,
-                &names[ix],
-                subtitle,
-                vec![button.into_any_element()],
-                t,
-            );
-            body = body.child(match grants {
-                Some(note) => div()
+                crate::theme::clear()
+            })
+            .when_bg(selected, t.accent_tint)
+            .child(icon)
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(item)
-                    .child(note)
-                    .into_any_element(),
-                None => item.into_any_element(),
-            });
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.fg)
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::SM))
+                            .text_color(t.muted)
+                            .child(sub),
+                    ),
+            );
+        if cols.version {
+            row = row.child(
+                fixed(W_VERSION)
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .mono()
+                    .child(version),
+            );
         }
-        page(header, body)
+        if cols.size {
+            row = row.child(
+                fixed(W_SIZE + 16.)
+                    .flex()
+                    .justify_end()
+                    .text_size(px(text::XS))
+                    .mono()
+                    .text_color(t.muted)
+                    .children(u.download_size.map(widgets::bytes)),
+            );
+        }
+        row = row
+            .child(fixed(W_TAG).flex().justify_end().child(tag))
+            .child(more);
+        if !selected && !expanded {
+            row = row.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(ROW_IN))
+                    .right(px(ROW_IN))
+                    .h(px(1.))
+                    .bg(t.border_soft),
+            );
+        }
+        let is_app = u.kind == RefKind::App;
+        let open_id = u.id.clone();
+        let click_rid = rid.clone();
+        let row = row.on_click(cx.listener(move |this, _, _, cx| {
+            this.lists.selected_update = Some(click_rid.clone());
+            if is_app && this.store.read(cx).known_app(&open_id).is_some() {
+                this.open_app(&open_id, cx);
+            } else {
+                cx.notify();
+            }
+        }));
+
+        let mut col = div().flex().flex_col().w_full().px(px(PAGE_PAD)).child(row);
+        if let (true, Some((version, blocks))) = (expanded, notes) {
+            col = col.child(release_notes(&version, &blocks, &t));
+        }
+        if !busy {
+            let grants = self.update_grants_note(ix, &u, blocked, &t, cx);
+            col = col.children(grants.map(|g| div().pb_2().child(g)));
+        }
+        col.into_any_element()
     }
 
-    pub fn render_queue(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let store = self.store.read(cx);
-        // Active jobs first in queue order, then finished ones, newest first.
-        let mut jobs: Vec<&Job> = store.jobs.iter().filter(|j| j.active()).collect();
-        jobs.extend(store.jobs.iter().rev().filter(|j| !j.active()));
-        let rows: Vec<(u64, String, JobState, String)> = jobs
-            .iter()
-            .map(|j| (j.id, j.title.clone(), j.state.clone(), status(j)))
-            .collect();
-        let any_finished = store.jobs.iter().any(|j| !j.active());
+    // ───────────────────────────── Activity ─────────────────────────────
 
-        let mut actions = Vec::new();
-        if any_finished {
-            actions.push(
-                widgets::button("clear", "Clear finished", Kind::Default, None, t)
+    pub fn render_queue(
+        &mut self,
+        _window: &mut Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let store = self.store.clone();
+        let now = unix_now();
+        struct Active {
+            id: u64,
+            name: String,
+            icon_id: Option<String>,
+            detail: String,
+            tag: TagState,
+        }
+        let (active, history, running, queued) = {
+            let s = store.read(cx);
+            let mut position = 0;
+            let mut active = Vec::new();
+            let (mut running, mut queued) = (0, 0);
+            let mut jobs: Vec<&Job> = s.jobs.iter().filter(|j| j.active()).collect();
+            jobs.sort_by_key(|j| matches!(j.state, JobState::Queued));
+            for j in jobs {
+                let (verbs, scope) = (op_verbs(&j.op), scope_label(op_scope(&j.op)));
+                let (detail, tag) = match &j.state {
+                    JobState::Running {
+                        step,
+                        percent,
+                        speed,
+                    } => {
+                        running += 1;
+                        let mut parts =
+                            vec![step.clone().unwrap_or_else(|| format!("{}…", verbs.1))];
+                        parts.extend(speed.clone());
+                        let tag = match j.op {
+                            Op::Uninstall { .. } => TagState::Removing,
+                            _ => TagState::Installing {
+                                percent: percent.unwrap_or(0),
+                                updating: matches!(j.op, Op::Update { .. }),
+                            },
+                        };
+                        (parts.join(" · "), tag)
+                    }
+                    _ => {
+                        queued += 1;
+                        position += 1;
+                        (
+                            format!("Waiting for the current operation · {scope}"),
+                            TagState::Queued {
+                                position: Some(position),
+                            },
+                        )
+                    }
+                };
+                let icon_id = op_id(&j.op).map(str::to_string);
+                active.push(Active {
+                    id: j.id,
+                    name: icon_id
+                        .as_deref()
+                        .map_or_else(|| j.title.clone(), |id| s.name_of(id)),
+                    icon_id,
+                    detail,
+                    tag,
+                });
+            }
+            let history: Vec<(Finished, String, Option<String>, bool)> = s
+                .history
+                .iter()
+                .rev()
+                .map(|f| {
+                    let id = op_id(&f.op).map(str::to_string);
+                    let name = id
+                        .as_deref()
+                        .map_or_else(|| f.title.clone(), |id| s.name_of(id));
+                    let remote = match &f.op {
+                        Op::Install { remote, scope, .. }
+                        | Op::Reinstall { remote, scope, .. }
+                        | Op::InstallRuntime { remote, scope, .. } => s
+                            .remotes
+                            .iter()
+                            .find(|r| r.scope == *scope && r.name == *remote)
+                            .and_then(|r| r.title.clone())
+                            .or_else(|| Some(remote.clone())),
+                        _ => None,
+                    };
+                    let can_open = id
+                        .as_deref()
+                        .is_some_and(|id| s.installed_app(id).is_some())
+                        && !matches!(f.op, Op::Uninstall { .. });
+                    (f.clone(), name, remote, can_open)
+                })
+                .collect();
+            (active, history, running, queued)
+        };
+
+        let mut count = Vec::new();
+        if running > 0 {
+            count.push(format!("{running} running"));
+        }
+        if queued > 0 {
+            count.push(format!("{queued} queued"));
+        }
+        let title = title_row(
+            "Activity",
+            (!count.is_empty()).then(|| count.join(" · ")),
+            Vec::new(),
+            t,
+        );
+
+        let mut body = div()
+            .id("activity")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(PAGE_PAD))
+            .pb(px(PAGE_PAD));
+
+        if active.is_empty() && history.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(title)
+                .child(widgets::empty_state(
+                    "activity",
+                    "Nothing has happened yet",
+                    "Installs, updates and removals appear here, with their results.",
+                    None,
+                    t,
+                ))
+                .into_any_element();
+        }
+
+        if !active.is_empty() {
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .rounded(px(metric::RADIUS_MD))
+                .bg(t.surface)
+                .px(px(PAGE_PAD / 2.));
+            let last = active.len() - 1;
+            for (ix, job) in active.into_iter().enumerate() {
+                let icon = match &job.icon_id {
+                    Some(id) => self.ref_icon(id, &job.name, metric::ICON_MD, cx, t),
+                    None => widgets::app_icon(None, &job.name, metric::ICON_MD, t),
+                };
+                let id = job.id;
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(GAP + 4.))
+                    .h(px(80.))
+                    .child(icon)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(text::BASE))
+                                    .font_weight(weight::STRONG)
+                                    .text_color(t.fg)
+                                    .child(job.name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(text::SM))
+                                    .text_color(t.muted)
+                                    .child(job.detail),
+                            ),
+                    )
+                    .child(widgets::tag(
+                        ("job-tag", ix),
+                        job.tag,
+                        TagSize::Xl,
+                        t.surface,
+                        None,
+                        t,
+                    ))
+                    .child(
+                        widgets::button(("cancel", ix), "Cancel", Kind::Ghost, None, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.cancel(id, cx))
+                            }),
+                        ),
+                    );
+                if ix != last {
+                    row = row.border_b_1().border_color(t.border_soft);
+                }
+                card = card.child(row);
+            }
+            body = body
+                .child(widgets::section_header("Running", None, t))
+                .child(card);
+        }
+
+        if !history.is_empty() {
+            let clear =
+                widgets::button("clear-history", "Clear history", Kind::Ghost, None, t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.clear_finished(cx))
                     }))
+                    .into_any_element();
+            body = body.child(div().mt(px(24.)).child(widgets::section_header(
+                "History",
+                Some(clear),
+                t,
+            )));
+            let mut day: Option<String> = None;
+            for (ix, (f, name, remote, can_open)) in history.into_iter().enumerate() {
+                let label = day_label(f.at, now);
+                if day.as_deref() != Some(label.as_str()) {
+                    body = body.child(
+                        div()
+                            .pt(px(12.))
+                            .pb(px(4.))
+                            .text_size(px(text::SM))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.muted)
+                            .child(label.clone()),
+                    );
+                    day = Some(label);
+                }
+                body = body.child(self.history_row(ix, &f, name, remote, can_open, t, cx));
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(title)
+            .child(body)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn history_row(
+        &mut self,
+        ix: usize,
+        f: &Finished,
+        name: String,
+        remote: Option<String>,
+        can_open: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (past, _) = op_verbs(&f.op);
+        let (status_icon, status, tone) = match &f.outcome {
+            Outcome::Done => ("check", past, t.success),
+            Outcome::Failed(_) => ("warning", "Failed", t.danger),
+            Outcome::Cancelled => ("close", "Cancelled", t.muted),
+        };
+        let scope = op_scope(&f.op);
+        let (detail, detail_color, raw) = match &f.outcome {
+            Outcome::Failed(e) => (plain_error(e), t.fg_2, Some(e.clone())),
+            Outcome::Cancelled => ("Cancelled before it finished.".to_string(), t.muted, None),
+            Outcome::Done => (
+                [remote, Some(scope_label(scope).to_string())]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                t.muted,
+                None,
+            ),
+        };
+        let icon = match op_id(&f.op) {
+            Some(id) => self.ref_icon(id, &name, metric::ICON_SM, cx, t),
+            None => widgets::app_icon(None, &name, metric::ICON_SM, t),
+        };
+        let tag = match &f.outcome {
+            Outcome::Failed(_) => {
+                let (op, title) = (f.op.clone(), f.title.clone());
+                Some(
+                    widgets::tag(
+                        ("hist-tag", ix),
+                        TagState::Failed,
+                        TagSize::Sm,
+                        t.panel,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.enqueue(op.clone(), title.clone(), cx)
+                    }))
                     .into_any_element(),
-            );
+                )
+            }
+            Outcome::Done if can_open => {
+                let id = op_id(&f.op).unwrap_or_default().to_string();
+                Some(
+                    widgets::tag(
+                        ("hist-tag", ix),
+                        TagState::Open,
+                        TagSize::Sm,
+                        t.panel,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
+                    }))
+                    .into_any_element(),
+                )
+            }
+            _ => None,
+        };
+        let mut text_el = div()
+            .id(("hist-detail", ix))
+            .text_size(px(text::SM))
+            .text_color(detail_color)
+            .line_clamp(2)
+            .child(detail);
+        if let Some(raw) = raw {
+            text_el = widgets::with_tooltip(text_el, raw);
         }
-        let header = self.header("Activity", actions, t, cx);
-
-        let mut body = list();
-        if rows.is_empty() {
-            return page(
-                header,
-                body.child(empty(
-                    "Nothing in the queue",
-                    "Installs, updates and removals appear here.",
-                    t,
-                )),
-            );
-        }
-        for (ix, (id, title, state, text)) in rows.into_iter().enumerate() {
-            let mut info = div().flex().flex_col().flex_1().min_w_0().gap_2().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .min_h(px(ROW_H))
+            .py_2()
+            .border_b_1()
+            .border_color(t.border_soft)
+            .child(
+                fixed(W_STATUS)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(text::SM))
+                    .font_weight(weight::STRONG)
+                    .text_color(tone)
+                    .child(widgets::icon(status_icon, 16., tone))
+                    .child(status),
+            )
+            .child(icon)
+            .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.fg)
-                    .child(title),
-            );
-            let color = match state {
-                JobState::Failed(_) => t.danger,
-                JobState::Done => t.success,
-                _ => t.muted,
-            };
-            info = info.child(div().text_xs().text_color(color).child(text));
-            if let JobState::Running { percent, .. } = &state {
-                info = info.child(widgets::progress(*percent, t));
-            }
-            let mut item = div()
-                .id(("job", ix))
-                .flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .rounded_lg()
-                .bg(t.surface)
-                .border_1()
-                .border_color(t.border)
-                .child(info);
-            if matches!(state, JobState::Queued | JobState::Running { .. }) {
-                item = item.child(
-                    widgets::button(("cancel", ix), "Cancel", Kind::Default, None, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.cancel(id, cx))
-                        }),
-                    ),
-                );
-            }
-            body = body.child(item);
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.fg)
+                            .child(name),
+                    )
+                    .child(text_el),
+            )
+            .child(
+                fixed(W_TIME)
+                    .text_size(px(text::SM))
+                    .text_color(t.meta)
+                    .num()
+                    .child(clock(f.at)),
+            )
+            .child(fixed(W_TAG).flex().justify_end().children(tag))
+            .into_any_element()
+    }
+
+    // ───────────────────────────── keyboard ─────────────────────────────
+
+    /// Up/Down/Home/End/PageUp/PageDown move the selection of Installed and Updates, Enter
+    /// opens the app page, Ctrl+Enter runs the row's tag.
+    pub fn list_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let installed = match self.page() {
+            Page::Installed => true,
+            Page::Updates => false,
+            _ => return,
+        };
+        let key = ev.keystroke.key.as_str();
+        let mods = &ev.keystroke.modifiers;
+        if mods.alt || mods.platform || (mods.control && key != "enter") {
+            return;
         }
-        page(header, body)
+        let filter_focused = input::is_focused(&self.lists.filter, window, cx);
+        if filter_focused {
+            if key == "down" && installed {
+                window.focus(&self.focus, cx);
+                self.step(1, installed, cx);
+            }
+            return;
+        }
+        if input::is_focused(&self.search, window, cx) {
+            return;
+        }
+        match key {
+            "down" => self.step(1, installed, cx),
+            "up" => self.step(-1, installed, cx),
+            "pagedown" => self.step(8, installed, cx),
+            "pageup" => self.step(-8, installed, cx),
+            "home" => self.step(isize::MIN / 2, installed, cx),
+            "end" => self.step(isize::MAX / 2, installed, cx),
+            "enter" => self.activate_selected(installed, mods.control, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Moves the selection by `delta` rows (headers are skipped) and scrolls it into view.
+    fn step(&mut self, delta: isize, installed: bool, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let s = store.read(cx);
+        let l = &mut self.lists;
+        // Positions in the list that hold a selectable row.
+        let (positions, current): (Vec<usize>, Option<usize>) = if installed {
+            let positions: Vec<usize> = l
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::Row(_)))
+                .map(|(p, _)| p)
+                .collect();
+            let current = l.selected.as_ref().and_then(|sel| {
+                positions.iter().position(|&p| match l.entries[p] {
+                    Entry::Row(i) => s.installed.get(i).is_some_and(|r| sel.is(r)),
+                    Entry::Group(_) => false,
+                })
+            });
+            (positions, current)
+        } else {
+            let positions: Vec<usize> = (0..l.update_rows.len()).collect();
+            let current = l.selected_update.as_ref().and_then(|sel| {
+                l.update_rows.iter().position(|&i| {
+                    s.updates
+                        .get(i)
+                        .is_some_and(|u| *sel == RefId::of_update(u))
+                })
+            });
+            (positions, current)
+        };
+        if positions.is_empty() {
+            return;
+        }
+        let next = match current {
+            None if delta < 0 && delta > -1000 => positions.len() - 1,
+            None => 0,
+            Some(c) => (c as isize)
+                .saturating_add(delta)
+                .clamp(0, positions.len() as isize - 1) as usize,
+        };
+        let position = positions[next];
+        if installed {
+            if let Entry::Row(i) = l.entries[position] {
+                l.selected = s.installed.get(i).map(RefId::of);
+            }
+            // Show the letter header with the first row of a group.
+            let reveal = if position > 0 && matches!(l.entries[position - 1], Entry::Group(_)) {
+                position - 1
+            } else {
+                position
+            };
+            l.installed_state.scroll_to_reveal_item(reveal);
+        } else {
+            l.selected_update = s.updates.get(l.update_rows[position]).map(RefId::of_update);
+            l.updates_state.scroll_to_reveal_item(position);
+        }
+        l.menu = None;
+        cx.notify();
+    }
+
+    fn activate_selected(&mut self, installed: bool, run_tag: bool, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let s = store.read(cx);
+        let target = if installed {
+            self.lists
+                .selected
+                .as_ref()
+                .and_then(|sel| s.installed.iter().find(|r| sel.is(r)))
+                .map(|r| (r.id.clone(), r.scope, r.kind))
+        } else {
+            self.lists
+                .selected_update
+                .as_ref()
+                .and_then(|sel| s.updates.iter().find(|u| *sel == RefId::of_update(u)))
+                .map(|u| (u.id.clone(), u.scope, u.kind))
+        };
+        let Some((id, scope, kind)) = target else {
+            return;
+        };
+        if run_tag {
+            let name = s.name_of(&id);
+            match s.tag_state(&id) {
+                TagState::Update { .. } => self.enqueue(
+                    Op::Update {
+                        ids: vec![id],
+                        scope,
+                    },
+                    format!("Updating {name}"),
+                    cx,
+                ),
+                TagState::Open if kind == RefKind::App => {
+                    self.store.update(cx, |s, cx| s.launch(&id, scope, cx))
+                }
+                _ => {}
+            }
+        } else if kind == RefKind::App && s.known_app(&id).is_some() {
+            self.open_app(&id, cx);
+        }
     }
 }
 
-fn status_of(job: &Job) -> String {
-    match &job.state {
-        JobState::Running {
-            percent: Some(p), ..
-        } => format!("{} · {p}%", job.title),
-        JobState::Queued => format!("{} (queued)", job.title),
-        _ => job.title.clone(),
+/// Today's `14:32`, else the date and time.
+fn clock_or_day(at: i64) -> String {
+    let now = unix_now();
+    match day_label(at, now).as_str() {
+        "Today" => format!("at {}", clock(at)),
+        "Yesterday" => format!("yesterday at {}", clock(at)),
+        other => format!("{other} at {}", clock(at)),
     }
 }
+
+/// The expanded release notes under an Updates row.
+fn release_notes(version: &str, blocks: &[Block], t: &Theme) -> impl IntoElement {
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .mb_2()
+        .ml(px(ROW_IN + metric::ICON_SM + GAP))
+        .mr(px(ROW_IN))
+        .p_3()
+        .rounded(px(metric::RADIUS_SM))
+        .bg(t.surface)
+        .text_size(px(text::SM))
+        .text_color(t.fg_2)
+        .child(
+            div()
+                .font_weight(weight::STRONG)
+                .text_color(t.fg)
+                .child(format!("What’s new in {version}")),
+        );
+    for block in blocks {
+        col = col.child(match block {
+            Block::Paragraph(p) => div().child(p.clone()),
+            Block::List { ordered, items } => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(items.iter().enumerate().map(|(n, item)| {
+                        let mark = if *ordered {
+                            format!("{}.", n + 1)
+                        } else {
+                            "•".to_string()
+                        };
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().flex_none().text_color(t.muted).child(mark))
+                            .child(div().flex_1().min_w_0().child(item.clone()))
+                    }))
+            }
+        });
+    }
+    col
+}
+
+/// A page: title row, optional sticky column header, then `body`.
+fn page(title: impl IntoElement, header: Option<impl IntoElement>, body: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(title)
+        .children(header)
+        .child(body)
+        .into_any_element()
+}
+
+/// `bg` only when `on`: keeps the row's builder chain linear.
+trait WhenBg: Styled + Sized {
+    fn when_bg(self, on: bool, color: gpui::Rgba) -> Self {
+        if on { self.bg(color) } else { self }
+    }
+}
+
+impl<T: Styled + Sized> WhenBg for T {}

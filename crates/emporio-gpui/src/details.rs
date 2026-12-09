@@ -13,7 +13,7 @@ use emporio_core::{
     App, InstalledRef, Scope,
     addons::ExtensionPoint,
     bundle,
-    flathub::Flathub,
+    flathub::{AgeRating, Flathub},
     permissions,
     safety::{self, Safety},
     size,
@@ -34,6 +34,14 @@ pub struct AppInfo {
     pub installed_size: Option<u64>,
 }
 
+/// What the strip of the app page shows beyond appstream and the summary: Flathub's own
+/// figures. A figure Flathub does not have is `None`.
+pub struct Extras {
+    /// Installs counted by Flathub, all time.
+    pub installs: Option<u64>,
+    pub age: Option<AgeRating>,
+}
+
 type DeployKey = (Scope, String, String);
 
 pub struct Details {
@@ -42,6 +50,7 @@ pub struct Details {
     /// By scope, id and commit: an update makes a new entry.
     local: HashMap<DeployKey, Load<Arc<AppInfo>>>,
     disk: HashMap<DeployKey, Load<u64>>,
+    extras: HashMap<String, Load<Arc<Extras>>>,
     failed_at: HashMap<String, Instant>,
     /// Apps of opened bundle files, read from the file's own metadata.
     bundle: HashMap<String, Arc<AppInfo>>,
@@ -56,6 +65,7 @@ impl Default for Details {
             remote: HashMap::new(),
             local: HashMap::new(),
             disk: HashMap::new(),
+            extras: HashMap::new(),
             failed_at: HashMap::new(),
             bundle: HashMap::new(),
             open: HashSet::new(),
@@ -81,6 +91,14 @@ impl Details {
 
     pub fn is_open(&self, key: &str) -> bool {
         self.open.contains(key)
+    }
+
+    pub fn set_open(&mut self, key: &str, open: bool) {
+        if open {
+            self.open.insert(key.to_string());
+        } else {
+            self.open.remove(key);
+        }
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -186,6 +204,43 @@ impl Store {
                     }
                 };
                 s.details.remote.insert(key, state);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Load::Loading
+    }
+
+    /// Flathub's install count and age rating of `id`, fetched on first use. They only
+    /// decorate the page, so a failed fetch leaves them out rather than showing an error.
+    pub fn extras(&mut self, id: &str, cx: &mut Context<Self>) -> Load<Arc<Extras>> {
+        if let Some(state) = self.details.extras.get(id) {
+            return state.clone();
+        }
+        self.details.extras.insert(id.to_string(), Load::Loading);
+        let flathub = self.details.flathub.clone();
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let key = id.clone();
+            let extras = cx
+                .background_executor()
+                .spawn(async move {
+                    let installs = flathub
+                        .installs_total(&id)
+                        .inspect_err(|e| log::debug!("stats of {id}: {e}"))
+                        .ok()
+                        .flatten();
+                    let age = flathub
+                        .age_rating(&id)
+                        .inspect_err(|e| log::debug!("content rating of {id}: {e}"))
+                        .ok()
+                        .flatten();
+                    Extras { installs, age }
+                })
+                .await;
+            this.update(cx, |s, cx| {
+                s.details.extras.insert(key, Load::Ready(Arc::new(extras)));
                 cx.notify();
             })
             .ok();

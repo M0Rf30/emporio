@@ -19,7 +19,7 @@ use emporio_core::{
         markdown,
         watch::Watcher,
     },
-    flathub::{Collection, Flathub, Hit},
+    flathub::{Collection, Flathub, Hit, Picks},
     flatpakref::{self, Loaded, Source},
     images::ImageCache,
     install,
@@ -32,8 +32,11 @@ use crate::{daemon::Handle, widgets::TagState};
 
 /// Finished jobs kept in the queue list.
 const KEEP_FINISHED: usize = 30;
-/// Hits fetched for each Explore section.
-const SECTION_SIZE: u32 = 12;
+/// Hits fetched for each Explore section: the shelf shows the first few, "See all" the rest.
+const SECTION_SIZE: u32 = 30;
+/// After this long without an answer Flathub counts as unreachable, so Explore can say so
+/// instead of showing skeletons for the 30 s of the general timeout.
+const EXPLORE_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long `.changed` stays untouched before an installation change is acted on: one flatpak
 /// command touches it several times.
 const INSTALLATION_QUIET: Duration = Duration::from_millis(500);
@@ -77,6 +80,33 @@ pub enum JobState {
     Cancelled,
 }
 
+/// How a finished job ended.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+/// A job that has ended, kept in memory for the session (Activity's history).
+#[derive(Clone, Debug)]
+pub struct Finished {
+    pub title: String,
+    pub op: Op,
+    pub outcome: Outcome,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// What the installed list shows besides the ref itself, computed in the background.
+#[derive(Clone, Debug, Default)]
+pub struct RefMeta {
+    /// The version the deployed app names (apps only).
+    pub version: Option<String>,
+    /// Bytes on disk.
+    pub size: u64,
+}
+
 pub struct Job {
     pub id: u64,
     pub title: String,
@@ -93,16 +123,21 @@ impl Job {
 
     /// Whether this job installs, updates or removes `id`.
     fn touches(&self, id: &str) -> bool {
-        match &self.op {
-            Op::Install { id: i, .. }
-            | Op::InstallRef { id: i, .. }
-            | Op::InstallBundle { id: i, .. }
-            | Op::Reinstall { id: i, .. }
-            | Op::InstallRuntime { id: i, .. }
-            | Op::Uninstall { id: i, .. } => i == id,
-            Op::Update { ids, .. } => ids.iter().any(|i| i == id),
-            Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. } => false,
-        }
+        op_touches(&self.op, id)
+    }
+}
+
+/// Whether `op` installs, updates or removes `id`.
+pub fn op_touches(op: &Op, id: &str) -> bool {
+    match op {
+        Op::Install { id: i, .. }
+        | Op::InstallRef { id: i, .. }
+        | Op::InstallBundle { id: i, .. }
+        | Op::Reinstall { id: i, .. }
+        | Op::InstallRuntime { id: i, .. }
+        | Op::Uninstall { id: i, .. } => i == id,
+        Op::Update { ids, .. } => ids.iter().any(|i| i == id),
+        Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. } => false,
     }
 }
 
@@ -139,7 +174,20 @@ pub struct Store {
     /// Installations, installed refs and `flatpak` availability are known.
     pub ready: bool,
     pub sections: Vec<Section>,
+    /// Flathub's picks for the Explore hero: the app of the day, then the apps of the week.
+    pub picks: Load<Picks>,
     pub jobs: Vec<Job>,
+    /// Jobs that ended during this session, oldest first.
+    pub history: Vec<Finished>,
+    /// Version and size of installed refs by commit; filled in the background.
+    pub ref_meta: HashMap<String, RefMeta>,
+    /// `ref_meta` is still being computed.
+    pub ref_meta_busy: bool,
+    ref_meta_generation: u64,
+    /// Bumped whenever what the installed and updates lists derive from changes.
+    pub lists_rev: u64,
+    /// Unix seconds of the last finished update check.
+    pub updates_checked: Option<i64>,
     /// A transient message (a failed launch, ...), dismissed by the user.
     pub notice: Option<String>,
     /// Apps opened by id: from the catalog, else fetched from Flathub.
@@ -168,10 +216,9 @@ pub struct Store {
 impl Store {
     pub fn new(daemon: Option<Handle>, cx: &mut Context<Self>) -> Self {
         let sections = [
-            ("Popular", Collection::Popular),
-            ("Trending", Collection::Trending),
-            ("New", Collection::RecentlyAdded),
-            ("Updated", Collection::RecentlyUpdated),
+            ("Top charts", Collection::Popular),
+            ("Trending now", Collection::Trending),
+            ("New and updated", Collection::RecentlyUpdated),
         ]
         .into_iter()
         .map(|(title, collection)| Section {
@@ -206,6 +253,12 @@ impl Store {
             ready: false,
             sections,
             jobs: Vec::new(),
+            history: Vec::new(),
+            ref_meta: HashMap::new(),
+            ref_meta_busy: false,
+            ref_meta_generation: 0,
+            lists_rev: 0,
+            updates_checked: None,
             notice: None,
             apps: HashMap::new(),
             flathub: Flathub::new(),
@@ -214,6 +267,7 @@ impl Store {
             next_job: 0,
             refs: HashMap::new(),
             bundles: HashMap::new(),
+            picks: Load::Loading,
             sections_requested: false,
             daemon,
             updates_seen: None,
@@ -279,11 +333,27 @@ impl Store {
         store
     }
 
-    /// Fetches the Explore sections once, when a window first needs them.
+    /// Fetches the Explore sections and the hero's picks once, when a window first needs them.
     pub fn ensure_sections(&mut self, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.sections_requested, true) {
             self.load_sections(cx);
+            self.load_picks(cx);
         }
+    }
+
+    /// Asks Flathub for Explore again, showing skeletons until it answers: the offline
+    /// banner's Retry. Does nothing before Explore was first needed.
+    pub fn reload_explore(&mut self, cx: &mut Context<Self>) {
+        if !self.sections_requested {
+            return;
+        }
+        for section in &mut self.sections {
+            section.hits = Load::Loading;
+        }
+        self.picks = Load::Loading;
+        self.load_sections(cx);
+        self.load_picks(cx);
+        cx.notify();
     }
 
     // Distributor configuration
@@ -462,7 +532,7 @@ impl Store {
     fn load_sections(&mut self, cx: &mut Context<Self>) {
         for ix in 0..self.sections.len() {
             let collection = self.sections[ix].collection;
-            let flathub = self.flathub.clone();
+            let flathub = Flathub::with_timeout(EXPLORE_TIMEOUT);
             cx.spawn(async move |this, cx| {
                 let hits = cx
                     .background_executor()
@@ -479,6 +549,30 @@ impl Store {
             })
             .detach();
         }
+    }
+
+    /// The app of the day and the apps of the week, for today's date (UTC, like Flathub's).
+    fn load_picks(&mut self, cx: &mut Context<Self>) {
+        let flathub = Flathub::with_timeout(EXPLORE_TIMEOUT);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let day = crate::widgets::date(now);
+        cx.spawn(async move |this, cx| {
+            let picks = cx
+                .background_executor()
+                .spawn(async move { flathub.picks(&day) })
+                .await;
+            this.update(cx, |s, cx| {
+                s.picks = match picks {
+                    Ok(picks) => Load::Ready(picks),
+                    Err(e) => Load::Failed(e.to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Installations, remotes, then the catalog, installed refs and updates.
@@ -507,6 +601,8 @@ impl Store {
             let flatpak = flatpak.await;
             this.update(cx, |s, cx| {
                 s.installed = installed;
+                s.lists_rev += 1;
+                s.load_ref_meta(cx);
                 s.flatpak = flatpak;
                 s.ready = true;
                 s.reload_updates(cx);
@@ -530,6 +626,7 @@ impl Store {
         }
         self.categories = self.visible_categories();
         self.catalog_loading = false;
+        self.lists_rev += 1;
         self.refresh_local(cx);
         cx.notify();
     }
@@ -567,6 +664,7 @@ impl Store {
             this.update(cx, |s, cx| {
                 if s.local_generation == generation {
                     s.local = local;
+                    s.lists_rev += 1;
                     cx.notify();
                 }
             })
@@ -610,6 +708,7 @@ impl Store {
                 s.reload_installed(cx);
                 s.reload_updates(cx);
                 s.refresh_appstream(cx);
+                s.reload_explore(cx);
                 cx.notify();
             })
             .ok();
@@ -653,6 +752,8 @@ impl Store {
                 .await;
             this.update(cx, |s, cx| {
                 s.installed = installed;
+                s.lists_rev += 1;
+                s.load_ref_meta(cx);
                 s.refresh_local(cx);
                 cx.notify();
             })
@@ -687,9 +788,11 @@ impl Store {
                         s.notify_updates(&updates);
                         s.updates = updates;
                         s.updates_error = None;
+                        s.updates_checked = Some(unix_now());
                     }
                     Err(e) => s.updates_error = Some(e.to_string()),
                 }
+                s.lists_rev += 1;
                 cx.notify();
             })
             .ok();
@@ -877,9 +980,17 @@ impl Store {
         self.jobs.iter().find(|j| j.active() && j.touches(id))
     }
 
+    /// The last job that touched `id`, when it failed: what a Retry tag runs again.
+    pub fn failed_job_for(&self, id: &str) -> Option<&Job> {
+        self.jobs
+            .iter()
+            .rev()
+            .find(|j| j.touches(id))
+            .filter(|j| matches!(j.state, JobState::Failed(_)))
+    }
+
     /// The tag of `id` on this machine, by precedence: the active job (running, else queued),
     /// a failed last job, a pending update, installed, not installed.
-    #[allow(dead_code)] // used by the screens' tags once they adopt `widgets::tag`
     pub fn tag_state(&self, id: &str) -> TagState {
         if let Some(job) = self.job_for(id) {
             return match &job.state {
@@ -934,6 +1045,63 @@ impl Store {
             .map(|r| (r.scope, r.name.as_str()))
     }
 
+    /// The job that installs `id` from where the catalog lists it, else from Flathub; `None`
+    /// when that remote is not configured here.
+    pub fn install_op(&self, id: &str) -> Option<Op> {
+        let (remote, branch) = match self.catalog.get(id) {
+            Some(app) => (app.remote.as_str(), app.branch().to_string()),
+            None => ("flathub", "stable".to_string()),
+        };
+        let remote = self
+            .remotes
+            .iter()
+            .find(|r| r.enabled && r.name == remote)?;
+        Some(Op::Install {
+            remote: remote.name.clone(),
+            id: id.to_string(),
+            branch,
+            scope: remote.scope,
+        })
+    }
+
+    /// Runs what the tag of `id` offers: install, open, update, or the failed job again.
+    /// `false` for a tag that is already running, which only shows the Activity page.
+    pub fn press_tag(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let name = self.name_of(id);
+        match self.tag_state(id) {
+            TagState::Get { .. } => {
+                if let Some(op) = self.install_op(id) {
+                    self.enqueue(op, format!("Installing {name}"), cx);
+                }
+            }
+            TagState::Open => {
+                if let Some(scope) = self.installed_app(id).map(|r| r.scope) {
+                    self.launch(id, scope, cx);
+                }
+            }
+            TagState::Update { .. } => {
+                if let Some(scope) = self.update_for(id).map(|u| u.scope) {
+                    self.enqueue(
+                        Op::Update {
+                            ids: vec![id.to_string()],
+                            scope,
+                        },
+                        format!("Updating {name}"),
+                        cx,
+                    );
+                }
+            }
+            TagState::Failed => {
+                let failed = self.jobs.iter().rev().find(|j| j.touches(id));
+                if let Some((op, title)) = failed.map(|j| (j.op.clone(), j.title.clone())) {
+                    self.enqueue(op, title, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Display name of an installed or updatable id: the catalog name, else the id.
     pub fn name_of(&self, id: &str) -> String {
         self.known_app(id)
@@ -945,9 +1113,10 @@ impl Store {
         self.catalog.get(id).or_else(|| self.local.get(id))
     }
 
-    /// Catalog apps matching `query`, best first, with the installed apps the catalog lacks
-    /// (a bundle file's, say) that match mixed in by the same scoring.
-    pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
+    /// Catalog apps matching `query` with their scores (see [`appstream::BEST_MATCH`]), best
+    /// first, with the installed apps the catalog lacks (a bundle file's, say) that match
+    /// mixed in by the same scoring.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<(u32, &App)> {
         let mut hits = self.catalog.search_scored(query, limit);
         let unlisted = self
             .local
@@ -956,7 +1125,7 @@ impl Store {
         hits.extend(appstream::search_among(unlisted, query));
         hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
         hits.truncate(limit);
-        hits.into_iter().map(|(_, app)| app).collect()
+        hits
     }
 
     /// Where an installed app's updates come from.
@@ -1057,7 +1226,15 @@ impl Store {
             return;
         };
         match job.state {
-            JobState::Queued => job.state = JobState::Cancelled,
+            JobState::Queued => {
+                job.state = JobState::Cancelled;
+                self.history.push(Finished {
+                    title: job.title.clone(),
+                    op: job.op.clone(),
+                    outcome: Outcome::Cancelled,
+                    at: unix_now(),
+                });
+            }
             JobState::Running { .. } => {
                 job.cancel_requested = true;
                 if let Some(canceller) = &job.canceller {
@@ -1071,7 +1248,71 @@ impl Store {
 
     pub fn clear_finished(&mut self, cx: &mut Context<Self>) {
         self.jobs.retain(Job::active);
+        self.history.clear();
         cx.notify();
+    }
+
+    /// Computes version and disk size of the installed refs that have none yet, apps first,
+    /// a few at a time so the list fills in while it is on screen.
+    fn load_ref_meta(&mut self, cx: &mut Context<Self>) {
+        self.ref_meta_generation += 1;
+        let generation = self.ref_meta_generation;
+        let mut todo: Vec<(Installation, InstalledRef)> = self
+            .installed
+            .iter()
+            .filter(|r| !self.ref_meta.contains_key(&r.commit))
+            .filter_map(|r| {
+                let installation = self.installations.iter().find(|i| i.scope == r.scope)?;
+                Some((installation.clone(), r.clone()))
+            })
+            .collect();
+        todo.sort_by_key(|(_, r)| r.kind == RefKind::Runtime);
+        self.ref_meta_busy = !todo.is_empty();
+        if todo.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for chunk in todo.chunks(8) {
+                let chunk = chunk.to_vec();
+                let metas = cx
+                    .background_executor()
+                    .spawn(async move {
+                        chunk
+                            .iter()
+                            .map(|(installation, r)| {
+                                (
+                                    r.commit.clone(),
+                                    RefMeta {
+                                        version: install::installed_version(installation, r),
+                                        size: install::installed_disk_size(installation, r),
+                                    },
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let alive = this.update(cx, |s, cx| {
+                    if s.ref_meta_generation != generation {
+                        return false;
+                    }
+                    s.ref_meta.extend(metas);
+                    s.lists_rev += 1;
+                    cx.notify();
+                    true
+                });
+                if !alive.unwrap_or(false) {
+                    return;
+                }
+            }
+            this.update(cx, |s, cx| {
+                if s.ref_meta_generation == generation {
+                    s.ref_meta_busy = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Starts the next queued job unless one is running: one `flatpak` process at a time.
@@ -1186,6 +1427,16 @@ impl Store {
                 Err(_) if job.cancel_requested => JobState::Cancelled,
                 Err(e) => JobState::Failed(e),
             };
+            self.history.push(Finished {
+                title: job.title.clone(),
+                op: job.op.clone(),
+                outcome: match &job.state {
+                    JobState::Failed(e) => Outcome::Failed(e.clone()),
+                    JobState::Cancelled => Outcome::Cancelled,
+                    _ => Outcome::Done,
+                },
+                at: unix_now(),
+            });
         }
         self.sync_installations(cx);
         self.pump(cx);
@@ -1235,4 +1486,11 @@ fn read_installed(installations: &[Installation]) -> Vec<InstalledRef> {
             })
         })
         .collect()
+}
+
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }

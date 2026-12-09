@@ -3,8 +3,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    ops::Range,
-    rc::Rc,
     time::Duration,
 };
 
@@ -17,18 +15,28 @@ use emporio_core::{
 use gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, Styled, Subscription, Window,
-    actions, div, px, uniform_list,
+    actions, div, px,
 };
 
 use crate::{
-    explore::Card,
     input::{self, InputState, TextChanged},
     store::Store,
     theme::{FONT, Theme, WidthClass, metric, text, weight},
     widgets,
 };
 
-actions!(emporio, [Quit, FocusSearch, Back, InstallFromFile, Refresh]);
+actions!(
+    emporio,
+    [
+        Quit,
+        FocusSearch,
+        Back,
+        InstallFromFile,
+        Refresh,
+        FocusNext,
+        FocusPrev
+    ]
+);
 
 /// Go to the sidebar page at this index (`Ctrl+1` is 0).
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -43,6 +51,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-r", Refresh, Some("Emporio")),
         KeyBinding::new("escape", Back, Some("Emporio")),
         KeyBinding::new("alt-left", Back, Some("Emporio")),
+        KeyBinding::new("tab", FocusNext, Some("Emporio")),
+        KeyBinding::new("shift-tab", FocusPrev, Some("Emporio")),
     ]);
     cx.bind_keys(
         (1..=9).map(|n| KeyBinding::new(&format!("ctrl-{n}"), Jump(n - 1), Some("Emporio"))),
@@ -70,6 +80,8 @@ pub enum Page {
     /// The configured remotes, with add, remove and switch on/off.
     Remotes,
     Category(String),
+    /// A whole Flathub collection: "See all" of an Explore shelf.
+    Collection(emporio_core::flathub::Collection),
     Search,
     App(String),
 }
@@ -98,10 +110,14 @@ pub struct Emporio {
     /// Selected screenshot on the app page.
     pub shot: usize,
     pub show_runtimes: bool,
+    /// Filter, sort, selection and open menus of Installed, Updates and Activity.
+    pub lists: crate::lists::Lists,
     /// Curated rows (by index) whose "Show more" was pressed.
     pub expanded: HashSet<usize>,
     /// Shown app of each featured carousel, by row index.
     pub carousel: HashMap<usize, usize>,
+    /// The hero, the shelf and the category tiles of Explore.
+    pub explore: crate::explore::ExploreState,
     /// The Compact layout's "More" sheet is open.
     pub more_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -116,7 +132,9 @@ impl Emporio {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_focus = input::focus_handle(&search, cx);
+        Theme::sync(window, cx);
         let subscriptions = vec![
+            window.observe_window_appearance(|window, cx| Theme::sync(window, cx)),
             cx.observe(&store, |this, store, cx| {
                 // The curated config may have gone away with a reload.
                 if !store.read(cx).dist.has_curated() && matches!(this.stack[0], Page::Curated) {
@@ -147,7 +165,10 @@ impl Emporio {
             loop {
                 cx.background_executor().timer(CAROUSEL_INTERVAL).await;
                 if this
-                    .update(cx, |this, cx| this.rotate_carousels(cx))
+                    .update(cx, |this, cx| {
+                        this.rotate_carousels(cx);
+                        this.rotate_hero(cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -168,8 +189,10 @@ impl Emporio {
             focus,
             shot: 0,
             show_runtimes: false,
+            lists: crate::lists::Lists::new(window, cx),
             expanded: HashSet::new(),
             carousel: HashMap::new(),
+            explore: Default::default(),
             more_open: false,
             _subscriptions: subscriptions,
         }
@@ -346,45 +369,6 @@ impl Emporio {
         (cols, px((avail - GAP * (cols - 1) as f32) / cols as f32))
     }
 
-    /// A virtualized grid of cards: one list row per `cols` cards.
-    pub fn grid_list(
-        &mut self,
-        id: &'static str,
-        cards: Vec<Card>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (cols, width) = Self::columns(window);
-        let rows = cards.len().div_ceil(cols);
-        let cards = Rc::new(cards);
-        uniform_list(
-            id,
-            rows,
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                range
-                    .map(|row| {
-                        let first = row * cols;
-                        let chunk = &cards[first..(first + cols).min(cards.len())];
-                        div()
-                            .flex()
-                            .gap(px(GAP))
-                            .px(px(PAGE_PAD))
-                            .h(px(CARD_H + GAP))
-                            .children(
-                                chunk
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, c)| this.card((id, first + i), c, width, cx)),
-                            )
-                    })
-                    .collect()
-            }),
-        )
-        .flex_1()
-        .w_full()
-        .into_any_element()
-    }
-
     /// The title row of a page: title and page actions on the right (back is in the top bar).
     pub fn header(
         &self,
@@ -423,15 +407,16 @@ impl Render for Emporio {
             Page::Curated => self.render_curated(window, &t, cx),
             Page::Article { title, uri } => self.render_article(&title, &uri, &t, cx),
             Page::Category(c) => self.render_category(&c, window, &t, cx),
+            Page::Collection(c) => self.render_collection(c, window, &t, cx),
             Page::Search => self.render_search(window, &t, cx),
             Page::App(id) => self.render_app_page(&id, window, &t, cx),
-            Page::Installed => self.render_installed(&t, cx),
-            Page::Updates => self.render_updates(&t, cx),
-            Page::Queue => self.render_queue(&t, cx),
+            Page::Installed => self.render_installed(window, &t, cx),
+            Page::Updates => self.render_updates(window, &t, cx),
+            Page::Queue => self.render_queue(window, &t, cx),
             Page::Bookmarks => self.render_bookmarks(window, &t, cx),
-            Page::Account => self.render_account(&t, cx),
-            Page::Permissions(target) => self.render_permissions(&target, &t, cx),
-            Page::Remotes => self.render_remotes(&t, cx),
+            Page::Account => self.render_account(window, &t, cx),
+            Page::Permissions(target) => self.render_permissions(&target, window, &t, cx),
+            Page::Remotes => self.render_remotes(window, &t, cx),
         };
         let class = WidthClass::of(window);
         let shell = self.shell(class, page, window, &t, cx);
@@ -439,12 +424,17 @@ impl Render for Emporio {
             .key_context("Emporio")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Back, _, cx| this.go_back(cx)))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
+            // A single-line field passes Tab up instead of inserting it.
+            .on_action(|_: &input::Tab, window, cx| window.focus_next(cx))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 input::focus(&this.search, window, cx)
             }))
             .on_action(cx.listener(|this, _: &InstallFromFile, _, cx| this.choose_file_to_open(cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(cx.listener(|this, jump: &Jump, _, cx| this.jump(jump.0, cx)))
+            .on_key_down(cx.listener(|this, ev, window, cx| this.list_key(ev, window, cx)))
             .on_drop(
                 cx.listener(|this, dropped: &ExternalPaths, _, cx| this.open_dropped(dropped, cx)),
             )

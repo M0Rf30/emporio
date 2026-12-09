@@ -8,10 +8,14 @@ use gpui::{
 };
 use palette::IntoColor;
 
-use crate::{app::Emporio, explore::Card, store::Load, theme::Theme, widgets};
+use crate::{
+    app::Emporio,
+    explore::Card,
+    store::Load,
+    theme::{FONT_MONO, FiguresExt, Theme, metric, text, weight},
+    widgets,
+};
 
-/// Monospace family for inline code and code blocks.
-const MONO: &str = "monospace";
 const TILE_W: f32 = 300.0;
 
 impl Emporio {
@@ -55,7 +59,7 @@ impl Emporio {
             }
             if span.code {
                 style.background_color = Some(t.surface_2.into_color());
-                mono.push((range.clone(), SharedString::from(MONO)));
+                mono.push((range.clone(), SharedString::from(FONT_MONO)));
             }
             if let Some(url) = &span.link {
                 style.color = Some(t.accent_fg.into_color());
@@ -110,7 +114,7 @@ impl Emporio {
                             .flex_none()
                             .w(px(TILE_W))
                             .h(px(crate::app::CARD_H))
-                            .rounded_lg()
+                            .rounded(px(metric::RADIUS_MD))
                             .bg(t.surface)
                             .opacity(0.5)
                             .into_any_element(),
@@ -136,11 +140,11 @@ impl Emporio {
                         .w(px(TILE_W))
                         .h(px(crate::app::CARD_H))
                         .p_3()
-                        .rounded_lg()
+                        .rounded(px(metric::RADIUS_MD))
                         .bg(t.surface)
                         .border_1()
-                        .border_color(t.border)
-                        .child(widgets::app_icon(path, title, 56.0, t))
+                        .border_color(t.border_soft)
+                        .child(widgets::app_icon(path, title, metric::ICON_MD, t))
                         .child(
                             div()
                                 .flex()
@@ -151,14 +155,14 @@ impl Emporio {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(text::SM))
+                                        .font_weight(weight::STRONG)
                                         .text_color(t.fg)
                                         .child(title.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(text::XS))
                                         .line_clamp(2)
                                         .text_color(t.muted)
                                         .child(subtitle.clone()),
@@ -179,7 +183,13 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut column = div().flex().flex_col().gap_3().text_color(t.fg_2);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(px(text::BASE))
+            .line_height(gpui::relative(1.6))
+            .text_color(t.fg_2);
         for block in blocks {
             column = column.child(self.markdown_block(block, next, t, cx));
         }
@@ -196,15 +206,16 @@ impl Emporio {
         match block {
             Block::Heading { level, spans } => {
                 let size = match level {
-                    1 => 26.0,
-                    2 => 21.0,
-                    3 => 17.0,
-                    _ => 15.0,
+                    1 => text::XL,
+                    2 => text::LG,
+                    3 => text::MD,
+                    _ => text::BASE,
                 };
                 let heading = div()
                     .pt_2()
                     .text_size(px(size))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(gpui::relative(1.25))
+                    .font_weight(weight::STRONG)
                     .text_color(t.fg);
                 heading
                     .child(self.rich_text(spans, next, t, cx))
@@ -216,7 +227,7 @@ impl Emporio {
             Block::Quote(inner) => div()
                 .pl_3()
                 .border_l_2()
-                .border_color(t.border)
+                .border_color(t.border_strong)
                 .text_color(t.muted)
                 .child(self.markdown(inner, next, t, cx))
                 .into_any_element(),
@@ -244,31 +255,36 @@ impl Emporio {
             }
             Block::Code { text, .. } => div()
                 .p_3()
-                .rounded_md()
+                .rounded(px(metric::RADIUS_SM))
                 .bg(t.surface)
                 .border_1()
-                .border_color(t.border)
-                .font_family(MONO)
-                .text_size(px(13.0))
+                .border_color(t.border_soft)
+                .mono()
+                .text_size(px(text::SM))
+                .line_height(gpui::relative(1.5))
                 .overflow_x_hidden()
                 .child(text.clone())
                 .into_any_element(),
-            Block::Rule => div().h(px(1.0)).w_full().bg(t.border).into_any_element(),
+            Block::Rule => div()
+                .h(px(1.0))
+                .w_full()
+                .bg(t.border_soft)
+                .into_any_element(),
             Block::Table { head, rows } => {
                 let mut table = div()
                     .flex()
                     .flex_col()
-                    .rounded_md()
+                    .rounded(px(metric::RADIUS_SM))
                     .border_1()
                     .border_color(t.border)
                     .overflow_hidden();
                 let all = std::iter::once((true, head)).chain(rows.iter().map(|r| (false, r)));
                 for (is_head, row) in all {
-                    let mut line = div().flex().border_b_1().border_color(t.border);
+                    let mut line = div().flex().border_b_1().border_color(t.border_soft);
                     if is_head {
                         line = line
-                            .bg(t.surface)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(t.surface_2)
+                            .font_weight(weight::STRONG)
                             .text_color(t.fg);
                     }
                     for cell in row {
@@ -297,7 +313,7 @@ impl Emporio {
                             img(path)
                                 .w_full()
                                 .max_w(px(720.0))
-                                .rounded_md()
+                                .rounded(px(metric::RADIUS_MD))
                                 .object_fit(ObjectFit::Contain),
                         )
                         .into_any_element(),

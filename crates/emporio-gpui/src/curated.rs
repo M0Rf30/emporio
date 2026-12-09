@@ -14,15 +14,15 @@ use emporio_core::{
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Rgba, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, linear_color_stop,
-    linear_gradient, px,
+    linear_gradient, px, relative,
 };
 
 use crate::{
     app::{CARD_H, Emporio, GAP, PAGE_PAD, Page},
     explore::Card,
     store::Load,
-    theme::Theme,
-    widgets::{self, Kind},
+    theme::{Theme, metric},
+    widgets::{self, Kind, TagSize, TagState, Tone},
 };
 
 const BANNER_RADIUS: f32 = 14.0;
@@ -61,15 +61,8 @@ impl Emporio {
             .flex_col()
             .gap(px(28.0))
             .px(px(PAGE_PAD))
+            .pt(px(4.0))
             .pb(px(PAGE_PAD));
-        for (path, error) in &dist.curated.errors {
-            body = body.child(
-                div()
-                    .text_sm()
-                    .text_color(t.warn)
-                    .child(format!("{}: {error}", path.display())),
-            );
-        }
         let mut any = false;
         for (ix, row) in dist.curated.rows.iter().enumerate() {
             let element = match row {
@@ -82,14 +75,31 @@ impl Emporio {
             body = body.children(element);
         }
         if !any && dist.curated.errors.is_empty() {
-            body = body.child(widgets::note("Nothing is curated here yet.", t));
+            body = body.child(widgets::empty_state(
+                "curated",
+                "Nothing is curated here yet.",
+                "Your distributor has not added any shelves to this page.",
+                None,
+                t,
+            ));
         }
+        let errors = dist.curated.errors.iter().map(|(path, error)| {
+            widgets::banner(
+                Tone::Warn,
+                &format!("Couldn't read {}.", path.display()),
+                error,
+                Vec::new(),
+                PAGE_PAD,
+                t,
+            )
+        });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(self.header("Curated", Vec::new(), t, cx))
+            .children(errors)
             .child(
                 div()
                     .id("curated")
@@ -195,53 +205,80 @@ impl Emporio {
         apps
     }
 
-    /// Install or Open for a rich tile; progress while the app is queued.
-    fn quick_action(
+    /// The tag of `app` for its state on this machine (Get, Open, Update, progress), with
+    /// the action a click runs; `None` when the app cannot be installed from any remote.
+    pub(crate) fn app_tag(
         &mut self,
-        key: usize,
+        key: impl Into<gpui::ElementId>,
         app: &Arc<App>,
+        size: TagSize,
+        behind: Rgba,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
-        if store.job_for(&app.id).is_some() {
-            return Some(widgets::note("Queued", t).into_any_element());
-        }
-        if let Some(r) = store.installed_app(&app.id) {
-            let (id, scope) = (app.id.clone(), r.scope);
-            return Some(
-                widgets::button(("tile-open", key), "Open", Kind::Default, blocked, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
-                    }))
+        let state = store.tag_state(&app.id);
+        let id = app.id.clone();
+        match state {
+            TagState::Get { .. } => {
+                let (scope, remote) = store
+                    .install_target(app)
+                    .map(|(scope, remote)| (scope, remote.to_string()))?;
+                let (branch, title) =
+                    (app.branch().to_string(), format!("Installing {}", app.name));
+                Some(
+                    widgets::tag(key, state, size, behind, blocked, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.enqueue(
+                                Op::Install {
+                                    remote: remote.clone(),
+                                    id: id.clone(),
+                                    branch: branch.clone(),
+                                    scope,
+                                },
+                                title.clone(),
+                                cx,
+                            )
+                        }))
+                        .into_any_element(),
+                )
+            }
+            TagState::Open => {
+                let scope = store.installed_app(&app.id)?.scope;
+                Some(
+                    widgets::tag(key, state, size, behind, blocked, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
+                        }))
+                        .into_any_element(),
+                )
+            }
+            TagState::Update { .. } => {
+                let scope = store.update_for(&app.id)?.scope;
+                let title = format!("Updating {}", app.name);
+                Some(
+                    widgets::tag(key, state, size, behind, blocked, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.enqueue(
+                                Op::Update {
+                                    ids: vec![id.clone()],
+                                    scope,
+                                },
+                                title.clone(),
+                                cx,
+                            )
+                        }))
+                        .into_any_element(),
+                )
+            }
+            // A running, queued or failed job belongs to Activity.
+            _ => Some(
+                widgets::tag(key, state, size, behind, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Queue, cx)))
                     .into_any_element(),
-            );
+            ),
         }
-        let (scope, remote) = store
-            .install_target(app)
-            .map(|(scope, remote)| (scope, remote.to_string()))?;
-        let (id, branch, title) = (
-            app.id.clone(),
-            app.branch().to_string(),
-            format!("Installing {}", app.name),
-        );
-        Some(
-            widgets::button(("tile-install", key), "Install", Kind::Primary, blocked, t)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.enqueue(
-                        Op::Install {
-                            remote: remote.clone(),
-                            id: id.clone(),
-                            branch: branch.clone(),
-                            scope,
-                        },
-                        title.clone(),
-                        cx,
-                    )
-                }))
-                .into_any_element(),
-        )
     }
 
     /// A card with the primary action on its right.
@@ -292,6 +329,7 @@ impl Emporio {
                             .child(card.summary.clone()),
                     ),
             );
+        let info = widgets::focusable(info, t);
         div()
             .flex()
             .flex_none()
@@ -306,7 +344,7 @@ impl Emporio {
             .border_color(t.border)
             .hover(move |s| s.bg(hover))
             .child(info)
-            .children(self.quick_action(key, app, t, cx))
+            .children(self.app_tag(("tile-tag", key), app, TagSize::Sm, t.surface, t, cx))
             .into_any_element()
     }
 
@@ -331,17 +369,13 @@ impl Emporio {
         };
         let more = !expanded && !section.enable_bulk_install && apps.len() > shown;
 
-        let mut header = div().flex().items_center().gap_3();
-        header = header.child(div().flex_1().min_w_0().child(widgets::section_title(
-            section.title.as_deref().unwrap_or(""),
-            t,
-        )));
+        let mut bulk = None;
         if section.enable_bulk_install {
             let targets: Vec<Arc<App>> = apps.iter().take(shown).flatten().cloned().collect();
             let blocked = self.blocked(cx);
-            header = header.child(
-                widgets::button(("bulk", ix), "Install all", Kind::Default, blocked, t).on_click(
-                    cx.listener(move |this, _, _, cx| {
+            bulk = Some(
+                widgets::button(("bulk", ix), "Install all", Kind::Default, blocked, t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         for app in &targets {
                             let target = {
                                 let s = this.store.read(cx);
@@ -362,14 +396,18 @@ impl Emporio {
                                 this.enqueue(op, format!("Installing {}", app.name), cx);
                             }
                         }
-                    }),
-                ),
+                    }))
+                    .into_any_element(),
             );
         }
         let mut column = div().flex().flex_col().gap_3();
         // Without a title the section is just its apps.
         if section.title.is_some() || section.enable_bulk_install {
-            column = column.child(header);
+            column = column.child(widgets::section_header(
+                section.title.as_deref().unwrap_or(""),
+                bulk,
+                t,
+            ));
         }
         if let Some(subtitle) = &section.subtitle {
             let blocks = emporio_core::config::markdown::parse(subtitle);
@@ -390,13 +428,13 @@ impl Emporio {
                 line = line.child(match app {
                     None => div()
                         .flex_none()
-                        .w(width)
-                        .h(px(CARD_H))
-                        .rounded_lg()
-                        .bg(t.surface)
-                        .border_1()
-                        .border_color(t.border)
-                        .opacity(0.5)
+                        .child(widgets::skeleton(
+                            ("sk-curated", key),
+                            width,
+                            CARD_H,
+                            metric::RADIUS_MD,
+                            t,
+                        ))
                         .into_any_element(),
                     Some(app) if section.list_type == ListType::Rich => {
                         self.rich_card(key, app, width, t, cx)
@@ -491,19 +529,30 @@ impl Emporio {
                             .child(app.summary.clone()),
                     ),
             );
-        let mut column = div().flex().flex_col().gap_3().child(card);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(widgets::focusable(card, t));
         if apps.len() > 1 {
             let dots = (0..apps.len()).map(|i| {
-                div()
-                    .id(("dot", ix * 1000 + i))
-                    .size(px(8.0))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(if i == current { t.accent } else { t.border })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.carousel.insert(ix, i);
-                        cx.notify();
-                    }))
+                widgets::focusable(
+                    div()
+                        .id(("dot", ix * 1000 + i))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if i == current {
+                            t.accent
+                        } else {
+                            t.control_edge
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.carousel.insert(ix, i);
+                            cx.notify();
+                        })),
+                    t,
+                )
             });
             column = column.child(div().flex().justify_center().gap_2().children(dots));
         }
@@ -579,18 +628,20 @@ impl Emporio {
                     );
             if let Some(uri) = article.uri.clone() {
                 let title = article.title.clone();
-                tile = tile
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.push(
-                            Page::Article {
-                                title: title.clone(),
-                                uri: uri.clone(),
-                            },
-                            cx,
-                        )
-                    }));
+                tile = widgets::focusable(
+                    tile.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.push(
+                                Page::Article {
+                                    title: title.clone(),
+                                    uri: uri.clone(),
+                                },
+                                cx,
+                            )
+                        })),
+                    t,
+                );
             }
             line = line.child(tile);
         }
@@ -605,18 +656,25 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = match self.store.update(cx, |s, cx| s.article(uri, cx)) {
-            Load::Loading => widgets::note("Loading…", t).into_any_element(),
-            Load::Failed(e) => div()
+            Load::Loading => div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(t.fg)
-                        .child("This article could not be loaded."),
-                )
-                .child(widgets::note(e, t))
+                .gap_3()
+                .child(widgets::skeleton("sk-article-h", relative(0.5), 20., 4., t))
+                .child(widgets::skeleton("sk-article-1", relative(1.0), 12., 4., t))
+                .child(widgets::skeleton("sk-article-2", relative(0.9), 12., 4., t))
+                .child(widgets::skeleton("sk-article-3", relative(0.7), 12., 4., t))
                 .into_any_element(),
+            Load::Failed(e) => widgets::banner(
+                Tone::Danger,
+                "This article couldn't be loaded.",
+                &e,
+                Vec::new(),
+                16.0,
+                t,
+            )
+            .rounded(px(metric::RADIUS_MD))
+            .into_any_element(),
             Load::Ready(blocks) => {
                 let mut next = 0;
                 self.markdown(&blocks, &mut next, t, cx)

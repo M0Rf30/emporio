@@ -77,7 +77,7 @@ fn main() {
         .with_assets(assets::registry())
         .run(move |cx: &mut App| {
             fonts::install(cx);
-            cx.set_global(Theme::from_env());
+            cx.set_global(Theme::pick(cx.window_appearance()));
             input::bind_keys(cx);
             app::bind_keys(cx);
             cx.on_action(|_: &app::Quit, cx| cx.quit());
