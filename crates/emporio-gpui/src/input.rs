@@ -2,7 +2,7 @@
 //! the styling and key bindings the sidebar needs.
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Styled, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Styled, Window, px,
     rgb_to_hsla,
 };
 use gpui_ce_elements::editable_text::{
@@ -13,7 +13,7 @@ use gpui_ce_elements::editable_text::{
 
 pub use gpui_ce_elements::editable_text::{EditableTextState as InputState, TextChanged};
 
-use crate::theme::Theme;
+use crate::theme::{Theme, text};
 
 /// Registers the editing key bindings; call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -34,15 +34,16 @@ pub fn field(
     text_input(id)
         .state(state.downgrade())
         .placeholder(placeholder)
-        .placeholder_color(rgb_to_hsla(theme.muted))
+        .placeholder_color(rgb_to_hsla(theme.meta))
         .caret_color(rgb_to_hsla(theme.fg))
         .caret_blink_interval_500ms()
-        .selection_color(rgb_to_hsla(theme.accent_tint))
+        .selection_color(rgb_to_hsla(theme.accent_tint_2))
         .w_full()
         .min_h_auto()
         .max_h_auto()
         .whitespace_nowrap()
-        .text_sm()
+        .text_size(px(text::BASE))
+        .text_color(theme.fg)
 }
 
 pub fn focus_handle(state: &Entity<InputState>, cx: &App) -> FocusHandle {

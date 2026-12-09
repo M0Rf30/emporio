@@ -525,7 +525,7 @@ fn add_row(
             widgets::button(
                 SharedString::from(format!("{id}-add")),
                 "Add",
-                Kind::Secondary,
+                Kind::Default,
                 None,
                 t,
             )
@@ -750,7 +750,7 @@ impl Emporio {
                     widgets::button(
                         SharedString::from(format!("persist-{}", row.path)),
                         "Remove",
-                        Kind::Secondary,
+                        Kind::Default,
                         None,
                         t,
                     )
@@ -799,7 +799,7 @@ impl Emporio {
                 let control = widgets::button(
                     SharedString::from(format!("env-{}", row.name)),
                     label,
-                    Kind::Secondary,
+                    Kind::Default,
                     None,
                     t,
                 )
@@ -975,7 +975,7 @@ impl Emporio {
         let restrict = widgets::button(
             ("update-restricted", ix),
             "Update, keep restricted",
-            Kind::Secondary,
+            Kind::Default,
             blocked,
             t,
         )
@@ -992,11 +992,11 @@ impl Emporio {
                 .py_2()
                 .rounded_md()
                 .border_1()
-                .border_color(t.warning)
+                .border_color(t.warn)
                 .child(
                     div()
                         .pt(px(1.0))
-                        .child(widgets::icon("warning", 16.0, t.warning)),
+                        .child(widgets::icon("warning", 16.0, t.warn)),
                 )
                 .child(
                     div()
@@ -1009,7 +1009,7 @@ impl Emporio {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.warning)
+                                .text_color(t.warn)
                                 .child("This update asks for new permissions"),
                         )
                         .children(grants.iter().map(|g| {

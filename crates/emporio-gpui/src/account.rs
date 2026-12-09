@@ -18,7 +18,7 @@ use crate::{
     explore::Card,
     input,
     store::{Load, Store},
-    theme::Theme,
+    theme::{Theme, clear, metric, text, weight},
     widgets::{self, Kind},
 };
 
@@ -384,8 +384,9 @@ fn set_listed(list: &mut Vec<Favorite>, id: &str, listed: bool) {
 }
 
 impl Emporio {
-    /// The sidebar's account entry: the user, or the way to sign in.
-    pub fn account_entry(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The sidebar footer: the user ("Signed in to Flathub"), or the way to sign in. In the
+    /// rail only the picture shows.
+    pub fn account_entry(&mut self, rail: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.stack[0] == Page::Account;
         let (user, checked) = {
             let a = &self.store.read(cx).accounts;
@@ -398,9 +399,9 @@ impl Emporio {
                     user.avatar.as_deref().and_then(|url| s.image(url, cx))
                 });
                 (
-                    widgets::avatar(avatar, &user.name, 28.0, t),
+                    widgets::avatar(avatar, &user.name, 24.0, t),
                     user.name.clone(),
-                    user.login.as_ref().map(|l| format!("@{l}")),
+                    Some("Signed in to Flathub".to_string()),
                 )
             }
             None => (
@@ -408,8 +409,8 @@ impl Emporio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28.0))
-                    .child(widgets::icon("user", 18.0, t.muted))
+                    .size(px(24.0))
+                    .child(widgets::icon("user", 16.0, t.muted))
                     .into_any_element(),
                 if checked {
                     "Sign in to Flathub"
@@ -420,40 +421,60 @@ impl Emporio {
                 None,
             ),
         };
-        div()
-            .id("account")
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py(px(8.0))
-            .rounded_md()
-            .cursor_pointer()
-            .bg(if selected {
-                t.accent_tint
-            } else {
-                gpui::rgba(0)
-            })
-            .text_color(if selected { t.fg } else { t.fg_2 })
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Account, cx)))
-            .child(lead)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label),
-                    )
-                    .children(sub.map(|s| div().truncate().text_xs().text_color(t.muted).child(s))),
-            )
-            .into_any_element()
+        if rail {
+            let el = div()
+                .id("account")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(40.0))
+                .rounded(px(metric::RADIUS_SM))
+                .cursor_pointer()
+                .bg(if selected { t.surface_2 } else { clear() })
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Account, cx)))
+                .child(lead);
+            return widgets::with_tooltip(widgets::focusable(el, t), label).into_any_element();
+        }
+        widgets::focusable(
+            div()
+                .id("account")
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py(px(8.0))
+                .rounded(px(metric::RADIUS_SM))
+                .cursor_pointer()
+                .bg(if selected { t.surface_2 } else { clear() })
+                .text_color(if selected { t.fg } else { t.fg_2 })
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Account, cx)))
+                .child(lead)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(text::SM))
+                                .font_weight(weight::MEDIUM)
+                                .child(label),
+                        )
+                        .children(sub.map(|s| {
+                            div()
+                                .truncate()
+                                .text_size(px(text::XS))
+                                .text_color(t.muted)
+                                .child(s)
+                        })),
+                ),
+            t,
+        )
+        .into_any_element()
     }
 
     pub fn render_account(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -588,20 +609,14 @@ impl Emporio {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(t.error)
+                                .text_color(t.danger)
                                 .child(format!("Flathub could not be reached: {e}")),
                         )
                         .child(
-                            widgets::button(
-                                "retry-providers",
-                                "Try again",
-                                Kind::Secondary,
-                                None,
-                                t,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.retry_providers(cx))
-                            })),
+                            widgets::button("retry-providers", "Try again", Kind::Default, None, t)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| s.retry_providers(cx))
+                                })),
                         )
                         .into_any_element(),
                     Load::Ready(list) => div()
@@ -611,7 +626,7 @@ impl Emporio {
                         .gap_2()
                         .children(list.into_iter().enumerate().map(|(ix, provider)| {
                             let label = format!("Continue with {}", provider.name);
-                            widgets::button(("provider", ix), &label, Kind::Secondary, None, t)
+                            widgets::button(("provider", ix), &label, Kind::Default, None, t)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let provider = provider.clone();
                                     this.store.update(cx, |s, cx| s.begin_sign_in(provider, cx));
@@ -627,7 +642,7 @@ impl Emporio {
             Flow::Waiting(pending) => body = body.child(self.paste_step(&pending, t, cx)),
         }
         if let Some(error) = error {
-            body = body.child(div().text_sm().text_color(t.error).child(error));
+            body = body.child(div().text_sm().text_color(t.danger).child(error));
         }
         body.into_any_element()
     }
@@ -686,10 +701,10 @@ impl Emporio {
                         this.store.update(cx, |s, cx| s.finish_sign_in(pasted, cx));
                     })))
                     .child(
-                        widgets::button("reopen-browser", "Open the browser again", Kind::Secondary, None, t)
+                        widgets::button("reopen-browser", "Open the browser again", Kind::Default, None, t)
                             .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reopen_sign_in(cx)))),
                     )
-                    .child(widgets::button("cancel-sign-in", "Cancel", Kind::Secondary, None, t).on_click(cx.listener(|this, _, _, cx| {
+                    .child(widgets::button("cancel-sign-in", "Cancel", Kind::Default, None, t).on_click(cx.listener(|this, _, _, cx| {
                         this.signin_input.update(cx, |s, cx| s.emplace("", cx));
                         this.store.update(cx, |s, cx| s.cancel_sign_in(cx));
                     }))),

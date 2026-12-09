@@ -4,10 +4,12 @@ mod account;
 mod addons;
 mod app;
 mod assets;
+mod chrome;
 mod curated;
 mod daemon;
 mod details;
 mod explore;
+mod fonts;
 mod input;
 mod lists;
 mod markdown;
@@ -74,6 +76,7 @@ fn main() {
     application()
         .with_assets(assets::registry())
         .run(move |cx: &mut App| {
+            fonts::install(cx);
             cx.set_global(Theme::from_env());
             input::bind_keys(cx);
             app::bind_keys(cx);

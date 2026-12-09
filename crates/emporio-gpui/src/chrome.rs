@@ -1,0 +1,676 @@
+//! The window chrome: sidebar (Expanded), icon rail (Medium), bottom tab bar (Compact), the
+//! top bar with the search field, and the banner slot under it.
+
+use emporio_core::{RefKind, overrides};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::{
+    app::{Emporio, Page},
+    input,
+    theme::{Theme, WidthClass, clear, metric, space, text, weight},
+    widgets::{self, Kind, Tone},
+};
+
+/// `Ctrl 1` .. `Ctrl 9`, shown in the tooltips of the first nine pages.
+const JUMP_KEYS: [&str; 9] = [
+    "Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4", "Ctrl 5", "Ctrl 6", "Ctrl 7", "Ctrl 8", "Ctrl 9",
+];
+
+pub struct NavItem {
+    icon: &'static str,
+    label: &'static str,
+    page: Page,
+    count: Option<usize>,
+}
+
+pub struct NavGroup {
+    title: &'static str,
+    items: Vec<NavItem>,
+}
+
+/// Wordmark proportions: the SVG is 3944×1020; the i-dot is drawn on top in the accent.
+const WORDMARK_H: f32 = 17.0;
+const WORDMARK_W: f32 = WORDMARK_H * 3944.0 / 1020.0;
+
+fn brand(wordmark: bool, t: &Theme) -> impl IntoElement {
+    let (w, h) = (WORDMARK_W, WORDMARK_H);
+    let r = 74.5 / 3944.0 * w;
+    let word = div()
+        .relative()
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .child(
+            gpui::svg()
+                .path("icons/wordmark.svg")
+                .w(px(w))
+                .h(px(h))
+                .text_color(t.fg),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px((3190.5 + 20.0) / 3944.0 * w - r))
+                .top(px((-662.0 + 770.0) / 1020.0 * h - r))
+                .size(px(2.0 * r))
+                .rounded_full()
+                .bg(t.accent),
+        );
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            gpui::svg()
+                .path("icons/mark.svg")
+                .size(px(28.))
+                .flex_none()
+                .text_color(t.accent),
+        )
+        .children(wordmark.then_some(word))
+}
+
+impl Emporio {
+    /// Sidebar pages in order; `Ctrl+1..9` jump to them.
+    pub fn nav_groups(&self, cx: &gpui::App) -> Vec<NavGroup> {
+        let store = self.store.read(cx);
+        let apps = store
+            .installed
+            .iter()
+            .filter(|r| r.kind == RefKind::App)
+            .count();
+        let updates = store.updates.len();
+        let active = store.jobs.iter().filter(|j| j.active()).count();
+        let count = |n: usize| (n > 0).then_some(n);
+        let mut discover = vec![NavItem {
+            icon: "explore",
+            label: "Explore",
+            page: Page::Explore,
+            count: None,
+        }];
+        if store.dist.has_curated() {
+            discover.push(NavItem {
+                icon: "curated",
+                label: "Curated",
+                page: Page::Curated,
+                count: None,
+            });
+        }
+        if store.accounts.user.is_some() {
+            discover.push(NavItem {
+                icon: "bookmark",
+                label: "Bookmarks",
+                page: Page::Bookmarks,
+                count: None,
+            });
+        }
+        vec![
+            NavGroup {
+                title: "Discover",
+                items: discover,
+            },
+            NavGroup {
+                title: "This computer",
+                items: vec![
+                    NavItem {
+                        icon: "installed",
+                        label: "Installed",
+                        page: Page::Installed,
+                        count: count(apps),
+                    },
+                    NavItem {
+                        icon: "updates",
+                        label: "Updates",
+                        page: Page::Updates,
+                        count: count(updates),
+                    },
+                    NavItem {
+                        icon: "activity",
+                        label: "Activity",
+                        page: Page::Queue,
+                        count: count(active),
+                    },
+                ],
+            },
+            NavGroup {
+                title: "Manage",
+                items: vec![
+                    NavItem {
+                        icon: "lock",
+                        label: "Permissions",
+                        page: Page::Permissions(overrides::Target::Global),
+                        count: None,
+                    },
+                    NavItem {
+                        icon: "package",
+                        label: "Repositories",
+                        page: Page::Remotes,
+                        count: None,
+                    },
+                ],
+            },
+        ]
+    }
+
+    /// Goes to the `n`th sidebar page (0-based), if there is one.
+    pub fn jump(&mut self, n: usize, cx: &mut Context<Self>) {
+        let page = self
+            .nav_groups(cx)
+            .into_iter()
+            .flat_map(|g| g.items)
+            .nth(n)
+            .map(|i| i.page);
+        if let Some(page) = page {
+            self.navigate(page, cx);
+        }
+    }
+
+    fn is_active(&self, page: &Page) -> bool {
+        match (&self.stack[0], page) {
+            (Page::Permissions(_), Page::Permissions(_)) => true,
+            (current, page) => current == page,
+        }
+    }
+
+    fn nav_click(
+        &self,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        let this = cx.entity();
+        move |_, _, cx| this.update(cx, |this, cx| this.navigate(page.clone(), cx))
+    }
+
+    /// The 232 px sidebar: brand, grouped pages with counts, account.
+    pub fn sidebar(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.nav_groups(cx);
+        let mut ix = 0;
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(metric::W_SIDEBAR))
+            .h_full()
+            .px_3()
+            .bg(t.bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(metric::H_TOPBAR))
+                    .px_3()
+                    .child(brand(true, t)),
+            );
+        for group in groups {
+            col = col.child(
+                div()
+                    .px_3()
+                    .pt(px(space::S3))
+                    .pb(px(space::S1))
+                    .text_size(px(text::MICRO))
+                    .font_weight(weight::STRONG)
+                    .text_color(t.meta)
+                    .child(group.title),
+            );
+            for item in group.items {
+                let active = self.is_active(&item.page);
+                let hover = t.surface_2;
+                let el = div()
+                    .id(("nav", ix))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(metric::H_NAV_ITEM))
+                    .px_3()
+                    .rounded(px(metric::RADIUS_SM))
+                    .cursor_pointer()
+                    .bg(if active { t.surface_2 } else { clear() })
+                    .text_color(if active { t.fg } else { t.fg_2 })
+                    .text_size(px(text::BASE))
+                    .font_weight(weight::MEDIUM)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(self.nav_click(item.page.clone(), cx))
+                    .children(active.then(|| nav_mark(t, metric::H_NAV_ITEM)))
+                    .child(widgets::icon(
+                        item.icon,
+                        16.,
+                        if active { t.fg } else { t.muted },
+                    ))
+                    .child(div().flex_1().truncate().child(item.label))
+                    .children(item.count.map(|n| widgets::badge(n, t)));
+                let el = widgets::focusable(el, t);
+                col = col.child(match JUMP_KEYS.get(ix) {
+                    Some(keys) => widgets::with_shortcut(el, item.label, keys),
+                    None => widgets::with_tooltip(el, item.label),
+                });
+                ix += 1;
+            }
+        }
+        col.child(div().flex_1()).child(
+            div()
+                .flex_none()
+                .py_3()
+                .border_t_1()
+                .border_color(t.border_soft)
+                .child(self.account_entry(false, t, cx)),
+        )
+    }
+
+    /// The 64 px rail: icons only, count dots, tooltips with label and shortcut.
+    pub fn rail(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.nav_groups(cx);
+        let mut ix = 0;
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .w(px(metric::W_RAIL))
+            .h_full()
+            .px_3()
+            .bg(t.bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .h(px(metric::H_TOPBAR))
+                    .child(brand(false, t)),
+            );
+        for (g, group) in groups.into_iter().enumerate() {
+            if g > 0 {
+                col = col.child(div().flex_none().w(px(24.)).h(px(1.)).my_2().bg(t.border));
+            }
+            for item in group.items {
+                let active = self.is_active(&item.page);
+                let hover = t.surface_2;
+                let el = div()
+                    .id(("rail", ix))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(40.))
+                    .mb(px(space::S1))
+                    .rounded(px(metric::RADIUS_SM))
+                    .cursor_pointer()
+                    .bg(if active { t.surface_2 } else { clear() })
+                    .hover(move |s| s.bg(hover))
+                    .on_click(self.nav_click(item.page.clone(), cx))
+                    .children(active.then(|| nav_mark(t, 40.)))
+                    .child(widgets::icon(
+                        item.icon,
+                        16.,
+                        if active { t.fg } else { t.muted },
+                    ))
+                    .children(item.count.map(|_| {
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .right(px(8.))
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(t.fg_2)
+                    }));
+                let el = widgets::focusable(el, t);
+                col = col.child(match JUMP_KEYS.get(ix) {
+                    Some(keys) => widgets::with_shortcut(el, item.label, keys),
+                    None => widgets::with_tooltip(el, item.label),
+                });
+                ix += 1;
+            }
+        }
+        col.child(div().flex_1()).child(
+            div()
+                .flex_none()
+                .py_3()
+                .child(self.account_entry(true, t, cx)),
+        )
+    }
+
+    /// The 56 px bottom tab bar, with the "More" sheet above it while open.
+    pub fn tab_bar(&mut self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.nav_groups(cx);
+        let find = |label: &str| {
+            groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .find(|i| i.label == label)
+                .map(|i| (i.icon, i.page.clone(), i.count))
+        };
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        for (ix, label) in ["Explore", "Installed", "Updates", "Activity"]
+            .into_iter()
+            .enumerate()
+        {
+            let Some((icon, page, count)) = find(label) else {
+                continue;
+            };
+            let active = !self.more_open && self.is_active(&page);
+            let el = div()
+                .id(("tab", ix))
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .h_full()
+                .cursor_pointer()
+                .text_color(if active { t.fg } else { t.muted })
+                .text_size(px(text::MICRO))
+                .font_weight(weight::MEDIUM)
+                .on_click(self.nav_click(page, cx))
+                .children(active.then(|| tab_mark(t)))
+                .child(
+                    div()
+                        .relative()
+                        .child(widgets::icon(
+                            icon,
+                            18.,
+                            if active { t.fg } else { t.muted },
+                        ))
+                        .children(count.map(|_| {
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-4.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(t.fg_2)
+                        })),
+                )
+                .child(label);
+            tabs.push(widgets::focusable(el, t).into_any_element());
+        }
+        let more_active = self.more_open
+            || matches!(
+                self.stack[0],
+                Page::Curated
+                    | Page::Bookmarks
+                    | Page::Account
+                    | Page::Permissions(_)
+                    | Page::Remotes
+            );
+        let more = div()
+            .id("tab-more")
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .h_full()
+            .cursor_pointer()
+            .text_color(if more_active { t.fg } else { t.muted })
+            .text_size(px(text::MICRO))
+            .font_weight(weight::MEDIUM)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.more_open = !this.more_open;
+                cx.notify();
+            }))
+            .children(more_active.then(|| tab_mark(t)))
+            .child(widgets::icon(
+                "dots",
+                18.,
+                if more_active { t.fg } else { t.muted },
+            ))
+            .child("More");
+        tabs.push(widgets::focusable(more, t).into_any_element());
+        div()
+            .flex()
+            .flex_none()
+            .h(px(metric::H_TABBAR))
+            .w_full()
+            .bg(t.bg)
+            .border_t_1()
+            .border_color(t.border_soft)
+            .children(tabs)
+    }
+
+    /// The sheet behind the "More" tab: the pages that have no tab, and the account.
+    pub fn more_sheet(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let groups = self.nav_groups(cx);
+        let mut sheet = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .p_2()
+            .bg(t.surface)
+            .rounded_t(px(metric::RADIUS_LG))
+            .shadow(t.shadow_dialog.to_vec());
+        let mut entries: Vec<(usize, &'static str, &'static str, Page)> = Vec::new();
+        for item in groups.into_iter().flat_map(|g| g.items) {
+            if !matches!(
+                item.page,
+                Page::Explore | Page::Installed | Page::Updates | Page::Queue
+            ) {
+                entries.push((entries.len(), item.icon, item.label, item.page));
+            }
+        }
+        entries.push((entries.len(), "user", "Account", Page::Account));
+        for (ix, icon, label, page) in entries {
+            let active = self.is_active(&page);
+            let hover = t.surface_2;
+            sheet = sheet.child(widgets::focusable(
+                div()
+                    .id(("more", ix))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(metric::H_CONTROL_TOUCH))
+                    .px_3()
+                    .rounded(px(metric::RADIUS_SM))
+                    .cursor_pointer()
+                    .bg(if active { t.surface_2 } else { clear() })
+                    .text_color(t.fg)
+                    .text_size(px(text::BASE))
+                    .font_weight(weight::MEDIUM)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(self.nav_click(page, cx))
+                    .child(widgets::icon(icon, 16., t.muted))
+                    .child(label),
+                t,
+            ));
+        }
+        div()
+            .id("more-scrim")
+            .absolute()
+            .inset_0()
+            .bottom(px(metric::H_TABBAR))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .bg(t.overlay)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.more_open = false;
+                cx.notify();
+            }))
+            .child(sheet)
+            .into_any_element()
+    }
+
+    /// The 56 px top bar: back, the search field, and the global actions.
+    pub fn top_bar(
+        &mut self,
+        class: WidthClass,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let focused = input::is_focused(&self.search, window, cx);
+        let empty = self.search.read(cx).as_str().is_empty();
+        let mut search = widgets::field_frame(focused, metric::H_SEARCH, t)
+            .min_w_0()
+            .child(widgets::icon("search", 16., t.muted))
+            .child(div().flex_1().min_w_0().child(input::field(
+                "search",
+                &self.search,
+                "Search apps, developers and categories",
+                t,
+            )));
+        if !focused && empty && class != WidthClass::Compact {
+            search = search.child(widgets::kbd("Ctrl F", t));
+        }
+        let search = if class == WidthClass::Compact {
+            search.flex_1()
+        } else {
+            search.w(px(480.))
+        };
+        let back = (self.stack.len() > 1).then(|| {
+            widgets::icon_button("back", "back", "Back", Some("Esc"), t)
+                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+        });
+        let install = widgets::icon_button(
+            "install-file",
+            "file-plus",
+            "Install from file",
+            Some("Ctrl O"),
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.choose_file_to_open(cx)));
+        let refresh = widgets::icon_button("refresh", "refresh", "Refresh", Some("Ctrl R"), t)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(metric::H_TOPBAR))
+            .px(px(class.page_pad()))
+            .bg(t.panel)
+            .children(back)
+            .child(search)
+            .children((class != WidthClass::Compact).then(|| div().flex_1()))
+            .child(install)
+            .child(refresh)
+    }
+
+    /// The banner under the top bar: flatpak missing, else the transient notice. One at a time.
+    pub fn status_banner(
+        &self,
+        class: WidthClass,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pad = class.page_pad();
+        let store = self.store.read(cx);
+        if store.ready && !store.flatpak {
+            let check = widgets::button("flatpak-check", "Check again", Kind::Primary, None, t)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            return Some(
+                widgets::banner(
+                    Tone::Warn,
+                    "Flatpak isn't installed.",
+                    "You can browse the catalog, but installing and updating are off until it is.",
+                    vec![check.into_any_element()],
+                    pad,
+                    t,
+                )
+                .into_any_element(),
+            );
+        }
+        let message = store.notice.clone()?;
+        let dismiss = widgets::button("notice-dismiss", "Dismiss", Kind::Default, None, t)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.notice = None;
+                    cx.notify();
+                });
+            }));
+        Some(
+            widgets::banner(
+                Tone::Danger,
+                &message,
+                "",
+                vec![dismiss.into_any_element()],
+                pad,
+                t,
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Chrome plus page: what the window draws for `class`.
+    pub fn shell(
+        &mut self,
+        class: WidthClass,
+        page: AnyElement,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(t.panel)
+            .child(self.top_bar(class, window, t, cx))
+            .children(self.status_banner(class, t, cx))
+            .child(page);
+        match class {
+            WidthClass::Expanded => div()
+                .flex()
+                .size_full()
+                .child(self.sidebar(t, cx))
+                .child(content)
+                .into_any_element(),
+            WidthClass::Medium => div()
+                .flex()
+                .size_full()
+                .child(self.rail(t, cx))
+                .child(content)
+                .into_any_element(),
+            WidthClass::Compact => div()
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(content)
+                .child(self.tab_bar(t, cx))
+                .children(self.more_open.then(|| self.more_sheet(t, cx)))
+                .into_any_element(),
+        }
+    }
+}
+
+/// The 3×16 accent mark at the window's left edge (the chrome pads 12 px).
+fn nav_mark(t: &Theme, item_h: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(-space::S3))
+        .top(px((item_h - metric::NAV_MARK_H) / 2.))
+        .w(px(metric::NAV_MARK_W))
+        .h(px(metric::NAV_MARK_H))
+        .rounded_full()
+        .bg(t.accent)
+}
+
+/// The 3 px accent bar above the active tab's icon.
+fn tab_mark(t: &Theme) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .w(px(24.))
+                .h(px(metric::NAV_MARK_W))
+                .rounded_b_sm()
+                .bg(t.accent),
+        )
+}

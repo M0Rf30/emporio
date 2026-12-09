@@ -160,7 +160,7 @@ impl Emporio {
                     let button = widgets::button(
                         ("addon-install", ix),
                         "Install",
-                        Kind::Secondary,
+                        Kind::Default,
                         disabled,
                         t,
                     );

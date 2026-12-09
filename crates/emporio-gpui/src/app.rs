@@ -15,28 +15,38 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, PathPromptOptions, Pixels, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, uniform_list,
+    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, Styled, Subscription, Window,
+    actions, div, px, uniform_list,
 };
 
 use crate::{
     explore::Card,
     input::{self, InputState, TextChanged},
-    store::{JobState, Store},
-    theme::Theme,
+    store::Store,
+    theme::{FONT, Theme, WidthClass, metric, text, weight},
     widgets,
 };
 
-actions!(emporio, [Quit, FocusSearch, Back]);
+actions!(emporio, [Quit, FocusSearch, Back, InstallFromFile, Refresh]);
+
+/// Go to the sidebar page at this index (`Ctrl+1` is 0).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = emporio, no_json)]
+pub struct Jump(pub usize);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-f", FocusSearch, Some("Emporio")),
+        KeyBinding::new("ctrl-o", InstallFromFile, Some("Emporio")),
+        KeyBinding::new("ctrl-r", Refresh, Some("Emporio")),
         KeyBinding::new("escape", Back, Some("Emporio")),
         KeyBinding::new("alt-left", Back, Some("Emporio")),
     ]);
+    cx.bind_keys(
+        (1..=9).map(|n| KeyBinding::new(&format!("ctrl-{n}"), Jump(n - 1), Some("Emporio"))),
+    );
 }
 
 #[derive(Clone, PartialEq)]
@@ -64,8 +74,7 @@ pub enum Page {
     App(String),
 }
 
-pub const SIDEBAR_W: f32 = 248.0;
-pub const PAGE_PAD: f32 = 28.0;
+pub const PAGE_PAD: f32 = metric::PAGE_PAD;
 pub const GAP: f32 = 12.0;
 pub const CARD_H: f32 = 88.0;
 const MIN_CARD_W: f32 = 270.0;
@@ -93,6 +102,8 @@ pub struct Emporio {
     pub expanded: HashSet<usize>,
     /// Shown app of each featured carousel, by row index.
     pub carousel: HashMap<usize, usize>,
+    /// The Compact layout's "More" sheet is open.
+    pub more_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,6 +170,7 @@ impl Emporio {
             show_runtimes: false,
             expanded: HashSet::new(),
             carousel: HashMap::new(),
+            more_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -199,8 +211,14 @@ impl Emporio {
             self.store.update(cx, |s, cx| s.reload_favorites(cx));
         }
         self.stack = vec![page];
+        self.more_open = false;
         self.clear_search(cx);
         cx.notify();
+    }
+
+    /// Checks flatpak, installed apps, updates and the catalog again (Ctrl+R).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| s.refresh(cx));
     }
 
     pub fn push(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -321,7 +339,9 @@ impl Emporio {
 
     /// Card columns and card width for the current window width.
     pub fn columns(window: &Window) -> (usize, Pixels) {
-        let avail = f32::from(window.viewport_size().width) - SIDEBAR_W - 2.0 * PAGE_PAD;
+        let avail = f32::from(window.viewport_size().width)
+            - WidthClass::of(window).sidebar()
+            - 2.0 * PAGE_PAD;
         let cols = (((avail + GAP) / (MIN_CARD_W + GAP)).floor() as usize).max(1);
         (cols, px((avail - GAP * (cols - 1) as f32) / cols as f32))
     }
@@ -365,28 +385,14 @@ impl Emporio {
         .into_any_element()
     }
 
-    /// The title row of a page: back button, title, page actions on the right.
+    /// The title row of a page: title and page actions on the right (back is in the top bar).
     pub fn header(
         &self,
         title: &str,
         actions: Vec<AnyElement>,
         t: &Theme,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
-        let back = (self.stack.len() > 1).then(|| {
-            let hover = t.surface_2;
-            div()
-                .id("back")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded_md()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(widgets::icon("back", 18.0, t.fg_2))
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-        });
         div()
             .flex()
             .flex_none()
@@ -394,183 +400,18 @@ impl Emporio {
             .gap_3()
             .h(px(64.0))
             .px(px(PAGE_PAD))
-            .children(back)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(text::XL))
+                    .font_weight(weight::STRONG)
                     .text_color(t.fg)
                     .child(title.to_string()),
             )
             .children(actions)
             .into_any_element()
-    }
-
-    fn nav_item(
-        &self,
-        icon: &'static str,
-        label: &str,
-        page: Page,
-        extra: Option<AnyElement>,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.stack[0] == page;
-        let hover = t.surface_2;
-        div()
-            .id(icon)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .px_3()
-            .py(px(8.0))
-            .rounded_md()
-            .cursor_pointer()
-            .bg(if selected {
-                t.accent_tint
-            } else {
-                gpui::rgba(0)
-            })
-            .text_color(if selected { t.fg } else { t.fg_2 })
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.navigate(page.clone(), cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(widgets::icon(
-                        icon,
-                        18.0,
-                        if selected { t.fg } else { t.muted },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label.to_string()),
-                    )
-                    .children(extra),
-            )
-    }
-
-    fn sidebar(&mut self, window: &Window, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = self.store.read(cx);
-        let updates = store.updates.len();
-        let active = store.jobs.iter().filter(|j| j.active()).count();
-        let running = store.jobs.iter().find_map(|j| match &j.state {
-            JobState::Running { percent, .. } => Some(*percent),
-            _ => None,
-        });
-        let has_curated = store.dist.has_curated();
-        let signed_in = store.accounts.user.is_some();
-        let hint = (store.ready && !store.flatpak)
-            .then_some("flatpak not found: install, update and remove are disabled");
-
-        let focused = input::is_focused(&self.search, window, cx);
-        let search = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(36.0))
-            .px_3()
-            .rounded_md()
-            .bg(t.surface)
-            .border_1()
-            .border_color(if focused { t.accent } else { t.border })
-            .child(widgets::icon("search", 16.0, t.muted))
-            .child(div().flex_1().min_w_0().child(input::field(
-                "search",
-                &self.search,
-                "Search apps",
-                t,
-            )));
-
-        let queue_extra = (active > 0).then(|| widgets::badge(active, t).into_any_element());
-        let mut queue = self
-            .nav_item("queue", "Queue", Page::Queue, queue_extra, t, cx)
-            .into_any_element();
-        if let Some(percent) = running {
-            queue = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(queue)
-                .child(div().px_3().child(widgets::progress(percent, t)))
-                .into_any_element();
-        }
-        let updates_extra = (updates > 0).then(|| widgets::badge(updates, t).into_any_element());
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_1()
-            .w(px(SIDEBAR_W))
-            .h_full()
-            .p_3()
-            .bg(t.bg)
-            .border_r_1()
-            .border_color(t.border)
-            .child(div().pb_3().child(search))
-            .child(self.nav_item("explore", "Explore", Page::Explore, None, t, cx))
-            .children(
-                has_curated
-                    .then(|| self.nav_item("curated", "Curated", Page::Curated, None, t, cx)),
-            )
-            .children(
-                signed_in
-                    .then(|| self.nav_item("bookmark", "Bookmarks", Page::Bookmarks, None, t, cx)),
-            )
-            .child(self.nav_item("installed", "Installed", Page::Installed, None, t, cx))
-            .child(self.nav_item("updates", "Updates", Page::Updates, updates_extra, t, cx))
-            .child(self.nav_item(
-                "shield-check",
-                "Permissions",
-                Page::Permissions(overrides::Target::Global),
-                None,
-                t,
-                cx,
-            ))
-            .child(self.nav_item("package", "Repositories", Page::Remotes, None, t, cx))
-            .child(queue)
-            .child(div().flex_1())
-            .child(self.account_entry(t, cx))
-            .children(hint.map(|h| div().p_2().text_xs().text_color(t.warning).child(h)))
-    }
-
-    fn notice(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let message = self.store.read(cx).notice.clone()?;
-        let hover = t.border;
-        Some(
-            div()
-                .id("notice")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_3()
-                .px(px(PAGE_PAD))
-                .py_2()
-                .bg(t.surface_2)
-                .border_t_1()
-                .border_color(t.border)
-                .text_sm()
-                .text_color(t.error)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(div().flex_1().child(message))
-                .child(widgets::icon("close", 14.0, t.muted))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.store.update(cx, |s, cx| {
-                        s.notice = None;
-                        cx.notify();
-                    });
-                })),
-        )
     }
 }
 
@@ -592,6 +433,8 @@ impl Render for Emporio {
             Page::Permissions(target) => self.render_permissions(&target, &t, cx),
             Page::Remotes => self.render_remotes(&t, cx),
         };
+        let class = WidthClass::of(window);
+        let shell = self.shell(class, page, window, &t, cx);
         div()
             .key_context("Emporio")
             .track_focus(&self.focus)
@@ -599,24 +442,17 @@ impl Render for Emporio {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 input::focus(&this.search, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &InstallFromFile, _, cx| this.choose_file_to_open(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, jump: &Jump, _, cx| this.jump(jump.0, cx)))
             .on_drop(
                 cx.listener(|this, dropped: &ExternalPaths, _, cx| this.open_dropped(dropped, cx)),
             )
-            .flex()
             .size_full()
-            .bg(t.panel)
+            .bg(t.bg)
             .text_color(t.fg)
-            .text_size(px(14.0))
-            .child(self.sidebar(window, &t, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(page)
-                    .children(self.notice(&t, cx)),
-            )
+            .font_family(FONT)
+            .text_size(px(text::BASE))
+            .child(shell)
     }
 }

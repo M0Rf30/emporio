@@ -24,16 +24,16 @@ use crate::{
 fn severity_style(severity: Severity, t: &Theme) -> (&'static str, Rgba) {
     match severity {
         Severity::Low => ("info", t.muted),
-        Severity::Medium => ("warning", t.warning),
-        Severity::High => ("warning", t.error),
+        Severity::Medium => ("warning", t.warn),
+        Severity::High => ("warning", t.danger),
     }
 }
 
 pub(crate) fn rating_style(rating: Rating, t: &Theme) -> (&'static str, Rgba) {
     match rating {
         Rating::Safe => ("shield-check", t.success),
-        Rating::PotentiallyUnsafe => ("warning", t.warning),
-        Rating::Unsafe => ("shield-alert", t.error),
+        Rating::PotentiallyUnsafe => ("warning", t.warn),
+        Rating::Unsafe => ("shield-alert", t.danger),
     }
 }
 
@@ -62,7 +62,7 @@ impl Emporio {
                 widgets::button(
                     "edit-permissions",
                     "Edit permissions",
-                    Kind::Secondary,
+                    Kind::Default,
                     None,
                     t,
                 )
@@ -227,7 +227,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
         list = list.child(
             div()
                 .text_xs()
-                .text_color(t.warning)
+                .text_color(t.warn)
                 .child("Includes changes from Flatpak overrides."),
         );
     }

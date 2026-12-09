@@ -1,44 +1,85 @@
-//! Small building blocks shared by every page: buttons, chips, badges, icons, tooltips.
+//! The design system's building blocks, shared by every page: the tag, buttons, badges,
+//! chips, segmented control, switch, banner, skeletons, empty state, section header, field
+//! frame, icons and tooltips. Colours come from [`Theme`], sizes from [`metric`].
 
-use std::path::PathBuf;
+// The widget set is complete; the screens adopt it one by one. Drop this once they have.
+#![allow(dead_code)]
+
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, AppContext, Div, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, px, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext, Div, ElementId, HighlightStyle,
+    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img,
+    linear_color_stop, linear_gradient, px, relative, rgb_to_hsla, svg,
 };
 
-use crate::theme::Theme;
+use crate::theme::{FONT, FiguresExt, Theme, clear, metric, text, weight};
 
 /// Shown on every action while the `flatpak` binary is missing.
 pub const NO_FLATPAK: &str = "flatpak not found";
 
-struct Tip(SharedString);
+/// `c` with its alpha replaced.
+pub fn alpha(mut c: Rgba, a: f32) -> Rgba {
+    c.alpha = a;
+    c
+}
+
+struct Tip {
+    text: SharedString,
+    keys: Option<SharedString>,
+}
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
         div()
+            .flex()
+            .items_center()
+            .gap_2()
             .px_2()
-            .py_1()
-            .rounded_md()
+            .py(px(5.))
+            .rounded(px(metric::RADIUS_SM))
             .bg(t.surface_2)
-            .border_1()
-            .border_color(t.border)
+            .shadow(t.shadow_pop.to_vec())
+            .font_family(FONT)
             .text_color(t.fg)
-            .text_xs()
-            .child(self.0.clone())
+            .text_size(px(text::XS))
+            .child(self.text.clone())
+            .children(self.keys.clone().map(|k| kbd(k, &t)))
     }
 }
 
 /// Attaches a plain-text tooltip.
 pub fn with_tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text: SharedString = text.into();
-    el.tooltip(move |_, cx: &mut App| cx.new(|_| Tip(text.clone())).into())
+    el.tooltip(move |_, cx: &mut App| {
+        cx.new(|_| Tip {
+            text: text.clone(),
+            keys: None,
+        })
+        .into()
+    })
+}
+
+/// A tooltip that also shows the shortcut as a key cap, e.g. `Ctrl O`.
+pub fn with_shortcut(
+    el: Stateful<Div>,
+    text: impl Into<SharedString>,
+    keys: &'static str,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    el.tooltip(move |_, cx: &mut App| {
+        cx.new(|_| Tip {
+            text: text.clone(),
+            keys: Some(keys.into()),
+        })
+        .into()
+    })
 }
 
 /// A tinted SVG from `assets/icons`.
-pub fn icon(name: &'static str, size: f32, color: gpui::Rgba) -> impl IntoElement {
+pub fn icon(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(size))
@@ -46,123 +87,723 @@ pub fn icon(name: &'static str, size: f32, color: gpui::Rgba) -> impl IntoElemen
         .text_color(color)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// Keyboard focus ring (2 px gap, 2 px `accent_fg`), shown only after keyboard navigation.
+pub fn focusable(el: Stateful<Div>, t: &Theme) -> Stateful<Div> {
+    let ring = t.focus_ring.to_vec();
+    el.focusable().focus_visible(move |s| s.shadow(ring))
+}
+
+/// A semantic state colour pair, always shown with an icon and a word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Success,
+    Warn,
+    Danger,
+    Info,
+}
+
+impl Tone {
+    pub fn color(self, t: &Theme) -> Rgba {
+        match self {
+            Self::Neutral => t.muted,
+            Self::Success => t.success,
+            Self::Warn => t.warn,
+            Self::Danger => t.danger,
+            Self::Info => t.info,
+        }
+    }
+
+    pub fn tint(self, t: &Theme) -> Rgba {
+        match self {
+            Self::Neutral => t.surface_3,
+            Self::Success => t.success_tint,
+            Self::Warn => t.warn_tint,
+            Self::Danger => t.danger_tint,
+            Self::Info => t.info_tint,
+        }
+    }
+
+    /// The icon that goes with the tone in banners.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Neutral | Self::Info => "info",
+            Self::Success => "check",
+            Self::Warn => "warning",
+            Self::Danger => "shield-alert",
+        }
+    }
+}
+
+// ───────────────────────────── the tag ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TagSize {
+    /// 24 high: rows, card footers.
+    Sm,
+    /// 32 high: "Update all", compact app page, dialogs.
+    Md,
+    /// 40 high: app-page header, hero.
+    Lg,
+    /// 40 high, 208 wide: Activity running rows.
+    Xl,
+}
+
+impl TagSize {
+    fn h(self) -> f32 {
+        match self {
+            Self::Sm => metric::TAG_H_SM,
+            Self::Md => metric::TAG_H_MD,
+            Self::Lg | Self::Xl => metric::TAG_H_LG,
+        }
+    }
+
+    fn min_w(self) -> f32 {
+        match self {
+            Self::Sm => metric::TAG_W_SM,
+            Self::Md => metric::TAG_W_MD,
+            Self::Lg => metric::TAG_W_LG,
+            Self::Xl => metric::TAG_W_XL,
+        }
+    }
+
+    fn hole(self) -> f32 {
+        match self {
+            Self::Sm => metric::TAG_HOLE_SM,
+            Self::Md => metric::TAG_HOLE_MD,
+            Self::Lg | Self::Xl => metric::TAG_HOLE_LG,
+        }
+    }
+
+    fn radius(self) -> f32 {
+        match self {
+            Self::Sm => metric::RADIUS_SM,
+            _ => metric::RADIUS_TAG,
+        }
+    }
+
+    fn font(self) -> f32 {
+        match self {
+            Self::Sm => text::XS,
+            _ => text::BASE,
+        }
+    }
+
+    fn icon(self) -> f32 {
+        match self {
+            Self::Sm => 12.,
+            _ => 13.,
+        }
+    }
+
+    /// Fixed width while a job runs: the label only changes its digits.
+    fn ink_width(self, removing: bool) -> f32 {
+        match (self, removing) {
+            (Self::Sm, false) => 64.,
+            (Self::Md, false) => 88.,
+            (Self::Lg, false) => 168.,
+            (Self::Sm, true) => 96.,
+            (Self::Md, true) => 112.,
+            (Self::Lg, true) => 128.,
+            (Self::Xl, _) => metric::TAG_W_XL,
+        }
+    }
+}
+
+/// What an app is, on this machine. When several things are true the order is
+/// Failed > Password > Installing / Removing > Queued > Update > Open > Get;
+/// [`crate::store::Store::tag_state`] applies it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TagState {
+    /// Not installed; `solid` is the one primary tag of a view.
+    Get {
+        solid: bool,
+    },
+    Open,
+    Update {
+        solid: bool,
+    },
+    /// The ink fills the tag to `percent`.
+    Installing {
+        percent: u8,
+        updating: bool,
+    },
+    /// Neutral ink; there is no percentage, so it sits at 40%.
+    Removing,
+    /// Behind other jobs; `position` is 1-based, shown on the xl tag.
+    Queued {
+        position: Option<usize>,
+    },
+    /// Waiting for the polkit prompt.
+    Password,
+    Failed,
+}
+
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+impl TagState {
+    /// Short forms at `Sm`, long forms above; never more than three words.
+    pub fn label(self, size: TagSize) -> String {
+        let small = size == TagSize::Sm;
+        match self {
+            Self::Get { .. } => "Get".into(),
+            Self::Open => "Open".into(),
+            Self::Update { .. } => "Update".into(),
+            Self::Installing { percent, updating } => {
+                if matches!(size, TagSize::Sm | TagSize::Md) {
+                    format!("{percent}%")
+                } else if updating {
+                    format!("Updating {percent}%")
+                } else {
+                    format!("Installing {percent}%")
+                }
+            }
+            Self::Removing => "Removing…".into(),
+            Self::Queued { position } => match position {
+                Some(n) if size == TagSize::Xl => format!("Queued · {}", ordinal(n)),
+                _ => "Queued".into(),
+            },
+            Self::Password if small => "Password".into(),
+            Self::Password => "Waiting for password".into(),
+            Self::Failed => "Retry".into(),
+        }
+    }
+
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Queued { .. } => Some("clock"),
+            Self::Password => Some("lock"),
+            Self::Failed => Some("refresh"),
+            _ => None,
+        }
+    }
+}
+
+/// The tag: a rounded rectangle with a punched hole whose colour is `behind` (the surface it
+/// sits on). The caller attaches `on_click` and, where it helps, a tooltip. With `disabled`
+/// set (no flatpak, no permission) the label stays but fill and accent drop, and the
+/// reason is the tooltip. A running tag ignores `disabled`.
+pub fn tag(
+    id: impl Into<ElementId>,
+    state: TagState,
+    size: TagSize,
+    behind: Rgba,
+    disabled: Option<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let (h, hole, radius) = (size.h(), size.hole(), size.radius());
+    let label = state.label(size);
+    // The label is centred in the area right of the hole.
+    let lead = h / 2. + hole / 2. + 4.;
+    let hole_dot = div()
+        .absolute()
+        .left(px(h / 2. - hole / 2.))
+        .top(px(h / 2. - hole / 2.))
+        .size(px(hole))
+        .rounded_full()
+        .bg(behind);
+
+    let ink = match state {
+        TagState::Installing { percent, .. } => Some((
+            f32::from(percent.min(100)) / 100.,
+            t.accent,
+            t.accent_on,
+            false,
+        )),
+        TagState::Removing => Some((0.4, t.fg_2, t.bg, true)),
+        _ => None,
+    };
+    if let Some((fraction, ink, on_ink, removing)) = ink {
+        let w = size.ink_width(removing);
+        let layer = |color: Rgba| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(w))
+                .h(px(h))
+                .flex()
+                .items_center()
+                .justify_center()
+                .pl(px(lead))
+                .pr(px(8.))
+                .text_color(color)
+                .text_size(px(size.font()))
+                .font_weight(weight::STRONG)
+                .whitespace_nowrap()
+                .num()
+                .child(label.clone())
+        };
+        let outer = div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(t.surface_3)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(fraction))
+                    .bg(ink),
+            )
+            .child(layer(t.fg))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(fraction))
+                    .overflow_hidden()
+                    .child(layer(on_ink)),
+            )
+            .child(hole_dot);
+        return outer;
+    }
+
+    // fill, edge, dashed, text, weight, hover fill, pressed fill
+    let (fill, edge, dashed, fg, wt, hover, pressed) = match state {
+        TagState::Get { solid: true } => (
+            t.accent,
+            clear(),
+            false,
+            t.accent_on,
+            weight::STRONG,
+            t.accent_hover,
+            t.accent_hover,
+        ),
+        TagState::Get { solid: false } => (
+            t.surface_3,
+            clear(),
+            false,
+            t.fg,
+            weight::STRONG,
+            t.surface_2,
+            t.surface,
+        ),
+        TagState::Open => (
+            clear(),
+            t.border_strong,
+            false,
+            t.fg_2,
+            weight::MEDIUM,
+            t.surface_2,
+            t.surface_3,
+        ),
+        TagState::Update { solid: true } => (
+            t.accent,
+            clear(),
+            false,
+            t.accent_on,
+            weight::STRONG,
+            t.accent_hover,
+            t.accent_hover,
+        ),
+        TagState::Update { solid: false } => (
+            t.accent_tint,
+            t.accent,
+            false,
+            t.accent_fg,
+            weight::STRONG,
+            t.accent_tint_2,
+            t.accent_tint,
+        ),
+        TagState::Queued { .. } | TagState::Password => (
+            clear(),
+            t.control_edge,
+            true,
+            t.muted,
+            weight::MEDIUM,
+            t.surface_2,
+            t.surface_3,
+        ),
+        TagState::Failed => (
+            t.danger_tint,
+            t.danger,
+            false,
+            t.danger,
+            weight::STRONG,
+            alpha(t.danger, 0.25),
+            t.danger_tint,
+        ),
+        TagState::Installing { .. } | TagState::Removing => unreachable!("handled above"),
+    };
+    let disabled_now = disabled.is_some();
+    let (fill, edge, dashed, fg, wt) = if disabled_now {
+        (clear(), t.border, false, t.meta, weight::MEDIUM)
+    } else {
+        (fill, edge, dashed, fg, wt)
+    };
+    let mut el = div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h(px(h))
+        .min_w(px(size.min_w()))
+        .pl(px(lead))
+        .pr(px(if size == TagSize::Sm { 8. } else { 12. }))
+        .rounded(px(radius))
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
+        .text_color(fg)
+        .text_size(px(size.font()))
+        .font_weight(wt)
+        .whitespace_nowrap()
+        .num();
+    if dashed {
+        el = el.border_dashed();
+    }
+    if let Some(name) = state.icon() {
+        el = el.child(icon(name, size.icon(), fg));
+    }
+    let el = el.child(label).child(hole_dot);
+    match disabled {
+        Some(reason) => with_tooltip(el, reason),
+        None => focusable(
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed)),
+            t,
+        ),
+    }
+}
+
+// ───────────────────────────── buttons ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Accent fill; at most one per view and never next to a solid tag.
     Primary,
-    Secondary,
+    /// Surface fill with a strong edge.
+    Default,
+    /// No fill.
+    Ghost,
+    /// Default look with danger text; solid danger only in its confirm dialog.
     Danger,
 }
 
-/// A button. With `disabled` set it is dimmed, ignores clicks and shows the reason as a
-/// tooltip; otherwise the caller attaches `on_click`.
+/// A 32 px button. With `disabled` set it shows the reason as a tooltip and ignores clicks;
+/// otherwise the caller attaches `on_click`.
 pub fn button(
-    id: impl Into<gpui::ElementId>,
+    id: impl Into<ElementId>,
     label: &str,
     kind: Kind,
     disabled: Option<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    let (bg, fg, hover) = match kind {
-        Kind::Primary => (t.accent, t.accent_fg, t.accent),
-        Kind::Secondary => (t.surface_2, t.fg, t.border),
-        Kind::Danger => (t.surface_2, t.error, t.border),
+    let (fill, edge, fg, hover, pressed) = match kind {
+        Kind::Primary => (
+            t.accent,
+            clear(),
+            t.accent_on,
+            t.accent_hover,
+            t.accent_hover,
+        ),
+        Kind::Default => (t.surface, t.border_strong, t.fg, t.surface_2, t.surface_3),
+        Kind::Ghost => (clear(), clear(), t.fg_2, t.surface_2, t.surface_3),
+        Kind::Danger => (
+            t.surface,
+            t.border_strong,
+            t.danger,
+            t.surface_2,
+            t.surface_3,
+        ),
     };
     let el = div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .h(px(32.0))
-        .px_4()
-        .rounded_md()
-        .bg(bg)
-        .text_color(fg)
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
+        .h(px(metric::H_CONTROL))
+        .px(px(14.))
+        .rounded(px(metric::RADIUS_SM))
+        .border_1()
+        .whitespace_nowrap()
+        .text_size(px(text::SM))
+        .font_weight(weight::STRONG)
         .child(label.to_string());
     match disabled {
-        Some(reason) => with_tooltip(el.opacity(0.45), reason),
-        None => el.cursor_pointer().hover(move |s| {
-            if kind == Kind::Primary {
-                s.opacity(0.9)
+        Some(reason) => with_tooltip(
+            el.border_color(if kind == Kind::Ghost {
+                clear()
             } else {
-                s.bg(hover)
-            }
-        }),
+                t.border
+            })
+            .text_color(t.meta),
+            reason,
+        ),
+        None => focusable(
+            el.border_color(edge)
+                .bg(fill)
+                .text_color(fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed)),
+            t,
+        ),
     }
 }
 
-/// A pill: category chip or toggle.
+/// A 32 px icon button with a tooltip; `keys` is the shortcut shown in it.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    tip: &str,
+    keys: Option<&'static str>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let (hover, pressed) = (t.surface_2, t.surface_3);
+    let el = focusable(
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(metric::H_CONTROL))
+            .rounded(px(metric::RADIUS_SM))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .child(icon(name, 16., t.muted)),
+        t,
+    );
+    match keys {
+        Some(keys) => with_shortcut(el, tip.to_string(), keys),
+        None => with_tooltip(el, tip.to_string()),
+    }
+}
+
+// ───────────────────────── badges, kbd, chips ─────────────────────────
+
+/// A key cap such as `Ctrl F`.
+pub fn kbd(label: impl Into<SharedString>, t: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(18.))
+        .px(px(5.))
+        .rounded(px(metric::RADIUS_XS))
+        .bg(t.surface_2)
+        .border_1()
+        .border_color(t.control_edge)
+        .text_color(t.muted)
+        .text_size(px(text::MICRO))
+        .mono()
+        .font_weight(weight::MEDIUM)
+        .child(label.into())
+}
+
+/// A neutral count (Installed, Updates, Activity), never accent.
+pub fn badge(n: usize, t: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(px(20.))
+        .h(px(18.))
+        .px(px(6.))
+        .rounded_full()
+        .bg(t.surface_3)
+        .text_color(t.fg_2)
+        .text_size(px(text::MICRO))
+        .mono()
+        .font_weight(weight::MEDIUM)
+        .child(n.to_string())
+}
+
+/// A state badge: tint fill, state colour, optional icon and a word ("From file").
+pub fn status_badge(
+    icon_name: Option<&'static str>,
+    label: &str,
+    tone: Tone,
+    t: &Theme,
+) -> impl IntoElement {
+    let color = tone.color(t);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(18.))
+        .px(px(6.))
+        .rounded(px(metric::RADIUS_XS))
+        .bg(tone.tint(t))
+        .text_color(color)
+        .text_size(px(text::MICRO))
+        .font_weight(weight::MEDIUM)
+        .whitespace_nowrap()
+        .children(icon_name.map(|n| icon(n, 11., color)))
+        .child(label.to_string())
+}
+
+/// A filter chip: 28 high, selected is accent-tinted. The caller attaches `on_click`.
 pub fn chip(
-    id: impl Into<gpui::ElementId>,
+    id: impl Into<ElementId>,
     label: &str,
     count: Option<usize>,
     selected: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    let hover_bg = t.surface_2;
+    let (hover, pressed) = (t.surface_2, t.surface_3);
     let mut el = div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap_2()
-        .h(px(30.0))
+        .h(px(metric::H_CONTROL_SM))
         .px_3()
         .rounded_full()
         .border_1()
-        .border_color(if selected { t.accent } else { t.border })
+        .border_color(if selected { t.accent } else { t.control_edge })
         .bg(if selected { t.accent_tint } else { t.surface })
-        .text_sm()
-        .text_color(t.fg_2)
+        .text_size(px(text::SM))
+        .font_weight(weight::MEDIUM)
+        .text_color(if selected { t.accent_fg } else { t.fg_2 })
+        .whitespace_nowrap()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .child(label.to_string());
-    if let Some(n) = count {
-        el = el.child(div().text_xs().text_color(t.muted).child(n.to_string()));
+    if !selected {
+        el = el
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed));
     }
-    el
+    if let Some(n) = count {
+        el = el.child(
+            div()
+                .text_size(px(text::XS))
+                .text_color(if selected { t.accent_fg } else { t.muted })
+                .num()
+                .child(n.to_string()),
+        );
+    }
+    focusable(el, t)
 }
 
-/// An on/off switch; the caller attaches `on_click`.
-pub fn switch(id: impl Into<gpui::ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
-    let track = div()
+/// A segmented control (Apps | Runtimes): `on_select` gets the index of the clicked option.
+pub fn segmented(
+    id: &'static str,
+    options: &[&str],
+    selected: usize,
+    t: &Theme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = Rc::new(on_select);
+    let (hover, track) = (t.surface_2, t.surface);
+    div()
         .flex()
         .flex_none()
         .items_center()
-        .w(px(40.0))
-        .h(px(22.0))
-        .p(px(3.0))
-        .rounded_full()
-        .bg(if on { t.accent } else { t.surface_2 })
+        .gap(px(2.))
+        .p(px(2.))
+        .h(px(metric::H_CONTROL))
+        .rounded(px(metric::RADIUS_SM))
+        .bg(track)
         .border_1()
-        .border_color(if on { t.accent } else { t.border })
-        .cursor_pointer();
-    let track = if on { track.justify_end() } else { track };
-    track
-        .id(id)
-        .child(
-            div()
-                .size(px(14.0))
-                .rounded_full()
-                .bg(if on { t.accent_fg } else { t.muted }),
-        )
+        .border_color(t.border)
+        .children(options.iter().enumerate().map(|(ix, label)| {
+            let on = ix == selected;
+            let on_select = on_select.clone();
+            let seg = div()
+                .id((id, ix))
+                .flex()
+                .items_center()
+                .h_full()
+                .px_3()
+                .rounded(px(metric::RADIUS_XS))
+                .text_size(px(text::SM))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .on_click(move |_, window, cx| on_select(ix, window, cx))
+                .child(label.to_string());
+            let seg = if on {
+                seg.bg(t.surface_3)
+                    .text_color(t.fg)
+                    .font_weight(weight::STRONG)
+            } else {
+                seg.text_color(t.muted)
+                    .font_weight(weight::MEDIUM)
+                    .hover(move |s| s.bg(hover))
+            };
+            focusable(seg, t)
+        }))
 }
 
-/// A small filled counter, e.g. the number of pending updates.
-pub fn badge(n: usize, t: &Theme) -> impl IntoElement {
-    div()
+// ───────────────────────── switch, checkbox, progress ─────────────────────────
+
+/// A 28×16 switch; the caller attaches `on_click`.
+pub fn switch(id: impl Into<ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
+    let track = div()
+        .id(id)
         .flex()
+        .flex_none()
+        .items_center()
+        .w(px(28.))
+        .h(px(16.))
+        .p(px(1.))
+        .rounded_full()
+        .border_1()
+        .border_color(if on { t.accent } else { t.control_edge })
+        .bg(if on { t.accent } else { t.surface_3 })
+        .cursor_pointer();
+    let track = if on { track.justify_end() } else { track };
+    focusable(
+        track.child(
+            div()
+                .size(px(12.))
+                .rounded_full()
+                .bg(if on { t.accent_on } else { t.muted }),
+        ),
+        t,
+    )
+}
+
+/// A 16 px checkbox; the caller attaches `on_click`.
+pub fn checkbox(id: impl Into<ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .min_w(px(20.0))
-        .h(px(18.0))
-        .px(px(6.0))
-        .rounded_full()
-        .bg(t.accent)
-        .text_color(t.accent_fg)
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(n.to_string())
+        .size(px(16.))
+        .rounded(px(metric::RADIUS_XS))
+        .border_1()
+        .border_color(if on { t.accent } else { t.control_edge })
+        .bg(if on { t.accent } else { clear() })
+        .cursor_pointer();
+    focusable(
+        if on {
+            el.child(icon("check", 12., t.accent_on))
+        } else {
+            el
+        },
+        t,
+    )
 }
 
 /// A thin horizontal progress bar; `percent` of `None` draws it empty.
@@ -172,42 +813,267 @@ pub fn progress(percent: Option<u8>, t: &Theme) -> impl IntoElement {
         .w_full()
         .h(px(4.0))
         .rounded_full()
-        .bg(t.surface_2)
+        .bg(t.surface_3)
         .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative(p))
-                .rounded_full()
-                .bg(t.accent),
-        )
+        .child(div().h_full().w(relative(p)).rounded_full().bg(t.accent))
 }
 
-/// An app icon: the image when `path` is known, else a rounded tile with the name's initial.
-pub fn app_icon(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyElement {
+// ───────────────────────── banner, empty state, headers ─────────────────────────
+
+/// A banner: state tint, icon, a bold lead sentence plus one explanatory sentence, and the
+/// actions on the right. One at a time, directly under the top bar. `pad` is the page padding.
+pub fn banner(
+    tone: Tone,
+    lead: &str,
+    body: &str,
+    actions: Vec<AnyElement>,
+    pad: f32,
+    t: &Theme,
+) -> Div {
+    let color = tone.color(t);
+    let full = if body.is_empty() {
+        lead.to_string()
+    } else {
+        format!("{lead} {body}")
+    };
+    let bold = HighlightStyle {
+        color: Some(rgb_to_hsla(t.fg)),
+        font_weight: Some(weight::STRONG),
+        ..Default::default()
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_3()
+        .min_h(px(48.))
+        .px(px(pad))
+        .py_2()
+        .bg(tone.tint(t))
+        .border_b_1()
+        .border_color(t.border_soft)
+        .text_size(px(text::BASE))
+        .text_color(t.fg_2)
+        .child(icon(tone.icon(), 20., color))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(StyledText::new(full).with_highlights([(0..lead.len(), bold)])),
+        )
+        .children(actions)
+}
+
+/// What is empty and what to do about it: a 64 px outline icon, a sentence, a hint, an action.
+pub fn empty_state(
+    icon_name: &'static str,
+    title: &str,
+    hint: &str,
+    action: Option<AnyElement>,
+    t: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_3()
+        .py(px(metric::ICON_LG))
+        .px_4()
+        .text_center()
+        .child(icon(icon_name, 64., t.meta))
+        .child(
+            div()
+                .text_size(px(text::LG))
+                .font_weight(weight::STRONG)
+                .text_color(t.fg)
+                .child(title.to_string()),
+        )
+        .children((!hint.is_empty()).then(|| {
+            div()
+                .max_w(px(metric::MEASURE))
+                .text_size(px(text::BASE))
+                .text_color(t.muted)
+                .child(hint.to_string())
+        }))
+        .children(action.map(|a| div().pt_2().child(a)))
+}
+
+/// A shelf title (20/600) with an optional trailing element such as [`see_all`].
+pub fn section_header(title: &str, trailing: Option<AnyElement>, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_3()
+        .h(px(metric::H_CONTROL))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(section_title(title, t)),
+        )
+        .children(trailing)
+}
+
+/// The "See all ›" ghost link of a section header; the caller attaches `on_click`.
+pub fn see_all(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
+    let hover = t.surface_2;
+    focusable(
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h(px(metric::H_CONTROL_SM))
+            .px_2()
+            .rounded(px(metric::RADIUS_SM))
+            .text_size(px(text::SM))
+            .font_weight(weight::MEDIUM)
+            .text_color(t.fg_2)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child("See all")
+            .child(icon("chevron-right", 14., t.muted)),
+        t,
+    )
+}
+
+pub fn section_title(title: &str, t: &Theme) -> impl IntoElement {
+    div()
+        .text_size(px(text::LG))
+        .font_weight(weight::STRONG)
+        .text_color(t.fg)
+        .child(title.to_string())
+}
+
+/// The frame of a text field: `surface` fill, `control-edge` (accent and the ring while
+/// focused). Put an icon and `input::field` inside.
+pub fn field_frame(focused: bool, height: f32, t: &Theme) -> Div {
+    let el = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(height))
+        .px_3()
+        .rounded(px(metric::RADIUS_SM))
+        .bg(t.surface)
+        .border_1()
+        .border_color(if focused { t.accent_fg } else { t.control_edge });
+    if focused {
+        el.shadow(t.focus_ring.to_vec())
+    } else {
+        el
+    }
+}
+
+// ───────────────────────────── skeletons ─────────────────────────────
+
+/// A loading block with the geometry of what it stands for; a crest of `skeleton_hi` sweeps
+/// across every 1.4 s (still under reduced motion).
+pub fn skeleton(
+    id: impl Into<ElementId>,
+    width: impl Into<Length>,
+    height: f32,
+    radius: f32,
+    t: &Theme,
+) -> Div {
+    let width: Length = width.into();
+    let (base, hi) = (t.skeleton, t.skeleton_hi);
+    let faded = alpha(hi, 0.0);
+    let crest = div()
+        .absolute()
+        .top_0()
+        .h_full()
+        .w(relative(0.5))
+        .flex()
+        .child(div().h_full().flex_1().bg(linear_gradient(
+            90.,
+            linear_color_stop(faded, 0.),
+            linear_color_stop(hi, 1.),
+        )))
+        .child(div().h_full().flex_1().bg(linear_gradient(
+            90.,
+            linear_color_stop(hi, 0.),
+            linear_color_stop(faded, 1.),
+        )))
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(1400)).repeat(),
+            |el, d| el.left(relative(-0.5 + 1.5 * d)),
+        );
+    div()
+        .relative()
+        .flex_none()
+        .w(width)
+        .h(px(height))
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(base)
+        .child(crest)
+}
+
+/// A skeleton tag: a block of the tag's size with the hole cut in the `behind` colour.
+pub fn skeleton_tag(id: impl Into<ElementId>, size: TagSize, behind: Rgba, t: &Theme) -> Div {
+    let (h, hole) = (size.h(), size.hole());
+    skeleton(id, px(size.min_w()), h, size.radius(), t).child(
+        div()
+            .absolute()
+            .left(px(h / 2. - hole / 2.))
+            .top(px(h / 2. - hole / 2.))
+            .size(px(hole))
+            .rounded_full()
+            .bg(behind),
+    )
+}
+
+/// A list row while loading: icon square, two text bars (60% and 35%) and a tag block.
+pub fn skeleton_row(ix: usize, behind: Rgba, t: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .h(px(metric::H_ROW_APP))
+        .child(skeleton(
+            ("sk-icon", ix),
+            px(metric::ICON_SM),
+            metric::ICON_SM,
+            metric::ICON_SM * metric::RADIUS_ICON,
+            t,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .child(skeleton(("sk-name", ix), relative(0.6), 12., 4., t))
+                .child(skeleton(("sk-sub", ix), relative(0.35), 10., 4., t)),
+        )
+        .child(skeleton_tag(("sk-tag", ix), TagSize::Sm, behind, t))
+}
+
+// ───────────────────────────── icons and avatars ─────────────────────────────
+
+/// An app icon: the image when `path` is known, else the flat `art` placeholder with a glyph.
+pub fn app_icon(path: Option<PathBuf>, _name: &str, size: f32, t: &Theme) -> AnyElement {
     let tile = div()
         .size(px(size))
         .flex_none()
-        .rounded(px(size * 0.2))
+        .rounded(px(size * metric::RADIUS_ICON))
         .overflow_hidden();
     match path {
         Some(path) => tile
             .child(img(path).size_full().object_fit(ObjectFit::Contain))
             .into_any_element(),
         None => tile
-            .bg(t.surface_2)
+            .bg(t.art)
             .flex()
             .items_center()
             .justify_center()
-            .text_color(t.muted)
-            .text_size(px(size * 0.42))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                name.chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_default(),
-            )
+            .child(icon("package", size * 0.5, t.art_fg))
             .into_any_element(),
     }
 }
@@ -230,7 +1096,7 @@ pub fn avatar(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyEle
             .justify_center()
             .text_color(t.fg_2)
             .text_size(px(size * 0.45))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(weight::STRONG)
             .child(
                 name.chars()
                     .next()
@@ -239,14 +1105,6 @@ pub fn avatar(path: Option<PathBuf>, name: &str, size: f32, t: &Theme) -> AnyEle
             )
             .into_any_element(),
     }
-}
-
-pub fn section_title(text: &str, t: &Theme) -> impl IntoElement {
-    div()
-        .text_lg()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.fg)
-        .child(text.to_string())
 }
 
 /// A quiet one-line message in the muted colour.
@@ -282,4 +1140,50 @@ pub fn date(unix: i64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinals() {
+        let got: Vec<_> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 103].map(ordinal).into();
+        assert_eq!(
+            got,
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd"
+            ]
+        );
+    }
+
+    #[test]
+    fn tag_labels_grow_with_size() {
+        let s = TagState::Installing {
+            percent: 42,
+            updating: true,
+        };
+        assert_eq!(s.label(TagSize::Sm), "42%");
+        assert_eq!(s.label(TagSize::Md), "42%");
+        assert_eq!(s.label(TagSize::Lg), "Updating 42%");
+        assert_eq!(TagState::Password.label(TagSize::Sm), "Password");
+        assert_eq!(
+            TagState::Password.label(TagSize::Md),
+            "Waiting for password"
+        );
+        assert_eq!(
+            TagState::Queued { position: Some(3) }.label(TagSize::Xl),
+            "Queued · 3rd"
+        );
+        assert_eq!(
+            TagState::Queued { position: Some(3) }.label(TagSize::Sm),
+            "Queued"
+        );
+    }
+
+    #[test]
+    fn date_formats_civil_days() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(1_796_774_400), "2026-12-09");
+    }
 }

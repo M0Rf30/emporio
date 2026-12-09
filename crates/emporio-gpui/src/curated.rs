@@ -66,7 +66,7 @@ impl Emporio {
             body = body.child(
                 div()
                     .text_sm()
-                    .text_color(t.warning)
+                    .text_color(t.warn)
                     .child(format!("{}: {error}", path.display())),
             );
         }
@@ -211,7 +211,7 @@ impl Emporio {
         if let Some(r) = store.installed_app(&app.id) {
             let (id, scope) = (app.id.clone(), r.scope);
             return Some(
-                widgets::button(("tile-open", key), "Open", Kind::Secondary, blocked, t)
+                widgets::button(("tile-open", key), "Open", Kind::Default, blocked, t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
                     }))
@@ -340,7 +340,7 @@ impl Emporio {
             let targets: Vec<Arc<App>> = apps.iter().take(shown).flatten().cloned().collect();
             let blocked = self.blocked(cx);
             header = header.child(
-                widgets::button(("bulk", ix), "Install all", Kind::Secondary, blocked, t).on_click(
+                widgets::button(("bulk", ix), "Install all", Kind::Default, blocked, t).on_click(
                     cx.listener(move |this, _, _, cx| {
                         for app in &targets {
                             let target = {

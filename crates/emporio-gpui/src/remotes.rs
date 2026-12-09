@@ -209,7 +209,7 @@ impl Emporio {
                 widgets::button(
                     SharedString::from(format!("remote-rm-cancel-{key}-{ix}")),
                     "Cancel",
-                    Kind::Secondary,
+                    Kind::Default,
                     None,
                     t,
                 )

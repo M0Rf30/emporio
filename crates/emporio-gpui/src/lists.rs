@@ -192,7 +192,7 @@ impl Emporio {
         let from_file = widgets::button(
             "install-file",
             "Install from file…",
-            Kind::Secondary,
+            Kind::Default,
             blocked.clone(),
             t,
         )
@@ -257,7 +257,7 @@ impl Emporio {
                 if r.kind == RefKind::App {
                     let (id, scope) = (r.id.clone(), r.scope);
                     right.push(
-                        widgets::button(("open", ix), "Open", Kind::Secondary, blocked.clone(), t)
+                        widgets::button(("open", ix), "Open", Kind::Default, blocked.clone(), t)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.launch(&id, scope, cx))
                             }))
@@ -265,18 +265,12 @@ impl Emporio {
                     );
                     let id = r.id.clone();
                     right.push(
-                        widgets::button(
-                            ("permissions", ix),
-                            "Permissions",
-                            Kind::Secondary,
-                            None,
-                            t,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_permissions(Target::App(id.clone()), cx)
-                        }))
-                        .into_any_element(),
+                        widgets::button(("permissions", ix), "Permissions", Kind::Default, None, t)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_permissions(Target::App(id.clone()), cx)
+                            }))
+                            .into_any_element(),
                     );
                 }
                 let (id, branch, scope, title) = (
@@ -339,7 +333,7 @@ impl Emporio {
                 } else {
                     "Check again"
                 },
-                Kind::Secondary,
+                Kind::Default,
                 blocked
                     .clone()
                     .or(checking.then(|| "Already checking".into())),
@@ -393,7 +387,7 @@ impl Emporio {
             let button = widgets::button(
                 ("update", ix),
                 "Update",
-                Kind::Secondary,
+                Kind::Default,
                 blocked
                     .clone()
                     .or(busy[ix].then(|| "Already queued".into())),
@@ -450,14 +444,14 @@ impl Emporio {
         let mut actions = Vec::new();
         if any_finished {
             actions.push(
-                widgets::button("clear", "Clear finished", Kind::Secondary, None, t)
+                widgets::button("clear", "Clear finished", Kind::Default, None, t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.clear_finished(cx))
                     }))
                     .into_any_element(),
             );
         }
-        let header = self.header("Queue", actions, t, cx);
+        let header = self.header("Activity", actions, t, cx);
 
         let mut body = list();
         if rows.is_empty() {
@@ -479,7 +473,7 @@ impl Emporio {
                     .child(title),
             );
             let color = match state {
-                JobState::Failed(_) => t.error,
+                JobState::Failed(_) => t.danger,
                 JobState::Done => t.success,
                 _ => t.muted,
             };
@@ -500,7 +494,7 @@ impl Emporio {
                 .child(info);
             if matches!(state, JobState::Queued | JobState::Running { .. }) {
                 item = item.child(
-                    widgets::button(("cancel", ix), "Cancel", Kind::Secondary, None, t).on_click(
+                    widgets::button(("cancel", ix), "Cancel", Kind::Default, None, t).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.store.update(cx, |s, cx| s.cancel(id, cx))
                         }),
