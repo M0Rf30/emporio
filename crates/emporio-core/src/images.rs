@@ -32,10 +32,12 @@ impl Default for ImageCache {
 }
 
 /// Stable 64-bit FNV-1a, so file names survive restarts and toolchain upgrades.
-pub(crate) fn fnv1a(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    })
+pub(crate) fn fnv1a(data: impl AsRef<[u8]>) -> u64 {
+    data.as_ref()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
 }
 
 /// `<fnv hex>.<ext>`; the extension comes from the URL path when it looks like one.

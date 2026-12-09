@@ -298,27 +298,46 @@ impl Emporio {
         let target = store
             .install_target(app)
             .map(|(scope, remote)| (scope, remote.to_string()));
-        let from_ref = store.refs.get(&app.id).cloned();
+        // Opened from a file: a bundle, else a flatpakref.
+        let from_file = store
+            .bundles
+            .get(&app.id)
+            .map(|loaded| Op::InstallBundle {
+                file: loaded.file.clone(),
+                id: app.id.clone(),
+                scope: Scope::User,
+            })
+            .or_else(|| {
+                store.refs.get(&app.id).map(|loaded| Op::InstallRef {
+                    file: loaded.file.clone(),
+                    id: app.id.clone(),
+                    scope: Scope::User,
+                })
+            });
+        let origin_note = installed.as_ref().and_then(|r| store.origin_notice(r));
+        // A file-installed app can be replaced by the remote's build, which then updates.
+        let reinstall = installed
+            .as_ref()
+            .filter(|_| origin_note.is_some())
+            .and_then(|r| {
+                let remote = store.reinstall_target(r)?;
+                let title = remote.title.clone().unwrap_or_else(|| remote.name.clone());
+                Some((remote.name.clone(), title, r.clone()))
+            });
         let mut row = div().flex().items_center().gap_3();
-        match (installed, from_ref) {
-            // Opened from a flatpakref: install from the file, which brings its own remotes.
-            (None, Some(loaded)) => {
-                let (id, title) = (app.id.clone(), format!("Installing {}", app.name));
+        match (installed, from_file) {
+            // Install from the file, which brings its own remotes.
+            (None, Some(op)) => {
+                let title = format!("Installing {}", app.name);
                 row = row.child(
-                    widgets::button("install", "Install", Kind::Primary, blocked, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let op = Op::InstallRef {
-                                file: loaded.file.clone(),
-                                id: id.clone(),
-                                scope: Scope::User,
-                            };
-                            this.enqueue(op, title.clone(), cx);
-                        }),
-                    ),
+                    widgets::button("install", "Install", Kind::Primary, blocked.clone(), t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.enqueue(op.clone(), title.clone(), cx);
+                        })),
                 );
             }
             (None, None) => {
-                let disabled = blocked.or_else(|| {
+                let disabled = blocked.clone().or_else(|| {
                     target.is_none().then(|| {
                         SharedString::from(format!("The remote “{}” is not configured", app.remote))
                     })
@@ -382,7 +401,7 @@ impl Emporio {
                     format!("Removing {}", app.name),
                 );
                 row = row.child(
-                    widgets::button("remove", "Remove", Kind::Danger, blocked, t).on_click(
+                    widgets::button("remove", "Remove", Kind::Danger, blocked.clone(), t).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.enqueue(
                                 Op::Uninstall {
@@ -398,7 +417,42 @@ impl Emporio {
                 );
             }
         }
-        row.into_any_element()
+        let Some(note) = origin_note else {
+            return row.into_any_element();
+        };
+        let mut notice = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_sm().text_color(t.warning).child(note));
+        if let Some((remote, title, r)) = reinstall {
+            let job_title = format!("Reinstalling {}", app.name);
+            notice = notice.child(
+                widgets::button(
+                    "reinstall",
+                    &format!("Get updates from {title}"),
+                    Kind::Secondary,
+                    blocked,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let op = Op::Reinstall {
+                        remote: remote.clone(),
+                        id: r.id.clone(),
+                        branch: r.branch.clone(),
+                        scope: r.scope,
+                    };
+                    this.enqueue(op, job_title.clone(), cx);
+                })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(row)
+            .child(notice)
+            .into_any_element()
     }
 
     fn screenshots(

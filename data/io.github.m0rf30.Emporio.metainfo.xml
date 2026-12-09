@@ -21,7 +21,7 @@
       <li>Install, update and remove apps in the user or system installation</li>
       <li>Change the permissions of installed apps, and see what an update newly asks for</li>
       <li>Add, switch off and remove Flatpak repositories</li>
-      <li>Open .flatpakref files and flatpak+https links</li>
+      <li>Open .flatpakref files, .flatpak bundles and flatpak+https links</li>
       <li>GNOME Shell search provider and update notifications</li>
       <li>Distributor configuration with blocklists and a curated page, compatible with Bazaar</li>
     </ul>

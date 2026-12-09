@@ -12,6 +12,7 @@ use std::{
 use emporio_core::{
     App, InstalledRef, Scope,
     addons::ExtensionPoint,
+    bundle,
     flathub::Flathub,
     permissions,
     safety::{self, Safety},
@@ -42,6 +43,8 @@ pub struct Details {
     local: HashMap<DeployKey, Load<Arc<AppInfo>>>,
     disk: HashMap<DeployKey, Load<u64>>,
     failed_at: HashMap<String, Instant>,
+    /// Apps of opened bundle files, read from the file's own metadata.
+    bundle: HashMap<String, Arc<AppInfo>>,
     /// Sections the user expanded on the app page (`safety:<id>`, `addons:<id>`).
     open: HashSet<String>,
 }
@@ -54,12 +57,28 @@ impl Default for Details {
             local: HashMap::new(),
             disk: HashMap::new(),
             failed_at: HashMap::new(),
+            bundle: HashMap::new(),
             open: HashSet::new(),
         }
     }
 }
 
+/// What a bundle file's metadata declares: permissions and add-on points, no sizes.
+pub fn bundle_info(bundle: &bundle::Bundle) -> AppInfo {
+    let meta = permissions::from_metadata(&bundle.metadata);
+    AppInfo {
+        safety: safety::classify(&bundle.id, &meta.permissions),
+        extensions: meta.extensions,
+        download_size: None,
+        installed_size: None,
+    }
+}
+
 impl Details {
+    pub fn set_bundle_info(&mut self, id: &str, info: Arc<AppInfo>) {
+        self.bundle.insert(id.to_string(), info);
+    }
+
     pub fn is_open(&self, key: &str) -> bool {
         self.open.contains(key)
     }
@@ -87,6 +106,11 @@ impl Store {
     pub fn app_info(&mut self, app: &App, cx: &mut Context<Self>) -> Option<Load<Arc<AppInfo>>> {
         if let Some(installed) = self.installed_app(&app.id).cloned() {
             return Some(self.local_info(installed, cx));
+        }
+        if self.bundles.contains_key(&app.id)
+            && let Some(info) = self.details.bundle.get(&app.id)
+        {
+            return Some(Load::Ready(info.clone()));
         }
         (app.remote == "flathub").then(|| self.remote_info(&app.id, cx))
     }

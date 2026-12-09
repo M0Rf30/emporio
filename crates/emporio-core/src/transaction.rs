@@ -39,6 +39,21 @@ pub enum Op {
         id: String,
         scope: Scope,
     },
+    /// `flatpak install --bundle <file>` for a `.flatpak` single-file bundle; `id` is the
+    /// bundle's app id. The origin it records has no URL, so the app gets no updates.
+    InstallBundle {
+        file: PathBuf,
+        id: String,
+        scope: Scope,
+    },
+    /// `flatpak install --reinstall <remote> <id>//<branch>`: replaces an installed app (one
+    /// from a bundle file, say) with the remote's build, keeping its data.
+    Reinstall {
+        remote: String,
+        id: String,
+        branch: String,
+        scope: Scope,
+    },
     /// An add-on: `flatpak install <remote> runtime/<id>/<arch>/<branch>`.
     InstallRuntime {
         remote: String,
@@ -285,6 +300,30 @@ fn argv(op: &Op) -> Vec<String> {
                 scope_flag(*scope).into(),
                 "--from".into(),
                 file.to_string_lossy().into_owned(),
+            ]
+        }
+        Op::InstallBundle { file, scope, .. } => {
+            vec![
+                "install".into(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                "--bundle".into(),
+                file.to_string_lossy().into_owned(),
+            ]
+        }
+        Op::Reinstall {
+            remote,
+            id,
+            branch,
+            scope,
+        } => {
+            vec![
+                "install".into(),
+                "-y".into(),
+                "--reinstall".into(),
+                scope_flag(*scope).into(),
+                remote.clone(),
+                format!("{id}//{branch}"),
             ]
         }
         Op::Uninstall { id, branch, scope } => {
@@ -714,6 +753,28 @@ mod tests {
         }));
     }
 
+    /// `flatpak install -y --user --bundle --no-deps <file>` (flatpak 1.18.6): a bundle is
+    /// local, so one `Installing…` step and no bars.
+    #[test]
+    fn real_bundle_install_output() {
+        let text = include_str!("../tests/fixtures/install-user-bundle.txt");
+        let events: Vec<Event> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(parse_line)
+            .collect();
+        let steps: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, Event::Step { .. }))
+            .collect();
+        assert_eq!(steps, [&step(1, 1, "Installing…")]);
+        assert!(!events.iter().any(|e| matches!(e, Event::Progress { .. })));
+        assert_eq!(
+            events.last(),
+            Some(&Event::Log("Installation complete.".into()))
+        );
+    }
+
     /// `flatpak update -y --user <id>`: `Updating…`, bars, then `Updates complete.`.
     #[test]
     fn real_update_output() {
@@ -796,6 +857,32 @@ mod tests {
         assert_eq!(
             argv(&from),
             ["install", "-y", "--user", "--from", "/tmp/gimp.flatpakref"]
+        );
+        let bundle = Op::InstallBundle {
+            file: "/tmp/orf.flatpak".into(),
+            id: "io.github.m0rf30.Orf".into(),
+            scope: Scope::System,
+        };
+        assert_eq!(
+            argv(&bundle),
+            ["install", "-y", "--system", "--bundle", "/tmp/orf.flatpak"]
+        );
+        let reinstall = Op::Reinstall {
+            remote: "flathub".into(),
+            id: "io.github.m0rf30.Orf".into(),
+            branch: "stable".into(),
+            scope: Scope::System,
+        };
+        assert_eq!(
+            argv(&reinstall),
+            [
+                "install",
+                "-y",
+                "--reinstall",
+                "--system",
+                "flathub",
+                "io.github.m0rf30.Orf//stable"
+            ]
         );
         let addon = Op::InstallRuntime {
             remote: "flathub".into(),

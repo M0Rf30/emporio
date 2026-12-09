@@ -14,6 +14,8 @@
 //! - [`config`]: distributor configuration in Bazaar's formats (blocklists, curated page,
 //!   EOL overrides) and file watching.
 //! - [`flatpakref`]: `.flatpakref` files and the URIs (`flatpak+https:`, paths) that name them.
+//! - [`bundle`]: `.flatpak` single-file bundles: the app's id, branch, appstream data and metadata
+//!   read from the file's header.
 //! - [`provider`]: the result sets of GNOME Shell's search provider, from the catalog and blocklists.
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`images`]: a disk cache for remote icons and screenshots.
@@ -23,6 +25,7 @@
 pub mod account;
 pub mod addons;
 pub mod appstream;
+pub mod bundle;
 pub mod config;
 pub mod flathub;
 pub mod flatpakref;

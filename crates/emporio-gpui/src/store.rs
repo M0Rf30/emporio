@@ -11,7 +11,8 @@ use std::{
 
 use emporio_core::{
     App, Icon, Installation, InstalledRef, RefKind, Remote, Scope, Update,
-    appstream::Catalog,
+    appstream::{self, Catalog},
+    bundle,
     config::{
         Distribution, Environment,
         curated::{self, Article, Location},
@@ -33,12 +34,22 @@ use crate::daemon::Handle;
 const KEEP_FINISHED: usize = 30;
 /// Hits fetched for each Explore section.
 const SECTION_SIZE: u32 = 12;
+/// How long `.changed` stays untouched before an installation change is acted on: one flatpak
+/// command touches it several times.
+const INSTALLATION_QUIET: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// What [`Store::open_ref`] read from a file.
+enum Opened {
+    Ref(Arc<Loaded>),
+    /// The bundle and what its metadata says about permissions.
+    Bundle(Arc<bundle::Loaded>, Arc<crate::details::AppInfo>),
 }
 
 pub struct Section {
@@ -85,6 +96,8 @@ impl Job {
         match &self.op {
             Op::Install { id: i, .. }
             | Op::InstallRef { id: i, .. }
+            | Op::InstallBundle { id: i, .. }
+            | Op::Reinstall { id: i, .. }
             | Op::InstallRuntime { id: i, .. }
             | Op::Uninstall { id: i, .. } => i == id,
             Op::Update { ids, .. } => ids.iter().any(|i| i == id),
@@ -101,8 +114,10 @@ pub struct Store {
     /// Main categories with app counts, most populated first.
     pub categories: Vec<(String, usize)>,
     pub installed: Vec<InstalledRef>,
-    /// Installed apps described by their exported `.desktop` file, for those the catalog lacks.
+    /// Installed apps the catalog lacks, described by what their deploy ships.
     local: HashMap<String, App>,
+    /// Bumped by each [`Store::refresh_local`], so a slow older one is dropped.
+    local_generation: u64,
     pub updates: Vec<Update>,
     pub updates_checking: bool,
     /// A reload was requested while one was running.
@@ -118,6 +133,9 @@ pub struct Store {
     pub feeds: HashMap<Location, Load<Arc<Vec<Article>>>>,
     watcher: Option<Watcher>,
     reload_tx: mpsc::UnboundedSender<()>,
+    /// Watches the installations' `.changed` files (the paths are kept to tell when they differ).
+    installations_watcher: Option<(Vec<PathBuf>, Watcher)>,
+    installations_tx: mpsc::UnboundedSender<()>,
     /// Installations, installed refs and `flatpak` availability are known.
     pub ready: bool,
     pub sections: Vec<Section>,
@@ -132,6 +150,8 @@ pub struct Store {
     next_job: u64,
     /// Flatpakrefs opened so far, by app id: installing such an app uses the file.
     pub refs: HashMap<String, Arc<Loaded>>,
+    /// `.flatpak` bundles opened so far, by app id: installing such an app uses the file.
+    pub bundles: HashMap<String, Arc<bundle::Loaded>>,
     sections_requested: bool,
     /// The D-Bus side: search provider data and notifications. `None` without a session bus.
     daemon: Option<Handle>,
@@ -161,9 +181,11 @@ impl Store {
         })
         .collect();
         let (reload_tx, mut reload_rx) = mpsc::unbounded();
+        let (installations_tx, mut installations_rx) = mpsc::unbounded();
         let mut store = Store {
             installations: Vec::new(),
             local: HashMap::new(),
+            local_generation: 0,
             remotes: Vec::new(),
             catalog: Arc::new(Catalog::default()),
             catalog_loading: true,
@@ -179,6 +201,8 @@ impl Store {
             feeds: HashMap::new(),
             watcher: None,
             reload_tx,
+            installations_watcher: None,
+            installations_tx,
             ready: false,
             sections,
             jobs: Vec::new(),
@@ -189,6 +213,7 @@ impl Store {
             images: HashMap::new(),
             next_job: 0,
             refs: HashMap::new(),
+            bundles: HashMap::new(),
             sections_requested: false,
             daemon,
             updates_seen: None,
@@ -200,9 +225,29 @@ impl Store {
             daemon.shared.publish_distribution(store.dist.clone());
         }
         store.watch();
+        store.watch_installations();
         cx.spawn(async move |this, cx| {
             while reload_rx.next().await.is_some() {
                 if this.update(cx, |s, cx| s.reload_distribution(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Installs, updates and removals made outside emporio. Our own jobs sync when they
+        // finish, so changes during one are left to it.
+        cx.spawn(async move |this, cx| {
+            while installations_rx.next().await.is_some() {
+                let synced = this.update(cx, |s, cx| {
+                    let busy = s
+                        .jobs
+                        .iter()
+                        .any(|j| matches!(j.state, JobState::Running { .. }));
+                    if s.ready && !busy {
+                        s.sync_installations(cx);
+                    }
+                });
+                if synced.is_err() {
                     break;
                 }
             }
@@ -261,6 +306,26 @@ impl Store {
             .inspect_err(|e| log::warn!("not watching the configuration: {e}"))
             .ok()
         };
+    }
+
+    /// Watches every installation's `.changed` file, or its directory while it does not exist.
+    /// Keeps the current watcher when nothing to watch changed.
+    fn watch_installations(&mut self) {
+        let files = install::watch_paths();
+        if self
+            .installations_watcher
+            .as_ref()
+            .is_some_and(|(watched, _)| *watched == files)
+        {
+            return;
+        }
+        let tx = self.installations_tx.clone();
+        self.installations_watcher = Watcher::with_quiet(&files, INSTALLATION_QUIET, move || {
+            tx.unbounded_send(()).ok();
+        })
+        .inspect_err(|e| log::warn!("not watching the installations: {e}"))
+        .ok()
+        .map(|watcher| (files, watcher));
     }
 
     /// Reads the configuration again, on a file change.
@@ -441,7 +506,7 @@ impl Store {
             let installed = installed.await;
             let flatpak = flatpak.await;
             this.update(cx, |s, cx| {
-                (s.installed, s.local) = installed;
+                s.installed = installed;
                 s.flatpak = flatpak;
                 s.ready = true;
                 s.reload_updates(cx);
@@ -465,7 +530,49 @@ impl Store {
         }
         self.categories = self.visible_categories();
         self.catalog_loading = false;
+        self.refresh_local(cx);
         cx.notify();
+    }
+
+    /// Describes the installed apps the catalog does not list from their own deploys, in the
+    /// background. Waits for the catalog, which decides which those are.
+    fn refresh_local(&mut self, cx: &mut Context<Self>) {
+        if self.catalog_loading {
+            return;
+        }
+        self.local_generation += 1;
+        let generation = self.local_generation;
+        let unlisted: Vec<(Installation, InstalledRef)> = self
+            .installed
+            .iter()
+            .filter(|r| r.kind == RefKind::App && self.catalog.get(&r.id).is_none())
+            .filter_map(|r| {
+                let installation = self.installations.iter().find(|i| i.scope == r.scope)?;
+                Some((installation.clone(), r.clone()))
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let local = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut local = HashMap::new();
+                    for (installation, r) in &unlisted {
+                        if let Some(app) = install::local_app(installation, r) {
+                            local.entry(r.id.clone()).or_insert(app);
+                        }
+                    }
+                    local
+                })
+                .await;
+            this.update(cx, |s, cx| {
+                if s.local_generation == generation {
+                    s.local = local;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Fetches fresh appstream data through `flatpak`, then reloads the catalog from it:
@@ -490,18 +597,26 @@ impl Store {
         .detach();
     }
 
-    /// Reads the remotes again (one was added, removed or switched), then the catalog with
-    /// fresh appstream data for them.
-    pub fn reload_remotes(&mut self, cx: &mut Context<Self>) {
+    /// Reads the installations again after something changed them (a job of ours, or another
+    /// program): the remotes, then the installed refs and pending updates. The catalog is
+    /// reloaded, with fresh appstream data, only when the set of enabled remotes differs.
+    fn sync_installations(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let (installations, remotes) = cx
                 .background_executor()
                 .spawn(async { read_remotes() })
                 .await;
             this.update(cx, |s, cx| {
+                let remotes_changed = catalog_sources(&installations, &remotes)
+                    != catalog_sources(&s.installations, &s.remotes);
                 s.installations = installations;
                 s.remotes = remotes;
-                s.refresh_appstream(cx);
+                if remotes_changed {
+                    s.refresh_appstream(cx);
+                }
+                s.watch_installations();
+                s.reload_installed(cx);
+                s.reload_updates(cx);
                 cx.notify();
             })
             .ok();
@@ -517,7 +632,8 @@ impl Store {
                 .spawn(async move { read_installed(&installations) })
                 .await;
             this.update(cx, |s, cx| {
-                (s.installed, s.local) = installed;
+                s.installed = installed;
+                s.refresh_local(cx);
                 cx.notify();
             })
             .ok();
@@ -673,25 +789,51 @@ impl Store {
         .detach();
     }
 
-    /// Reads a flatpakref (downloading it when remote) and makes its app available in
-    /// [`Store::apps`]. Resolves to the app id.
+    /// Reads a flatpakref (downloading it when remote) or a `.flatpak` bundle file and makes
+    /// its app available in [`Store::apps`]. Resolves to the app id.
     pub fn open_ref(
         &mut self,
         source: Source,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, String>> {
         cx.spawn(async move |this, cx| {
-            let loaded = cx
+            let opened = cx
                 .background_executor()
-                .spawn(async move { flatpakref::load(&source) })
+                .spawn(async move {
+                    match &source {
+                        Source::Path(path) if bundle::is_bundle(path) => {
+                            let loaded = bundle::load(path)?;
+                            let info = crate::details::bundle_info(&loaded.info);
+                            Ok(Opened::Bundle(Arc::new(loaded), Arc::new(info)))
+                        }
+                        _ => flatpakref::load(&source).map(|l| Opened::Ref(Arc::new(l))),
+                    }
+                })
                 .await
-                .map_err(|e| e.to_string())?;
-            let id = loaded.info.name.clone();
+                .map_err(|e: emporio_core::Error| e.to_string())?;
+            let id = match &opened {
+                Opened::Ref(loaded) => loaded.info.name.clone(),
+                Opened::Bundle(loaded, _) => loaded.info.id.clone(),
+            };
             this.update(cx, |s, cx| {
-                s.refs.insert(id.clone(), Arc::new(loaded));
-                // A failed lookup from before may succeed now that there is a fallback.
-                if matches!(s.apps.get(&id), Some(Load::Failed(_))) {
-                    s.apps.remove(&id);
+                // One file stands for an app at a time: the latest opened.
+                s.refs.remove(&id);
+                s.bundles.remove(&id);
+                match opened {
+                    Opened::Ref(loaded) => {
+                        s.refs.insert(id.clone(), loaded);
+                        // A failed lookup from before may succeed now that there is a fallback.
+                        if matches!(s.apps.get(&id), Some(Load::Failed(_))) {
+                            s.apps.remove(&id);
+                        }
+                    }
+                    Opened::Bundle(loaded, info) => {
+                        // The bundle's own description beats a cached page of the same id.
+                        s.apps
+                            .insert(id.clone(), Load::Ready(Arc::new(loaded.info.app.clone())));
+                        s.details.set_bundle_info(&id, info);
+                        s.bundles.insert(id.clone(), loaded);
+                    }
                 }
                 s.open_app(&id, cx);
             })
@@ -733,6 +875,48 @@ impl Store {
     /// The catalog entry of `id`, else what the installed app's own `.desktop` file says.
     pub fn known_app(&self, id: &str) -> Option<&App> {
         self.catalog.get(id).or_else(|| self.local.get(id))
+    }
+
+    /// Catalog apps matching `query`, best first, with the installed apps the catalog lacks
+    /// (a bundle file's, say) that match mixed in by the same scoring.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
+        let mut hits = self.catalog.search_scored(query, limit);
+        let unlisted = self
+            .local
+            .values()
+            .filter(|a| self.catalog.get(&a.id).is_none());
+        hits.extend(appstream::search_among(unlisted, query));
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        hits.truncate(limit);
+        hits.into_iter().map(|(_, app)| app).collect()
+    }
+
+    /// Where an installed app's updates come from.
+    pub fn origin_of(&self, r: &InstalledRef) -> install::Origin {
+        install::origin_of(&self.remotes, r)
+    }
+
+    /// Why `r` will never show up in the Updates page, when its origin cannot provide any.
+    pub fn origin_notice(&self, r: &InstalledRef) -> Option<String> {
+        match self.origin_of(r) {
+            install::Origin::Remote => None,
+            install::Origin::File => {
+                Some("Installed from a file. It won’t receive updates.".to_string())
+            }
+            install::Origin::Disabled => Some(format!(
+                "Its remote “{}” is disabled. It won’t receive updates.",
+                r.origin
+            )),
+        }
+    }
+
+    /// The remote to offer replacing a file-installed app with: the catalog's remote for the
+    /// app, when it is enabled in the installation the app is in.
+    pub fn reinstall_target(&self, r: &InstalledRef) -> Option<&Remote> {
+        let from = &self.catalog.get(&r.id)?.remote;
+        self.remotes
+            .iter()
+            .find(|remote| remote.enabled && remote.scope == r.scope && remote.name == *from)
     }
 
     pub fn launch(&mut self, id: &str, scope: Scope, cx: &mut Context<Self>) {
@@ -927,15 +1111,6 @@ impl Store {
     }
 
     fn finish(&mut self, id: u64, result: Result<(), String>, cx: &mut Context<Self>) {
-        let changed_remotes = self.jobs.iter().find(|j| j.id == id).is_some_and(|j| {
-            matches!(
-                j.op,
-                Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. }
-            )
-        });
-        if changed_remotes {
-            self.reload_remotes(cx);
-        }
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             job.canceller = None;
             job.state = match result {
@@ -944,8 +1119,7 @@ impl Store {
                 Err(e) => JobState::Failed(e),
             };
         }
-        self.reload_installed(cx);
-        self.reload_updates(cx);
+        self.sync_installations(cx);
         self.pump(cx);
         cx.notify();
     }
@@ -983,20 +1157,14 @@ fn catalog_sources(
         .collect()
 }
 
-fn read_installed(installations: &[Installation]) -> (Vec<InstalledRef>, HashMap<String, App>) {
-    let mut refs = Vec::new();
-    let mut local = HashMap::new();
-    for installation in installations {
-        let found = install::installed(installation).unwrap_or_else(|e| {
-            log::warn!("installed refs of {}: {e}", installation.path.display());
-            Vec::new()
-        });
-        for r in &found {
-            if let Some(app) = install::desktop_app(installation, r) {
-                local.entry(r.id.clone()).or_insert(app);
-            }
-        }
-        refs.extend(found);
-    }
-    (refs, local)
+fn read_installed(installations: &[Installation]) -> Vec<InstalledRef> {
+    installations
+        .iter()
+        .flat_map(|installation| {
+            install::installed(installation).unwrap_or_else(|e| {
+                log::warn!("installed refs of {}: {e}", installation.path.display());
+                Vec::new()
+            })
+        })
+        .collect()
 }
