@@ -19,3 +19,9 @@ notify.workspace = true
 pulldown-cmark.workspace = true
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 futures-lite = "2"
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8"
+
+[dev-dependencies]
+fluent-syntax = "0.12"

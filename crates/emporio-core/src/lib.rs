@@ -31,6 +31,7 @@ pub mod flathub;
 pub mod flatpakref;
 pub mod images;
 pub mod install;
+pub mod i18n;
 pub mod keyfile;
 pub mod model;
 pub mod overrides;

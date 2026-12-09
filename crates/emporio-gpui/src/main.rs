@@ -76,6 +76,7 @@ fn main() {
     application()
         .with_assets(assets::registry())
         .run(move |cx: &mut App| {
+            emporio_core::i18n::init_from_system();
             fonts::install(cx);
             cx.set_global(Theme::pick(cx.window_appearance()));
             input::bind_keys(cx);
