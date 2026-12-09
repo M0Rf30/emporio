@@ -44,9 +44,11 @@ flowchart LR
 - `emporio-core`: blocking APIs, no UI types: `install`, `appstream::Catalog`, `flathub`,
   `transaction`, `images`, `keyfile`, `flatpakref`, `provider` (search provider results),
   `config` (distributor configuration), `account` (Flathub login and bookmarks).
-- `emporio-gpui`: one window with a sidebar (Explore, Curated when configured, Bookmarks when signed in,
-  Installed, Updates, Queue, and the Flathub account entry), a search field, app pages and a transaction queue that runs one `flatpak`
-  process at a time. `daemon` owns the D-Bus side (below); the store lives at application
+- `emporio-gpui`: one window with a grouped sidebar (Discover: Explore, Curated when configured,
+  Bookmarks when signed in; This computer: Installed, Updates, Activity; Manage: Permissions,
+  Repositories; and the Flathub account entry) that becomes an icon rail below 1040 px and a
+  bottom tab bar below 640 px, a top bar with the search field, app pages and a transaction
+  queue that runs one `flatpak` process at a time. `daemon` owns the D-Bus side (below); the store lives at application
   level, so it keeps working with no window.
 
 ## Background service
