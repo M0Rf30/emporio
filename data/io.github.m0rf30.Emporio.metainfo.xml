@@ -65,6 +65,18 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.4.0" date="2026-12-10">
+      <description>
+        <p>System and firmware updates.</p>
+        <ul>
+          <li>An OS updates page for systemd-sysupdate, with a banner to restart when an update is ready</li>
+          <li>A Firmware page: devices, available versions with release notes, install, verify and a security report</li>
+          <li>System and firmware jobs run in the Activity queue with progress and Cancel</li>
+          <li>A Waybar status module (emporio --status)</li>
+          <li>Fixes for refresh races</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-09">
       <description>
         <p>A new look, apps installed from files, and Italian.</p>
