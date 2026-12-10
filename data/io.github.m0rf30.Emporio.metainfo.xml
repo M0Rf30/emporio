@@ -61,6 +61,19 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.4.1" date="2026-12-10">
+      <description>
+        <p>Built on the official GPUI, with security and reliability fixes.</p>
+        <ul>
+          <li>Moved to the official GPUI toolkit; X11 sessions work again alongside Wayland</li>
+          <li>"Update all" asks the same firmware confirmations as a single install</li>
+          <li>Firmware downloads must carry a checksum and are size- and time-limited</li>
+          <li>A broken configuration no longer empties the distributor blocklist</li>
+          <li>The safety rating catches more sandbox escapes; portal "Ask" permissions show correctly</li>
+          <li>Text fields keep their focus, menus are no longer hidden behind the page, search is faster</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-10">
       <description>
         <p>System and firmware updates.</p>
