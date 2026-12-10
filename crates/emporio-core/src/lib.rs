@@ -18,6 +18,8 @@
 //!   read from the file's header.
 //! - [`provider`]: the result sets of GNOME Shell's search provider, from the catalog and blocklists.
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
+//! - [`sysupdate`]: OS updates through systemd-sysupdate's D-Bus API (`org.freedesktop.sysupdate1`),
+//!   plus the `os-release` identity of the running system.
 //! - [`images`]: a disk cache for remote icons and screenshots.
 //!
 //! Every call here blocks; the frontend runs them on a background executor.
@@ -38,8 +40,10 @@ pub mod overrides;
 pub mod permissions;
 pub mod portal;
 pub mod provider;
+pub mod refresh;
 pub mod safety;
 pub mod size;
+pub mod sysupdate;
 pub mod transaction;
 
 pub use model::*;
@@ -61,6 +65,9 @@ pub enum Error {
     /// A call that needs a Flathub session was made without one, or Flathub no longer
     /// accepts the stored session (it lasts 24 hours from the last request).
     Unauthorized,
+    /// The system bus, systemd-sysupdated, logind or systemd failed a request; carries a
+    /// message for the user.
+    SysUpdate(String),
 }
 
 impl std::fmt::Display for Error {
@@ -80,6 +87,11 @@ impl std::fmt::Display for Error {
             ),
             Error::Auth(e) => write!(f, "{e}"),
             Error::Unauthorized => write!(f, "{}", crate::fl!("core-error-unauthorized")),
+            Error::SysUpdate(e) => write!(
+                f,
+                "{}",
+                crate::fl!("core-error-sysupdate", detail = e.as_str())
+            ),
         }
     }
 }

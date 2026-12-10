@@ -1597,6 +1597,7 @@ dependencies = [
 name = "emporio-core"
 version = "0.3.0"
 dependencies = [
+ "async-io",
  "flate2",
  "fluent-syntax",
  "futures-lite",
@@ -1613,6 +1614,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "ureq",
+ "zbus 6.6.0",
 ]
 
 [[package]]
@@ -1627,6 +1629,7 @@ dependencies = [
  "i18n-embed-fl",
  "log",
  "palette",
+ "serde_json",
  "tracing-subscriber",
  "zbus 6.6.0",
 ]
