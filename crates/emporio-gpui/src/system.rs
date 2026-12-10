@@ -99,7 +99,7 @@ pub fn os_mark(mark: &OsMark, size: f32, t: &Theme) -> AnyElement {
 }
 
 /// `today at 16:13`, `tomorrow at …`, `yesterday at …`, else the day and the time.
-fn when(unix: i64) -> String {
+pub(crate) fn when(unix: i64) -> String {
     let time = lists::clock(unix);
     match lists::days_ago(unix, unix_now()) {
         0 => emporio_core::fl!("os-when-today", time = time),
@@ -110,7 +110,7 @@ fn when(unix: i64) -> String {
 }
 
 /// `Today`, `Tomorrow`, `Yesterday`, else the date.
-fn day(unix: i64) -> String {
+pub(crate) fn day(unix: i64) -> String {
     match lists::days_ago(unix, unix_now()) {
         0 => emporio_core::fl!("os-day-today"),
         -1 => emporio_core::fl!("os-day-tomorrow"),
@@ -120,7 +120,7 @@ fn day(unix: i64) -> String {
 }
 
 /// `12 Dec`, with the year when it isn't this one.
-fn date(unix: i64) -> String {
+pub(crate) fn date(unix: i64) -> String {
     let local = lists::local(unix);
     crate::explore::short_date(local, lists::local(unix_now()))
         .unwrap_or_else(|| widgets::date(local))
@@ -139,7 +139,7 @@ fn class_label(class: &TargetClass) -> String {
 }
 
 /// The cells of the metadata strip laid out for the width class.
-fn strip_row(cells: Vec<gpui::Div>, class: WidthClass, t: &Theme) -> AnyElement {
+pub(crate) fn strip_row(cells: Vec<gpui::Div>, class: WidthClass, t: &Theme) -> AnyElement {
     let row = div().border_t_1().border_b_1().border_color(t.border);
     match class {
         WidthClass::Expanded => row
@@ -192,7 +192,7 @@ fn strip_row(cells: Vec<gpui::Div>, class: WidthClass, t: &Theme) -> AnyElement 
     }
 }
 
-fn mono_value(value: impl Into<gpui::SharedString>, t: &Theme) -> gpui::Div {
+pub(crate) fn mono_value(value: impl Into<gpui::SharedString>, t: &Theme) -> gpui::Div {
     div()
         .truncate()
         .text_size(px(text::LG))

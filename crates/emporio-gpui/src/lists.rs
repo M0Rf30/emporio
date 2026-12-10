@@ -7,7 +7,7 @@
 use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 
 use emporio_core::{
-    App, Block, InstalledRef, RefKind, Scope, Update, install::Origin, overrides::Target,
+    App, Block, InstalledRef, RefKind, Scope, Update, fwupd, install::Origin, overrides::Target,
     sysupdate::State, transaction::Op,
 };
 use gpui::{
@@ -423,6 +423,14 @@ fn op_scope(op: &Op) -> Scope {
         Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
             Scope::System
         }
+        // So is the firmware.
+        Op::FirmwareInstall { .. }
+        | Op::FirmwareVerify { .. }
+        | Op::FirmwareActivate { .. }
+        | Op::FirmwareUnlock { .. }
+        | Op::FirmwareRemoteEnable { .. }
+        | Op::FirmwareRefresh { .. }
+        | Op::FirmwareClearResults { .. } => Scope::System,
     }
 }
 
@@ -441,9 +449,26 @@ fn op_verbs(op: &Op) -> (String, String) {
             emporio_core::fl!("lists-verb-added"),
             emporio_core::fl!("lists-verb-adding"),
         ),
-        Op::RemoteEnable { .. } | Op::SystemFeature { .. } => (
+        Op::RemoteEnable { .. }
+        | Op::SystemFeature { .. }
+        | Op::FirmwareRemoteEnable { .. }
+        | Op::FirmwareActivate { .. }
+        | Op::FirmwareUnlock { .. }
+        | Op::FirmwareClearResults { .. } => (
             emporio_core::fl!("lists-verb-changed"),
             emporio_core::fl!("lists-verb-changing"),
+        ),
+        Op::FirmwareInstall { .. } => (
+            emporio_core::fl!("lists-verb-updated"),
+            emporio_core::fl!("lists-verb-updating"),
+        ),
+        Op::FirmwareVerify { .. } => (
+            emporio_core::fl!("lists-verb-verified"),
+            emporio_core::fl!("lists-verb-verifying"),
+        ),
+        Op::FirmwareRefresh { .. } => (
+            emporio_core::fl!("lists-verb-refreshed"),
+            emporio_core::fl!("lists-verb-refreshing"),
         ),
         _ => (
             emporio_core::fl!("lists-verb-installed"),
@@ -1306,6 +1331,20 @@ impl Emporio {
         let store = self.store.clone();
         let os_count = store.read(cx).system_update_count();
         let os_row = self.os_row(t, cx);
+        let fw_rows = self.firmware_rows(t, cx);
+        let fw_count = fw_rows.len();
+        let fw_total: u64 = store
+            .read(cx)
+            .firmware_updates()
+            .iter()
+            .map(|(_, r)| r.size)
+            .sum();
+        let fw_sized = store
+            .read(cx)
+            .firmware_updates()
+            .iter()
+            .all(|(_, r)| r.size > 0);
+        let other_count = os_count + fw_count;
         let (
             count,
             total,
@@ -1366,7 +1405,7 @@ impl Emporio {
         .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_updates(cx))))
         .into_any_element();
         let mut actions = vec![recheck];
-        if count + os_count > 0 {
+        if count + other_count > 0 {
             actions.push(match running_all {
                 Some(percent) => widgets::tag(
                     "update-all-running",
@@ -1393,11 +1432,13 @@ impl Emporio {
                 .into_any_element(),
             });
         }
-        let summary = (count + os_count > 0).then(|| {
-            let mut text =
-                emporio_core::fl!("lists-updates-count", count = ((count + os_count) as i64));
-            if all_sized && os_count == 0 {
-                text.push_str(&format!(" · {}", widgets::bytes(total)));
+        let summary = (count + other_count > 0).then(|| {
+            let mut text = emporio_core::fl!(
+                "lists-updates-count",
+                count = ((count + other_count) as i64)
+            );
+            if all_sized && fw_sized && os_count == 0 {
+                text.push_str(&format!(" · {}", widgets::bytes(total + fw_total)));
             }
             text
         });
@@ -1418,7 +1459,7 @@ impl Emporio {
             );
         }
 
-        let body: AnyElement = if count == 0 && os_row.is_some() {
+        let body: AnyElement = if count == 0 && (os_row.is_some() || fw_count > 0) {
             div().flex_1().into_any_element()
         } else if count == 0 {
             if ready && !flatpak {
@@ -1470,7 +1511,7 @@ impl Emporio {
         };
 
         let c = self.lists.cols;
-        let header = (count > 0 || os_row.is_some()).then(|| {
+        let header = (count > 0 || os_row.is_some() || fw_count > 0).then(|| {
             let mut cells: Vec<AnyElement> = vec![
                 header_label(&emporio_core::fl!("lists-col-name"), t)
                     .flex_1()
@@ -1504,6 +1545,7 @@ impl Emporio {
             .children(banner)
             .children(header)
             .children(os_row)
+            .children(fw_rows)
             .child(body)
             .children(footer_note.map(|n| div().flex_none().px(px(PAGE_PAD)).py_2().child(n)));
         content.into_any_element()
@@ -1637,6 +1679,144 @@ impl Emporio {
                 .child(row)
                 .into_any_element(),
         )
+    }
+
+    /// A row per device that has a firmware update: what it is, current → new, the size, and
+    /// the tag. Pressing a row opens the device.
+    fn firmware_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let cols = self.lists.cols;
+        let updates: Vec<(fwupd::Device, fwupd::Release, Option<TagState>)> = {
+            let s = self.store.read(cx);
+            s.firmware_updates()
+                .into_iter()
+                .map(|(d, r)| {
+                    let tag = s.firmware_tag(&d.id, false);
+                    (d, r, tag)
+                })
+                .collect()
+        };
+        let mut rows = Vec::new();
+        for (ix, (d, r, tag)) in updates.into_iter().enumerate() {
+            let mut sub = div().flex().items_center().gap_2().min_w_0().child(
+                div()
+                    .truncate()
+                    .text_size(px(text::SM))
+                    .text_color(t.muted)
+                    .child(if d.vendor.is_empty() {
+                        emporio_core::fl!("fw-updates-sub")
+                    } else {
+                        emporio_core::fl!("fw-updates-sub-vendor", vendor = d.vendor.as_str())
+                    }),
+            );
+            if d.flags.needs_reboot() {
+                sub = sub.child(widgets::status_badge(
+                    Some("refresh"),
+                    &emporio_core::fl!("fw-tag-reboot"),
+                    Tone::Info,
+                    t,
+                ));
+            }
+            let id = d.id.clone();
+            let tag_el = match tag {
+                Some(state) => {
+                    let id = d.id.clone();
+                    widgets::tag(("fw-utag", ix), state, TagSize::Sm, t.panel, None, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.press_firmware_tag(&id, cx);
+                        }))
+                        .into_any_element()
+                }
+                None => div().into_any_element(),
+            };
+            let mut row = div()
+                .id(("fw-urow", ix))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(GAP))
+                .h(px(ROW_H))
+                .px(px(ROW_IN))
+                .cursor_pointer()
+                .child(crate::firmware::device_tile(
+                    crate::firmware::device_icon(&d),
+                    metric::ICON_SM,
+                    t,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(text::BASE))
+                                .font_weight(weight::STRONG)
+                                .text_color(t.fg)
+                                .child(d.name.clone()),
+                        )
+                        .child(sub),
+                );
+            if cols.version {
+                row = row.child(
+                    fixed(W_VERSION)
+                        .truncate()
+                        .text_size(px(text::XS))
+                        .mono()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().text_color(t.muted).child(d.version.clone()))
+                                .child(widgets::icon("chevron-right", 11., t.meta))
+                                .child(div().text_color(t.fg).child(r.version.clone())),
+                        ),
+                );
+            }
+            if cols.size {
+                row = row.child(
+                    fixed(W_SIZE + 16.)
+                        .flex()
+                        .justify_end()
+                        .text_size(px(text::XS))
+                        .text_color(t.muted)
+                        .num()
+                        .child(if r.size > 0 {
+                            widgets::bytes(r.size)
+                        } else {
+                            String::new()
+                        }),
+                );
+            }
+            row = row
+                .child(fixed(W_TAG).flex().justify_end().child(tag_el))
+                .child(fixed(W_MORE))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(ROW_IN))
+                        .right(px(ROW_IN))
+                        .h(px(1.))
+                        .bg(t.border_soft),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_firmware_device(&id, cx)));
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w_full()
+                    .px(px(PAGE_PAD))
+                    .child(row)
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     fn update_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1878,6 +2058,8 @@ impl Emporio {
             name: String,
             icon_id: Option<String>,
             system: bool,
+            firmware: bool,
+            cancellable: bool,
             detail: String,
             tag: TagState,
         }
@@ -1931,6 +2113,8 @@ impl Emporio {
                         .map_or_else(|| j.title.clone(), |id| s.name_of(id)),
                     icon_id,
                     system: is_system_op(&j.op),
+                    firmware: j.op.is_firmware(),
+                    cancellable: j.cancellable(),
                     detail,
                     tag,
                 });
@@ -2016,6 +2200,7 @@ impl Emporio {
             let last = active.len() - 1;
             for (ix, job) in active.into_iter().enumerate() {
                 let icon = match &job.icon_id {
+                    _ if job.firmware => crate::firmware::device_tile("chip", metric::ICON_MD, t),
                     _ if job.system => {
                         crate::system::os_mark(&store.read(cx).os_mark(), metric::ICON_MD, t)
                     }
@@ -2060,7 +2245,7 @@ impl Emporio {
                         None,
                         t,
                     ))
-                    .child(
+                    .children(job.cancellable.then(|| {
                         widgets::button(
                             ("cancel", ix),
                             &emporio_core::fl!("lists-cancel"),
@@ -2070,8 +2255,8 @@ impl Emporio {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.store.update(cx, |s, cx| s.cancel(id, cx))
-                        })),
-                    );
+                        }))
+                    }));
                 if ix != last {
                     row = row.border_b_1().border_color(t.border_soft);
                 }
@@ -2164,6 +2349,7 @@ impl Emporio {
             ),
         };
         let icon = match op_id(&f.op) {
+            _ if f.op.is_firmware() => crate::firmware::device_tile("chip", metric::ICON_SM, t),
             _ if is_system_op(&f.op) => {
                 crate::system::os_mark(&self.store.read(cx).os_mark(), metric::ICON_SM, t)
             }

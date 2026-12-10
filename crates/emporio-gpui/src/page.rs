@@ -105,7 +105,7 @@ fn license_parts(license: &str) -> (String, Option<String>) {
 }
 
 /// Description paragraphs and lists: 14/1.6 on the reading measure.
-fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
+pub(crate) fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_col()

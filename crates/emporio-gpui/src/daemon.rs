@@ -399,10 +399,12 @@ impl Notifier {
 
 // Status line
 
-/// What is pending: apps and the operating system.
+/// What is pending: apps, the operating system and device firmware.
 #[derive(Debug, Default, PartialEq)]
 pub struct Pending {
     pub apps: usize,
+    /// Devices with a firmware update on offer.
+    pub firmware: usize,
     /// The name of the OS and the version a download or install would bring.
     pub update: Option<(String, String)>,
     /// The name of the OS and the installed version that a restart would start.
@@ -410,8 +412,8 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Reads flatpak and systemd-sysupdate directly; a part that is not there counts as nothing
-    /// pending.
+    /// Reads flatpak, systemd-sysupdate and fwupd directly; a part that is not there counts as
+    /// nothing pending. fwupd is only asked what it knows; no metadata is downloaded.
     pub fn read() -> Pending {
         use emporio_core::sysupdate::{self, Client, State, TargetClass};
         let apps = match emporio_core::transaction::updates() {
@@ -423,6 +425,7 @@ impl Pending {
         };
         let mut pending = Pending {
             apps,
+            firmware: firmware_updates(),
             ..Pending::default()
         };
         let Ok(Some(client)) = Client::system() else {
@@ -451,13 +454,15 @@ impl Pending {
     /// The line `emporio --status` prints, for a Waybar `custom` module with
     /// `"return-type": "json"`.
     pub fn json(&self) -> String {
-        let count = self.apps + usize::from(self.update.is_some());
+        let count = self.apps + self.firmware + usize::from(self.update.is_some());
         let alt = if self.restart.is_some() {
             "restart"
         } else if self.apps > 0 {
             "updates"
         } else if self.update.is_some() {
             "system"
+        } else if self.firmware > 0 {
+            "firmware"
         } else {
             "none"
         };
@@ -470,6 +475,12 @@ impl Pending {
                 "os-status-available",
                 name = name.as_str(),
                 version = version.as_str()
+            ));
+        }
+        if self.firmware > 0 {
+            lines.push(emporio_core::fl!(
+                "fw-status-updates",
+                count = self.firmware
             ));
         }
         if let Some((name, version)) = &self.restart {
@@ -490,6 +501,35 @@ impl Pending {
         })
         .to_string()
     }
+}
+
+/// How many devices fwupd has an update for; 0 without fwupd or when it does not answer.
+fn firmware_updates() -> usize {
+    use emporio_core::fwupd::Client;
+    let client = match Client::system() {
+        Ok(Some(client)) => client,
+        Ok(None) => return 0,
+        Err(e) => {
+            log::debug!("firmware: {e}");
+            return 0;
+        }
+    };
+    let devices = match client.devices() {
+        Ok(devices) => devices,
+        Err(e) => {
+            log::debug!("firmware devices: {e}");
+            return 0;
+        }
+    };
+    devices
+        .iter()
+        .filter(|d| d.flags.updatable() && !d.flags.end_of_life())
+        .filter(|d| {
+            client
+                .upgrades(&d.id)
+                .is_ok_and(|list| list.iter().any(|r| !r.flags.blocked()))
+        })
+        .count()
 }
 
 // Connecting
@@ -663,6 +703,7 @@ mod tests {
         );
         let both = Pending {
             apps: 3,
+            firmware: 0,
             update: Some(("MorfeOS".into(), "2".into())),
             restart: None,
         }
@@ -671,8 +712,20 @@ mod tests {
             parse(both),
             serde_json::json!({"alt": "updates", "class": "updates", "text": "4", "tooltip": "3 app updates\nMorfeOS 2 is available"})
         );
+        let firmware = parse(
+            Pending {
+                firmware: 2,
+                ..Pending::default()
+            }
+            .json(),
+        );
+        assert_eq!(firmware["alt"], "firmware");
+        assert_eq!(firmware["class"], "firmware");
+        assert_eq!(firmware["text"], "2");
+        assert_eq!(firmware["tooltip"], "2 firmware updates");
         let restart = Pending {
             apps: 0,
+            firmware: 0,
             update: None,
             restart: Some(("MorfeOS".into(), "1".into())),
         }

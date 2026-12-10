@@ -13,5 +13,5 @@ StartupWMClass=io.github.m0rf30.Emporio
 Categories=System;PackageManager;
 Keywords=Flatpak;Flathub;Store;Software;Apps;Updates;
 Keywords[it]=Flatpak;Flathub;Negozio;Software;App;Aggiornamenti;
-MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;x-scheme-handler/flatpak+https;x-scheme-handler/flatpak+http;x-scheme-handler/appstream;
+MimeType=application/vnd.flatpak.ref;application/vnd.ms-cab-compressed;application/vnd.flatpak;x-scheme-handler/flatpak+https;x-scheme-handler/flatpak+http;x-scheme-handler/appstream;
 X-GNOME-UsesNotifications=true

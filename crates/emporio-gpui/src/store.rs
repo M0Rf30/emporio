@@ -30,7 +30,9 @@ use gpui::{Context, Task};
 
 use crate::{daemon::Handle, widgets::TagState};
 
+mod fwstate;
 mod sysstate;
+pub use fwstate::*;
 pub use sysstate::*;
 
 /// Finished jobs kept in the queue list.
@@ -123,6 +125,11 @@ impl Job {
         matches!(self.state, JobState::Queued | JobState::Running { .. })
     }
 
+    /// Whether Cancel still works: not for a firmware job that is writing to its device.
+    pub fn cancellable(&self) -> bool {
+        self.canceller.as_ref().is_none_or(Canceller::cancellable)
+    }
+
     /// Whether this job installs, updates or removes `id`.
     fn touches(&self, id: &str) -> bool {
         op_touches(&self.op, id)
@@ -144,7 +151,14 @@ pub fn op_touches(op: &Op, id: &str) -> bool {
         | Op::RemoteEnable { .. }
         | Op::SystemUpdate { .. }
         | Op::SystemVacuum { .. }
-        | Op::SystemFeature { .. } => false,
+        | Op::SystemFeature { .. }
+        | Op::FirmwareInstall { .. }
+        | Op::FirmwareVerify { .. }
+        | Op::FirmwareActivate { .. }
+        | Op::FirmwareUnlock { .. }
+        | Op::FirmwareRemoteEnable { .. }
+        | Op::FirmwareRefresh { .. }
+        | Op::FirmwareClearResults { .. } => false,
     }
 }
 
@@ -234,6 +248,8 @@ pub struct Store {
     pub perms: crate::perms::Perms,
     /// The operating system, when systemd-sysupdate manages it.
     pub system: SystemSlot,
+    /// The firmware of the devices, when fwupd manages it.
+    pub firmware: FirmwareSlot,
 }
 
 impl Store {
@@ -304,6 +320,7 @@ impl Store {
             accounts: Default::default(),
             perms: Default::default(),
             system: SystemSlot::default(),
+            firmware: FirmwareSlot::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());
@@ -360,6 +377,7 @@ impl Store {
                         s.reload_updates(cx);
                     }
                     s.check_system_if_due(cx);
+                    s.check_firmware_if_due(cx);
                 });
                 if checked.is_err() {
                     break;
@@ -370,6 +388,7 @@ impl Store {
         store.load_local(cx);
         store.start_account(cx);
         store.reload_system(cx);
+        store.reload_firmware(false, cx);
         store
     }
 
@@ -799,6 +818,10 @@ impl Store {
     /// the banner's "Check again".
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.reload_system(cx);
+        self.reload_firmware(false, cx);
+        if self.firmware.available {
+            self.refresh_firmware_metadata(cx);
+        }
         cx.spawn(async move |this, cx| {
             let flatpak = cx
                 .background_executor()
@@ -1333,6 +1356,7 @@ impl Store {
         if self.system_update_count() > 0 {
             self.enqueue_system_action(cx);
         }
+        self.install_all_firmware(cx);
     }
 
     pub fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1350,10 +1374,8 @@ impl Store {
                 });
             }
             JobState::Running { .. } => {
-                job.cancel_requested = true;
-                if let Some(canceller) = &job.canceller {
-                    canceller.cancel();
-                }
+                // A firmware job that started writing cannot be stopped: it runs on.
+                job.cancel_requested |= job.canceller.as_ref().is_none_or(Canceller::cancel);
             }
             _ => {}
         }
@@ -1438,13 +1460,12 @@ impl Store {
         {
             return;
         }
-        // The OS does not need the `flatpak` command.
+        // The OS and the firmware do not need the `flatpak` command.
         let flatpak = self.flatpak;
-        let Some(job) = self
-            .jobs
-            .iter_mut()
-            .find(|j| matches!(j.state, JobState::Queued) && (flatpak || is_system_op(&j.op)))
-        else {
+        let Some(job) = self.jobs.iter_mut().find(|j| {
+            matches!(j.state, JobState::Queued)
+                && (flatpak || is_system_op(&j.op) || j.op.is_firmware())
+        }) else {
             return;
         };
         job.state = JobState::Running {
@@ -1529,6 +1550,14 @@ impl Store {
                 *speed = s;
             }
             Event::Log(line) => log::debug!("flatpak: {line}"),
+            Event::Request {
+                id: request,
+                message,
+                image,
+            } => {
+                log::debug!("fwupd request {request}: {message}");
+                self.firmware_request(id, message, image);
+            }
             Event::Finished(result) => return self.finish(id, result, cx),
         }
         cx.notify();
@@ -1553,10 +1582,23 @@ impl Store {
                 },
                 at: unix_now(),
             });
-            finished = Some((job.op.clone(), matches!(job.state, JobState::Done)));
+            finished = Some((
+                job.op.clone(),
+                match &job.state {
+                    JobState::Done => Ok(()),
+                    JobState::Failed(e) => Err(e.clone()),
+                    _ => Err(String::new()),
+                },
+            ));
         }
-        if let Some((op, ok)) = finished {
-            self.system_job_finished(&op, ok, cx);
+        if let Some((op, outcome)) = finished {
+            self.system_job_finished(&op, outcome.is_ok(), cx);
+            self.firmware_job_finished(
+                id,
+                &op,
+                outcome.as_ref().map(|_| ()).map_err(String::as_str),
+                cx,
+            );
         }
         self.sync_installations(false, cx);
         self.pump(cx);

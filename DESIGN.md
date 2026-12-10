@@ -121,7 +121,7 @@ only notifies in a `--no-window` start.
 
 | File | Destination |
 |---|---|
-| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `application/vnd.flatpak`, `x-scheme-handler/flatpak+https`, `appstream`) |
+| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `application/vnd.flatpak`, firmware `application/vnd.ms-cab-compressed`, `x-scheme-handler/flatpak+https`, `appstream`) |
 | `io.github.m0rf30.Emporio.service` | `/usr/share/dbus-1/services/` (activates `emporio --no-window` for the first shell search; fix `Exec=` to the binary path) |
 | `io.github.m0rf30.Emporio.search-provider.ini` | `/usr/share/gnome-shell/search-providers/` |
 | `io.github.m0rf30.Emporio.autostart.desktop` | `/etc/xdg/autostart/` (optional: start in the background at login, for update checks) |
