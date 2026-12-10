@@ -109,7 +109,6 @@ const COMMON_SESSION_NAMES: &[&str] = &[
     "org.freedesktop.Notifications",
     "org.freedesktop.FileManager1",
     "org.freedesktop.ScreenSaver",
-    "org.freedesktop.secrets",
     "org.freedesktop.appearance",
     "org.gtk.vfs",
     "org.a11y.Bus",
@@ -128,6 +127,45 @@ const COMMON_SYSTEM_NAMES: &[&str] = &[
     "org.freedesktop.GeoClue2",
     "org.freedesktop.Avahi",
 ];
+
+/// Names that give code execution outside the sandbox when talked to.
+const ESCAPE_NAMES: &[&str] = &[
+    "org.freedesktop.Flatpak",
+    "org.freedesktop.systemd1",
+    "org.freedesktop.impl.portal.PermissionStore",
+];
+
+/// Common names an app may legitimately own under its own instance name.
+const OWNABLE_NAMES: &[&str] = &[
+    "org.mpris.MediaPlayer2.",
+    "org.kde.StatusNotifierItem-",
+    "com.canonical.indicator.",
+];
+
+/// Whether the bus name pattern `name` (exact, or `prefix.*`, which also covers `prefix`)
+/// matches the bus name `target`.
+fn name_covers(name: &str, target: &str) -> bool {
+    match name.strip_suffix(".*") {
+        Some(base) => {
+            target == base
+                || target
+                    .strip_prefix(base)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        }
+        None => name == target,
+    }
+}
+
+fn is_escape_name(name: &str) -> bool {
+    ESCAPE_NAMES.iter().any(|t| name_covers(name, t))
+}
+
+/// A common name the app only talks to: not worth a finding. Owning one is: the app would
+/// impersonate the service (except under its own instance name, like MPRIS players).
+fn is_benign_name(entry: &BusName, known: &[&str]) -> bool {
+    matches_any(&entry.name, known)
+        && (entry.policy < BusPolicy::Own || matches_any(&entry.name, OWNABLE_NAMES))
+}
 
 fn matches_any(name: &str, known: &[&str]) -> bool {
     known.iter().any(|k| {
@@ -152,10 +190,57 @@ fn reach(path: &str) -> Reach {
     const SYSTEM_DIRS: [&str; 8] = [
         "/etc", "/usr", "/var", "/boot", "/sys", "/proc", "/dev", "/root",
     ];
+    // Places that run code outside the sandbox: sockets of container and service managers,
+    // autostart and systemd units, desktop entries, shell start-up files, Flatpak's own data.
+    const ESCAPE_DIRS: [&str; 14] = [
+        "xdg-run/podman",
+        "xdg-run/systemd",
+        "xdg-run/dbus-1",
+        "xdg-config/systemd",
+        "xdg-config/autostart",
+        "xdg-config/environment.d",
+        "xdg-data/applications",
+        "xdg-data/flatpak",
+        "home/.ssh",
+        "home/.local/share/flatpak",
+        "home/.local/share/applications",
+        "home/.config/systemd",
+        "home/.config/autostart",
+        "home/.config/environment.d",
+    ];
+    const ESCAPE_FILES: [&str; 5] = [
+        "home/.bashrc",
+        "home/.bash_profile",
+        "home/.profile",
+        "home/.zshrc",
+        "home/.zprofile",
+    ];
+    let under = |dir: &str| {
+        path == dir
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    // `/home` and `/home/<user>` are the home folder under another name.
+    let is_home = |base: &str| {
+        path.strip_prefix(base).is_some_and(|rest| {
+            rest.is_empty() || (rest.starts_with('/') && !rest[1..].contains('/') && rest.len() > 1)
+        })
+    };
+    if path == "xdg-config" || path == "xdg-data" || path == "xdg-run" {
+        return Reach::System;
+    }
+    if ESCAPE_DIRS.iter().any(|d| under(d))
+        || ESCAPE_FILES.contains(&path)
+        || path.starts_with("xdg-run/docker")
+    {
+        return Reach::System;
+    }
     match path {
         "host" | "/" => Reach::All,
         "home" => Reach::Home,
-        "host-os" | "host-etc" | "xdg-data/flatpak" => Reach::System,
+        _ if is_home("/home") || is_home("/var/home") => Reach::Home,
+        "host-os" | "host-etc" => Reach::System,
         "/tmp" | "/run/udev" => Reach::Plumbing,
         _ if path.starts_with("xdg-run/") || path.starts_with("/run/.") => Reach::Plumbing,
         // Another program's config or data: `xdg-config/gtk-3.0`, `xdg-data/themes`.
@@ -165,12 +250,7 @@ fn reach(path: &str) -> Reach {
         {
             Reach::Plumbing
         }
-        _ if SYSTEM_DIRS
-            .iter()
-            .any(|d| path == *d || path.strip_prefix(d).is_some_and(|r| r.starts_with('/'))) =>
-        {
-            Reach::System
-        }
+        _ if SYSTEM_DIRS.iter().any(|d| under(d)) => Reach::System,
         _ => Reach::Folder,
     }
 }
@@ -259,7 +339,7 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
         .session_bus
         .iter()
         .chain(&p.system_bus)
-        .filter(|b| b.name == "org.freedesktop.Flatpak" && b.policy >= BusPolicy::Talk)
+        .filter(|b| is_escape_name(&b.name) && b.policy >= BusPolicy::Talk)
         .map(bus_item)
         .collect();
     if !escape.is_empty() {
@@ -372,8 +452,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
     let session: Vec<String> = p
         .session_bus
         .iter()
-        .filter(|b| b.name != "org.freedesktop.Flatpak")
-        .filter(|b| !matches_any(&b.name, COMMON_SESSION_NAMES) && !is_own_name(app_id, &b.name))
+        .filter(|b| !is_escape_name(&b.name))
+        .filter(|b| !is_benign_name(b, COMMON_SESSION_NAMES) && !is_own_name(app_id, &b.name))
         .map(bus_item)
         .collect();
     if !session.is_empty() {
@@ -388,8 +468,8 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
     let system: Vec<String> = p
         .system_bus
         .iter()
-        .filter(|b| b.name != "org.freedesktop.Flatpak")
-        .filter(|b| !matches_any(&b.name, COMMON_SYSTEM_NAMES) && !is_own_name(app_id, &b.name))
+        .filter(|b| !is_escape_name(&b.name))
+        .filter(|b| !is_benign_name(b, COMMON_SYSTEM_NAMES) && !is_own_name(app_id, &b.name))
         .map(bus_item)
         .collect();
     if !system.is_empty() {
@@ -822,5 +902,58 @@ mod tests {
         assert_eq!(path_label("xdg-config/gtk-3.0"), "~/.config/gtk-3.0");
         assert_eq!(path_label("xdg-data/flatpak"), "~/.local/share/flatpak");
         assert_eq!(path_label("xdg-config"), "Config folder");
+    }
+
+    #[test]
+    fn escape_paths_and_home_aliases_are_rated() {
+        for path in [
+            "xdg-run/podman/podman.sock",
+            "xdg-run/docker.sock",
+            "xdg-config/autostart",
+            "xdg-data/applications",
+            "home/.ssh",
+            "home/.bashrc",
+            "xdg-config",
+        ] {
+            let s = classify(
+                "org.x.App",
+                &perms(&format!("[Context]\nfilesystems={path};\n")),
+            );
+            assert_eq!(s.rating, Rating::Unsafe, "{path}");
+        }
+        for path in ["/home", "/home/alice", "/var/home/alice"] {
+            let s = classify(
+                "org.x.App",
+                &perms(&format!("[Context]\nfilesystems={path};\n")),
+            );
+            assert_eq!(kinds(&s), [Kind::HomeFolder], "{path}");
+        }
+        let s = classify(
+            "org.x.App",
+            &perms("[Context]\nfilesystems=/home/alice/Docs;\n"),
+        );
+        assert_eq!(kinds(&s), [Kind::Folders]);
+    }
+
+    #[test]
+    fn wildcard_and_systemd_names_escape_and_owning_common_names_is_flagged() {
+        for name in [
+            "org.freedesktop.*",
+            "org.freedesktop.Flatpak.*",
+            "org.freedesktop.systemd1",
+        ] {
+            let s = classify(
+                "org.x.App",
+                &perms(&format!("[Session Bus Policy]\n{name}=talk\n")),
+            );
+            assert_eq!(kinds(&s), [Kind::SandboxEscape], "{name}");
+        }
+        let s = classify(
+            "org.x.App",
+            &perms(
+                "[Session Bus Policy]\norg.freedesktop.portal.*=own\norg.freedesktop.secrets=talk\n",
+            ),
+        );
+        assert_eq!(s.findings[0].items.len(), 2);
     }
 }

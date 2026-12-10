@@ -8,6 +8,8 @@ A Flatpak app store in Rust on gpui, modelled on [Bazaar](https://github.com/baz
 - Browse, search, install, update and remove Flatpak apps from every configured remote.
 - Fast: the catalog loads from the local appstream cache and search runs in-process as you type.
 - No GLib/libflatpak/libostree in the process: Rust code only, plus gpui's own system libraries.
+- One place for every kind of update on the machine: apps (Flatpak), the operating system
+  (`systemd-sysupdate`) and device firmware (fwupd).
 
 ## Backend: how "pure Rust" talks to Flatpak
 
@@ -43,9 +45,11 @@ flowchart LR
 
 - `emporio-core`: blocking APIs, no UI types: `install`, `appstream::Catalog`, `flathub`,
   `transaction`, `images`, `keyfile`, `flatpakref`, `provider` (search provider results),
-  `config` (distributor configuration), `account` (Flathub login and bookmarks).
+  `config` (distributor configuration), `account` (Flathub login and bookmarks), `sysupdate`
+  (OS updates) and `fwupd` (firmware), both over the system bus.
 - `emporio-gpui`: one window with a grouped sidebar (Discover: Explore, Curated when configured,
-  Bookmarks when signed in; This computer: Installed, Updates, Activity; Manage: Permissions,
+  Bookmarks when signed in; This computer: Installed, Updates, Activity, and OS and Firmware when
+  `systemd-sysupdated` (with a host target) or fwupd is on the system bus; Manage: Permissions,
   Repositories; and the Flathub account entry) that becomes an icon rail below 1040 px and a
   bottom tab bar below 640 px, a top bar with the search field, app pages and a transaction
   queue that runs one `flatpak` process at a time. `daemon` owns the D-Bus side (below); the store lives at application
@@ -55,6 +59,7 @@ flowchart LR
 
 ```
 emporio [--no-window] [--search QUERY] [PATH|URI]...
+emporio --status | --help | --version
 ```
 
 The first instance takes `io.github.m0rf30.Emporio` on the session bus (zbus, on its own
@@ -64,6 +69,10 @@ calls `Search(query)`. Relative paths are made absolute first, since the owner r
 `OpenRef` takes what `flatpakref::normalize` accepts: a path or `file://` URI, an `https://`
 URL, `flatpak+https://` (becomes `https://`) or `appstream:<id>`. Without a session bus the
 app runs as a plain single window.
+
+`--status` does not open a window or take the bus name: it asks flatpak, sysupdated and fwupd
+what is pending (no metadata is downloaded) and prints one JSON line for a Waybar `custom`
+module, then exits.
 
 `--no-window` starts without a window, as `bazaar-daemon` does. Closing the last window quits
 unless the process was started with `--no-window` or `run-in-background: true` is set in the main
@@ -284,6 +293,37 @@ open articles refresh without restarting; the sidebar entry appears or disappear
 **Not implemented.** `hooks` (shell hooks and their dialogs) and search biases are ignored;
 `bazaar-hook://` tiles in articles are shown but do nothing when clicked.
 
+## OS updates
+
+The OS page exists when `org.freedesktop.sysupdate1` (systemd-sysupdated, systemd 257 or newer)
+is on the system bus and has a host target, as on image-based systems. `sysupdate` reads the
+targets, their versions and optional features, and works out whether an update is waiting; a
+download and install, freeing up space, and switching a feature run as jobs in the same queue as
+`flatpak` (`Op::SystemUpdate`, `SystemVacuum`, `SystemFeature`) and report progress as events.
+After an install the window offers the restart through `org.freedesktop.login1`; when the
+automatic update runs is read from the sysupdate timer on `org.freedesktop.systemd1`. Installing
+an older version and freeing up space authorize through polkit. The page shows the running and
+installed versions, every version on disk or on offer, features, system extensions and the
+timer. The name of the OS (sidebar, banners) comes from `os-release`.
+
+## Firmware
+
+The Firmware page exists when `org.freedesktop.fwupd` is on the system bus (fwupd 2.x); it is
+what GNOME Firmware offers. `fwupd` parses the daemon's `a{sv}` dictionaries into typed models
+(devices, releases, remotes, history, host security) and declares the client's feature flags so
+the daemon reports device problems and sends requests. Reading blocks on D-Bus, so the store
+reads on the background executor and again when the daemon signals a change (debounced).
+Installing, verifying, activating, unlocking, enabling a remote and refreshing the metadata run
+in the queue (`Op::Firmware*`), one at a time; the request fwupd makes during an update ("do
+not power off", "replug the device") opens a dialog.
+
+A release that goes back, repeats, carries a message, comes from a community remote, or touches
+what encrypts the disk asks first. "Update all" queues the plain updates at once, skips devices
+with a problem, and asks once, with the list, for the others. The page has the devices as a
+tree, the releases on offer with their notes, the security report (HSI) with what changed since
+the last boot, the update history, the firmware remotes (an agreement must be accepted before
+enabling), and installing a `.cab` file (also reachable by opening one with emporio).
+
 ## Roadmap
 
 1. **Now**: catalog, search, explore, app page, install/update/remove queue with progress, launch.
@@ -299,21 +339,24 @@ open articles refresh without restarting; the sidebar entry appears or disappear
 ## Flatpak packaging
 
 `packaging/io.github.m0rf30.Emporio.yml` repackages the released Linux tarballs on
-`org.freedesktop.Platform//25.08`; there is no source build. The release workflow swaps the
-tarballs for the ones it has just built.
+`org.freedesktop.Platform//25.08`; there is no source build. The manifest names the latest
+release: its two URLs and sha256 values are updated after each release. The release workflow
+swaps the tarballs for the ones it has just built, so it needs no edit.
 
 ```
 flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.Emporio.yml
 ```
 
-Permissions: Wayland, IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
+Permissions: Wayland and fallback X11 (gpui uses either), IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
 `own-name=io.github.m0rf30.Emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
 `host-etc` (distributor config in `/run/host/etc/emporio/`), writable
 `xdg-data/flatpak/overrides` and `talk-name=org.freedesktop.impl.portal.PermissionStore` (the
-Permissions page). Sandbox detection is
+Permissions page), and `system-talk-name` for `org.freedesktop.sysupdate1` (OS updates),
+`org.freedesktop.fwupd` (firmware), `org.freedesktop.login1` (restart) and
+`org.freedesktop.systemd1` (the update timer). Sandbox detection is
 `/.flatpak-info`. Transactions run with `--watch-bus` (a cancel or quit stops the host process);
 launching an app does not, so it outlives the store. The `.desktop`, D-Bus service (`Exec=`
 rewritten to `/app/bin/emporio --no-window`), search provider ini, metainfo and SVG icon are
-installed under `/app/share`; the autostart entry is not (a Flatpak has no `/etc/xdg/autostart`;
+installed under `/app/share`; the autostart entry is not (it is not installed by `just install` either: copy it to `/etc/xdg/autostart/` to opt in) (a Flatpak has no `/etc/xdg/autostart`;
 the D-Bus service starts the background instance on the first shell search).

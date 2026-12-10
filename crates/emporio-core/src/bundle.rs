@@ -98,7 +98,10 @@ pub fn load(path: &Path) -> Result<Loaded> {
         fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{:016x}-{}.png", fnv1a(&bytes), info.id));
         if !file.is_file() {
-            fs::write(&file, &bytes)?;
+            // Never leave a truncated icon under its final name: the name is a hash of the bytes.
+            let temp = file.with_extension(format!("png.{}.tmp", std::process::id()));
+            fs::write(&temp, &bytes)?;
+            fs::rename(&temp, &file)?;
         }
         info.app.icon = Some(Icon::Local(file));
     }

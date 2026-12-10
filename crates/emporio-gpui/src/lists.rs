@@ -119,16 +119,9 @@ struct Cols {
 }
 
 impl Lists {
-    pub fn new(window: &mut Window, cx: &mut Context<Emporio>) -> Self {
+    pub fn new(cx: &mut Context<Emporio>) -> Self {
         let filter = input::new_state(cx);
-        let handle = input::focus_handle(&filter, cx);
-        let subscriptions = vec![
-            // Escape blurs the field; keep the key bindings reachable.
-            cx.on_focus_out(&handle, window, |this, _, window, cx| {
-                window.focus(&this.focus, cx)
-            }),
-            cx.subscribe(&filter, |_, _, _: &TextChanged, cx| cx.notify()),
-        ];
+        let subscriptions = vec![cx.subscribe(&filter, |_, _, _: &TextChanged, cx| cx.notify())];
         let state = || ListState::new(0, ListAlignment::Top, px(600.));
         Self {
             filter,
@@ -348,29 +341,15 @@ fn subtitle(app: Option<&App>) -> String {
         .join(" · ")
 }
 
-/// Seconds the local clock is ahead of UTC, asked of `date` once.
-fn utc_offset() -> i64 {
-    static OFFSET: LazyLock<i64> = LazyLock::new(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|z| {
-                let z = z.trim();
-                let sign = if z.starts_with('-') { -1 } else { 1 };
-                let digits = z.trim_start_matches(['+', '-']);
-                let h: i64 = digits.get(0..2)?.parse().ok()?;
-                let m: i64 = digits.get(2..4)?.parse().ok()?;
-                Some(sign * (h * 3600 + m * 60))
-            })
-            .unwrap_or(0)
-    });
-    *OFFSET
+/// Seconds `zone`'s clock is ahead of UTC at the instant `unix`.
+fn offset_in(zone: &jiff::tz::TimeZone, unix: i64) -> i64 {
+    jiff::Timestamp::from_second(unix).map_or(0, |at| i64::from(zone.to_offset(at).seconds()))
 }
 
+/// `unix` as seconds on the local clock, with the offset in force at that instant.
 pub(crate) fn local(unix: i64) -> i64 {
-    unix + utc_offset()
+    static ZONE: LazyLock<jiff::tz::TimeZone> = LazyLock::new(jiff::tz::TimeZone::system);
+    unix + offset_in(&ZONE, unix)
 }
 
 /// `14:32` in local time.
@@ -1688,10 +1667,10 @@ impl Emporio {
         let updates: Vec<(fwupd::Device, fwupd::Release, Option<TagState>)> = {
             let s = self.store.read(cx);
             s.firmware_updates()
-                .into_iter()
+                .iter()
                 .map(|(d, r)| {
                     let tag = s.firmware_tag(&d.id, false);
-                    (d, r, tag)
+                    (d.clone(), r.clone(), tag)
                 })
                 .collect()
         };
@@ -2673,3 +2652,17 @@ trait WhenBg: Styled + Sized {
 }
 
 impl<T: Styled + Sized> WhenBg for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::offset_in;
+    use jiff::tz::TimeZone;
+
+    #[test]
+    fn offset_follows_daylight_saving_at_each_instant() {
+        let rome = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        // 2026-01-15 12:00 UTC and 2026-07-15 12:00 UTC.
+        assert_eq!(offset_in(&rome, 1_768_478_400), 3600);
+        assert_eq!(offset_in(&rome, 1_784_116_800), 7200);
+    }
+}

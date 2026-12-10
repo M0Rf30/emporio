@@ -138,7 +138,11 @@ pub fn select<'a>(
         .into_iter()
         .filter_map(|id| {
             let versions = &by_id[id];
-            match points.iter().find(|p| p.accepts(id)) {
+            match points
+                .iter()
+                .filter(|p| p.accepts(id))
+                .max_by_key(|p| p.name.len())
+            {
                 Some(point) => {
                     let wanted: Vec<&str> = if point.versions.is_empty() {
                         vec![app_branch]
@@ -277,6 +281,25 @@ mod tests {
             pick(&all, &other, None),
             [("Old plugin", "2-40"), ("Resynthesizer", "3")]
         );
+    }
+
+    #[test]
+    fn the_most_specific_point_wins() {
+        let all = [
+            addon("org.x.Foo.Debug.Bar", "Bar", "1", "46"),
+            addon("org.x.Foo.Debug.Bar", "Bar", "2", "46"),
+        ];
+        let point = |name: &str, version: &str| ExtensionPoint {
+            name: name.into(),
+            versions: vec![version.into()],
+        };
+        // Whatever the order, `org.x.Foo.Debug` decides, not its shorter prefix.
+        for points in [
+            [point("org.x.Foo", "1"), point("org.x.Foo.Debug", "2")],
+            [point("org.x.Foo.Debug", "2"), point("org.x.Foo", "1")],
+        ] {
+            assert_eq!(pick(&all, &points, None), [("Bar", "2")]);
+        }
     }
 
     #[test]

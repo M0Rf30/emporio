@@ -10,6 +10,7 @@
 //! an absolute path, an `http(s)://` URL, or `appstream:<id>`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -179,7 +180,8 @@ fn absolute(path: &str, cwd: &Path) -> String {
 }
 
 /// The canonical form of a command-line argument or URI:
-/// - `flatpak+https://…` / `flatpak+http://…` become `https://…` / `http://…`;
+/// - `flatpak+https://…` becomes `https://…`; plain `http://` is refused, since whoever can
+///   rewrite the file chooses the remote and key that get installed;
 /// - `file://…` and plain paths become absolute paths (relative to `cwd`);
 /// - `appstream:id` and `appstream://id` become `appstream:id` (a `.desktop` suffix dropped).
 ///
@@ -191,12 +193,7 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
     }
     let lower = arg.to_ascii_lowercase();
     // Schemes are case-insensitive; the rest of a URL is not.
-    for (prefix, scheme) in [
-        ("flatpak+https://", "https://"),
-        ("flatpak+http://", "http://"),
-        ("https://", "https://"),
-        ("http://", "http://"),
-    ] {
+    for (prefix, scheme) in [("flatpak+https://", "https://"), ("https://", "https://")] {
         if lower.starts_with(prefix) {
             return Ok(format!("{scheme}{}", &arg[prefix.len()..]));
         }
@@ -236,7 +233,7 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
 pub fn parse_target(canonical: &str) -> Target {
     if let Some(id) = canonical.strip_prefix("appstream:") {
         Target::App(id.to_string())
-    } else if canonical.starts_with("https://") || canonical.starts_with("http://") {
+    } else if canonical.starts_with("https://") {
         Target::Ref(Source::Url(canonical.to_string()))
     } else {
         Target::Ref(Source::Path(PathBuf::from(canonical)))
@@ -256,7 +253,14 @@ pub struct Loaded {
 pub fn load(source: &Source) -> Result<Loaded> {
     match source {
         Source::Path(path) => {
-            let text = fs::read_to_string(path)?;
+            let mut text = String::new();
+            // A FIFO or a device must not exhaust memory: read one byte past the limit.
+            fs::File::open(path)?
+                .take(MAX_SIZE + 1)
+                .read_to_string(&mut text)?;
+            if text.len() as u64 > MAX_SIZE {
+                return Err(Error::Parse(crate::fl!("core-ref-too-large")));
+            }
             Ok(Loaded {
                 info: FlatpakRef::parse(&text)?,
                 file: path.clone(),
@@ -386,8 +390,20 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
             "appstream:org.gimp.GIMP"
         );
         assert!(normalize("ftp://x/y", cwd).is_err());
+        assert!(normalize("http://dl.flathub.org/a.flatpakref", cwd).is_err());
+        assert!(normalize("flatpak+http://dl.flathub.org/a.flatpakref", cwd).is_err());
         assert!(normalize("appstream:", cwd).is_err());
         assert!(normalize("  ", cwd).is_err());
+    }
+
+    #[test]
+    fn an_oversized_local_ref_is_refused() {
+        let dir = std::env::temp_dir().join(format!("emporio-ref-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.flatpakref");
+        fs::write(&file, vec![b'a'; MAX_SIZE as usize + 1]).unwrap();
+        assert!(load(&Source::Path(file)).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

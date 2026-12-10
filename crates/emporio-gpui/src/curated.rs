@@ -434,7 +434,7 @@ impl Emporio {
                 div()
                     .text_sm()
                     .text_color(t.muted)
-                    .child(self.markdown(&blocks, &mut next, t, cx)),
+                    .child(self.markdown(&blocks, None, &mut next, t, cx)),
             );
         }
 
@@ -696,7 +696,7 @@ impl Emporio {
             .into_any_element(),
             Load::Ready(blocks) => {
                 let mut next = 0;
-                self.markdown(&blocks, &mut next, t, cx)
+                self.markdown(&blocks, Some(uri), &mut next, t, cx)
             }
         };
         div()

@@ -459,9 +459,6 @@ impl Emporio {
             return wrap.into_any_element();
         }
         let mut menu = div()
-            .absolute()
-            .top(px(metric::H_CONTROL + 4.))
-            .right_0()
             .flex()
             .flex_col()
             .w(px(232.))
@@ -475,27 +472,27 @@ impl Emporio {
                 cx.notify();
             }));
         let links = [
-            ("os-menu-home", "globe", "os-menu-home", &st.os.home_url),
+            (
+                "os-menu-home",
+                "globe",
+                emporio_core::fl!("os-menu-home"),
+                &st.os.home_url,
+            ),
             (
                 "os-menu-support",
                 "info",
-                "os-menu-support",
+                emporio_core::fl!("os-menu-support"),
                 &st.os.support_url,
             ),
             (
                 "os-menu-report",
                 "warning",
-                "os-menu-report",
+                emporio_core::fl!("os-menu-report"),
                 &st.os.bug_report_url,
             ),
         ];
-        for (id, icon, key, url) in links {
+        for (id, icon, label, url) in links {
             let Some(url) = url.clone() else { continue };
-            let label = match key {
-                "os-menu-home" => emporio_core::fl!("os-menu-home"),
-                "os-menu-support" => emporio_core::fl!("os-menu-support"),
-                _ => emporio_core::fl!("os-menu-report"),
-            };
             menu = menu.child(menu_item(id, icon, &label, t.fg, t).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.system_ui.menu = false;
@@ -539,7 +536,19 @@ impl Emporio {
                 })),
             );
         }
-        wrap = wrap.child(menu);
+        // Deferred, so the page below does not paint over it.
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .right_0()
+                .top(px(metric::H_CONTROL + 4.))
+                .child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .child(menu),
+                )),
+        );
         wrap.into_any_element()
     }
 

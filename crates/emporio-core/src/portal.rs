@@ -101,7 +101,9 @@ impl PortalPermission {
     /// The state behind the stored strings of one app (`None`: no entry).
     pub fn state(&self, stored: Option<&[String]>) -> PortalState {
         match stored.and_then(|values| values.first()) {
+            // The portal's tri-state `ask` prompts again, like no entry.
             None => PortalState::Unset,
+            Some(first) if first == "ask" => PortalState::Unset,
             Some(first) if first == self.deny[0] => PortalState::Denied,
             Some(_) => PortalState::Allowed,
         }
@@ -130,6 +132,8 @@ mod tests {
             assert_eq!(p.state(Some(&stored(false))), PortalState::Denied);
             assert_eq!(p.state(None), PortalState::Unset);
         }
+        let ask = ["ask".to_string()];
+        assert_eq!(PERMISSIONS[0].state(Some(&ask)), PortalState::Unset);
         // Location keeps any accuracy but NONE as allowed.
         let location = PERMISSIONS.iter().find(|p| p.table == "location").unwrap();
         let city = ["CITY".to_string(), "17".to_string()];

@@ -230,14 +230,42 @@ struct ShotJson {
 
 #[derive(Deserialize)]
 struct SizeJson {
+    #[serde(default)]
     src: String,
+    #[serde(default, deserialize_with = "text_or_number")]
     width: Option<String>,
+    #[serde(default, deserialize_with = "text_or_number")]
     scale: Option<String>,
+}
+
+/// A string that Flathub sometimes sends as a number.
+fn text_or_number<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// `id` as one URL path segment.
+fn segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for b in id.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[derive(Deserialize)]
 struct ReleaseJson {
     version: Option<String>,
+    #[serde(default, deserialize_with = "text_or_number")]
     timestamp: Option<String>,
     description: Option<String>,
 }
@@ -281,6 +309,7 @@ impl ShotJson {
         let mut sizes: Vec<(u32, String)> = self
             .sizes
             .into_iter()
+            .filter(|s| !s.src.is_empty())
             .filter(|s| s.scale.as_deref().is_none_or(|scale| scale == "1x"))
             .map(|s| (s.width.and_then(|w| w.parse().ok()).unwrap_or(0), s.src))
             .collect();
@@ -444,7 +473,7 @@ impl Flathub {
     pub fn summary(&self, id: &str) -> Result<Summary> {
         let json: SummaryJson = self
             .agent
-            .get(&format!("{BASE}/summary/{id}"))
+            .get(&format!("{BASE}/summary/{}", segment(id)))
             .call()
             .map_err(http_error)?
             .body_mut()
@@ -457,7 +486,7 @@ impl Flathub {
     pub fn app(&self, id: &str) -> Result<App> {
         let json: AppJson = self
             .agent
-            .get(&format!("{BASE}/appstream/{id}"))
+            .get(&format!("{BASE}/appstream/{}", segment(id)))
             .call()
             .map_err(http_error)?
             .body_mut()
@@ -524,7 +553,7 @@ impl Flathub {
     pub fn installs_total(&self, id: &str) -> Result<Option<u64>> {
         let json: StatsJson = self
             .agent
-            .get(&format!("{BASE}/stats/{id}"))
+            .get(&format!("{BASE}/stats/{}", segment(id)))
             .call()
             .map_err(http_error)?
             .body_mut()
@@ -537,7 +566,7 @@ impl Flathub {
     pub fn age_rating(&self, id: &str) -> Result<Option<AgeRating>> {
         let json: RatedJson = self
             .agent
-            .get(&format!("{BASE}/appstream/{id}"))
+            .get(&format!("{BASE}/appstream/{}", segment(id)))
             .call()
             .map_err(http_error)?
             .body_mut()
@@ -782,5 +811,23 @@ mod tests {
             summary.download_size, summary.installed_size, summary.permissions
         );
         assert!(summary.download_size.is_some() && !summary.permissions.is_empty());
+    }
+
+    #[test]
+    fn ids_are_encoded_as_one_path_segment() {
+        assert_eq!(segment("org.gimp.GIMP"), "org.gimp.GIMP");
+        assert_eq!(segment("a/b?c#d e"), "a%2Fb%3Fc%23d%20e");
+    }
+
+    #[test]
+    fn numeric_sizes_and_timestamps_do_not_fail_the_entry() {
+        let shot: ShotJson = serde_json::from_str(
+            r#"{"sizes":[{"src":"a","width":752,"scale":1},{"width":"9"},{"src":"b","width":"1920"}]}"#,
+        )
+        .unwrap();
+        let (_, shot) = shot.into_screenshot().unwrap();
+        assert_eq!(shot.full, "b");
+        let r: ReleaseJson = serde_json::from_str(r#"{"timestamp":1700000000}"#).unwrap();
+        assert_eq!(r.timestamp.as_deref(), Some("1700000000"));
     }
 }

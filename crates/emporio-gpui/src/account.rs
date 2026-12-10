@@ -54,6 +54,11 @@ pub struct Accounts {
     pub favorites: Load<Vec<Favorite>>,
     /// Bookmark changes in flight, by app id.
     toggling: HashSet<String>,
+    /// Changes with every sign-in and sign-out: an answer to a question asked under an
+    /// earlier one is about a session that is gone.
+    epoch: u64,
+    /// Changes with every bookmark edit: a list fetched before it does not know the edit.
+    edits: u64,
 }
 
 impl Default for Accounts {
@@ -68,6 +73,8 @@ impl Default for Accounts {
             error: None,
             favorites: Load::Loading,
             toggling: HashSet::new(),
+            epoch: 0,
+            edits: 0,
         }
     }
 }
@@ -105,11 +112,14 @@ impl Store {
             loop {
                 if first || account.signed_in() {
                     let verifying = account.clone();
+                    let Ok(epoch) = this.update(cx, |s, _| s.accounts.epoch) else {
+                        break;
+                    };
                     let verified = cx
                         .background_executor()
                         .spawn(async move { verifying.verify() })
                         .await;
-                    let applied = this.update(cx, |s, cx| s.verified(verified, cx));
+                    let applied = this.update(cx, |s, cx| s.verified(epoch, verified, cx));
                     if applied.is_err() {
                         break;
                     }
@@ -122,7 +132,15 @@ impl Store {
     }
 
     /// Takes in the result of asking Flathub who the session belongs to.
-    fn verified(&mut self, result: emporio_core::Result<Option<User>>, cx: &mut Context<Self>) {
+    fn verified(
+        &mut self,
+        epoch: u64,
+        result: emporio_core::Result<Option<User>>,
+        cx: &mut Context<Self>,
+    ) {
+        if epoch != self.accounts.epoch {
+            return;
+        }
         match result {
             Ok(Some(user)) => {
                 let was_in = self.accounts.user.is_some();
@@ -151,6 +169,7 @@ impl Store {
 
     fn signed_out(&mut self) {
         let a = &mut self.accounts;
+        a.epoch += 1;
         a.user = None;
         a.favorites = Load::Loading;
         a.toggling.clear();
@@ -251,6 +270,7 @@ impl Store {
             this.update(cx, |s, cx| {
                 match done {
                     Ok(user) => {
+                        s.accounts.epoch += 1;
                         s.accounts.user = Some(user);
                         s.accounts.flow = Flow::Idle;
                         s.reload_favorites(cx);
@@ -302,13 +322,19 @@ impl Store {
             self.accounts.favorites = Load::Loading;
         }
         let account = self.accounts.account.clone();
+        let (epoch, edits) = (self.accounts.epoch, self.accounts.edits);
         cx.spawn(async move |this, cx| {
             let list = cx
                 .background_executor()
                 .spawn(async move { account.favorites() })
                 .await;
             this.update(cx, |s, cx| {
+                if s.accounts.epoch != epoch {
+                    return;
+                }
                 match list {
+                    // Edited meanwhile: this list may not have the edit.
+                    Ok(_) if s.accounts.edits != edits => {}
                     Ok(list) => s.accounts.favorites = Load::Ready(list),
                     Err(Error::Unauthorized) => {
                         if s.accounts.user.is_some() {
@@ -339,6 +365,7 @@ impl Store {
         }
         let wanted = !list.iter().any(|f| f.app_id == id);
         set_listed(list, id, wanted);
+        self.accounts.edits += 1;
         cx.notify();
         let account = self.accounts.account.clone();
         let id = id.to_string();
@@ -350,6 +377,7 @@ impl Store {
                 .await;
             this.update(cx, |s, cx| {
                 s.accounts.toggling.remove(&key);
+                s.accounts.edits += 1;
                 match result {
                     Ok(()) => {}
                     Err(Error::Unauthorized) => {
@@ -1146,8 +1174,13 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let a = &self.store.read(cx).accounts;
-        if a.user.is_none() || app.remote != "flathub" {
+        let store = self.store.read(cx);
+        let a = &store.accounts;
+        let from_flathub = store
+            .remotes
+            .iter()
+            .any(|r| r.name == app.remote && crate::remotes::is_flathub_url(&r.url));
+        if a.user.is_none() || !from_flathub {
             return None;
         }
         let ready = matches!(a.favorites, Load::Ready(_));

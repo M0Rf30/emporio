@@ -37,6 +37,14 @@ pub use sysstate::*;
 
 /// Finished jobs kept in the queue list.
 const KEEP_FINISHED: usize = 30;
+/// Finished jobs the Activity page remembers.
+const KEEP_HISTORY: usize = 200;
+
+fn remember(history: &mut Vec<Finished>, finished: Finished) {
+    history.push(finished);
+    let excess = history.len().saturating_sub(KEEP_HISTORY);
+    history.drain(..excess);
+}
 /// Hits fetched for each Explore section: the shelf shows the first few, "See all" the rest.
 const SECTION_SIZE: u32 = 30;
 /// After this long without an answer Flathub counts as unreachable, so Explore can say so
@@ -171,6 +179,9 @@ pub struct Store {
     pub appstream_busy: bool,
     /// Bumped by each [`Store::refresh_appstream`], so a slow older one is dropped.
     appstream_generation: u64,
+    /// The appstream files `catalog` was parsed from; a refresh that leaves them as they were
+    /// does not parse them again.
+    catalog_stamp: Vec<FileStamp>,
     /// Main categories with app counts, most populated first.
     pub categories: Vec<(String, usize)>,
     pub installed: Vec<InstalledRef>,
@@ -297,6 +308,7 @@ impl Store {
             sections,
             jobs: Vec::new(),
             history: Vec::new(),
+            catalog_stamp: Vec::new(),
             ref_meta: HashMap::new(),
             ref_meta_busy: false,
             ref_meta_generation: 0,
@@ -490,9 +502,17 @@ impl Store {
         cx.spawn(async move |this, cx| {
             let dist = cx
                 .background_executor()
-                .spawn(async { Distribution::load() })
+                .spawn(async { Distribution::try_load() })
                 .await;
             this.update(cx, |s, cx| {
+                // A configuration that does not parse must not drop the blocklists in force.
+                let dist = match dist {
+                    Ok(dist) => dist,
+                    Err(e) => {
+                        log::warn!("distributor configuration not reloaded: {e}");
+                        return;
+                    }
+                };
                 s.dist = Arc::new(dist);
                 if let Some(daemon) = &s.daemon {
                     daemon.shared.publish_distribution(s.dist.clone());
@@ -545,6 +565,8 @@ impl Store {
             this.update(cx, |s, cx| {
                 let state = match parsed {
                     Ok(blocks) => Load::Ready(Arc::new(blocks)),
+                    // What is on screen stays, rather than turn into an error.
+                    Err(_) if matches!(s.articles.get(&location), Some(Load::Ready(_))) => return,
                     Err(e) => Load::Failed(e.to_string()),
                 };
                 s.articles.insert(location, state);
@@ -581,6 +603,7 @@ impl Store {
             this.update(cx, |s, cx| {
                 let state = match loaded {
                     Ok(list) => Load::Ready(Arc::new(list)),
+                    Err(_) if matches!(s.feeds.get(&location), Some(Load::Ready(_))) => return,
                     Err(e) => Load::Failed(e.to_string()),
                 };
                 s.feeds.insert(location, state);
@@ -680,7 +703,10 @@ impl Store {
             let (installations, remotes) = bg.spawn(async { read_remotes() }).await;
 
             let sources = catalog_sources(&installations, &remotes);
-            let catalog = bg.spawn(async move { Catalog::load(&sources, install::default_arch()) });
+            let catalog = bg.spawn(async move {
+                let stamp = appstream_stamp(&sources, install::default_arch());
+                (Catalog::load(&sources, install::default_arch()), stamp)
+            });
             let for_installed = installations.clone();
             let installed = bg.spawn(async move { read_installed(&for_installed) });
             let flatpak = bg.spawn(async { transaction::available() });
@@ -707,8 +733,9 @@ impl Store {
                 cx.notify();
             })
             .ok();
-            let catalog = catalog.await;
+            let (catalog, stamp) = catalog.await;
             this.update(cx, |s, cx| {
+                s.catalog_stamp = stamp;
                 s.set_catalog(catalog, cx);
                 s.refresh_appstream(false, cx);
             })
@@ -783,12 +810,17 @@ impl Store {
         self.appstream_busy = true;
         cx.notify();
         let sources = catalog_sources(&self.installations, &self.remotes);
+        let known = self.catalog_stamp.clone();
         cx.spawn(async move |this, cx| {
-            let (fetched, catalog) = cx
+            let (fetched, loaded) = cx
                 .background_executor()
                 .spawn(async move {
                     let fetched = transaction::refresh_appstream();
-                    (fetched, Catalog::load(&sources, install::default_arch()))
+                    let arch = install::default_arch();
+                    let stamp = appstream_stamp(&sources, arch);
+                    // Nothing new on disk: the catalog on screen is already this one.
+                    let loaded = (stamp != known).then(|| (Catalog::load(&sources, arch), stamp));
+                    (fetched, loaded)
                 })
                 .await;
             this.update(cx, |s, cx| {
@@ -806,7 +838,12 @@ impl Store {
                         ));
                     }
                 }
-                s.set_catalog(catalog, cx);
+                if let Some((catalog, stamp)) = loaded {
+                    s.catalog_stamp = stamp;
+                    s.set_catalog(catalog, cx);
+                } else {
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -1366,12 +1403,15 @@ impl Store {
         match job.state {
             JobState::Queued => {
                 job.state = JobState::Cancelled;
-                self.history.push(Finished {
-                    title: job.title.clone(),
-                    op: job.op.clone(),
-                    outcome: Outcome::Cancelled,
-                    at: unix_now(),
-                });
+                remember(
+                    &mut self.history,
+                    Finished {
+                        title: job.title.clone(),
+                        op: job.op.clone(),
+                        outcome: Outcome::Cancelled,
+                        at: unix_now(),
+                    },
+                );
             }
             JobState::Running { .. } => {
                 // A firmware job that started writing cannot be stopped: it runs on.
@@ -1572,16 +1612,19 @@ impl Store {
                 Err(_) if job.cancel_requested => JobState::Cancelled,
                 Err(e) => JobState::Failed(e),
             };
-            self.history.push(Finished {
-                title: job.title.clone(),
-                op: job.op.clone(),
-                outcome: match &job.state {
-                    JobState::Failed(e) => Outcome::Failed(e.clone()),
-                    JobState::Cancelled => Outcome::Cancelled,
-                    _ => Outcome::Done,
+            remember(
+                &mut self.history,
+                Finished {
+                    title: job.title.clone(),
+                    op: job.op.clone(),
+                    outcome: match &job.state {
+                        JobState::Failed(e) => Outcome::Failed(e.clone()),
+                        JobState::Cancelled => Outcome::Cancelled,
+                        _ => Outcome::Done,
+                    },
+                    at: unix_now(),
                 },
-                at: unix_now(),
-            });
+            );
             finished = Some((
                 job.op.clone(),
                 match &job.state {
@@ -1634,6 +1677,30 @@ fn catalog_sources(
                 installations.iter().find(|i| i.scope == r.scope)?.clone(),
                 r.clone(),
             ))
+        })
+        .collect()
+}
+
+/// What identifies an appstream file: where it really is, when it changed, how big it is.
+type FileStamp = (PathBuf, Option<std::time::SystemTime>, u64);
+
+/// The files [`Catalog::load`] reads for `sources`, as they are now.
+fn appstream_stamp(sources: &[(Installation, Remote)], arch: &str) -> Vec<FileStamp> {
+    sources
+        .iter()
+        .filter_map(|(installation, remote)| {
+            let arch_dir = installation
+                .path
+                .join("appstream")
+                .join(&remote.name)
+                .join(arch);
+            let file = [arch_dir.join("active"), arch_dir]
+                .iter()
+                .flat_map(|dir| ["appstream.xml.gz", "appstream.xml"].map(|name| dir.join(name)))
+                .find(|path| path.is_file())?;
+            let meta = std::fs::metadata(&file).ok()?;
+            let real = std::fs::canonicalize(&file).unwrap_or(file);
+            Some((real, meta.modified().ok(), meta.len()))
         })
         .collect()
 }

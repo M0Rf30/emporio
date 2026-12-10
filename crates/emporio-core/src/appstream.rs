@@ -89,7 +89,7 @@ impl Haystack {
             90
         } else if self.name.starts_with(term) {
             80
-        } else if self.id_tail.starts_with(term) {
+        } else if self.id_tail.starts_with(term) || self.id.starts_with(term) {
             70
         } else if self.name_words.iter().any(|w| w.starts_with(term)) {
             60
@@ -97,10 +97,17 @@ impl Haystack {
             50
         } else if term.chars().count() >= MIN_INNER_MATCH && self.name.contains(term) {
             40
+        } else if term.chars().count() >= MIN_INNER_MATCH && self.id.contains(term) {
+            45
         } else if self.keywords.iter().any(|k| starts(k)) {
             30
         } else if starts(&self.summary) {
             20
+        } else if term.chars().count() >= MIN_INNER_MATCH
+            && !term.chars().all(char::is_alphanumeric)
+            && (self.summary.contains(term) || self.keywords.iter().any(|k| k.contains(term)))
+        {
+            15
         } else if starts(&self.developer) {
             10
         } else {
@@ -739,6 +746,13 @@ impl Builder {
             .iter()
             .find_map(|&size| {
                 let (w, h, file) = self.cached_icons.iter().find(|i| i.0 == size)?;
+                // The file name comes from the XML: it must stay inside the icon directory.
+                if !Path::new(file)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return None;
+                }
                 let path = icon_dir.join(format!("{w}x{h}")).join(file);
                 path.is_file().then_some(Icon::Local(path))
             })
@@ -756,17 +770,162 @@ impl Builder {
 /// Flattens an HTML or AppStream description (`<p>`, `<ul>`, `<ol>`, `<li>`) into blocks; also
 /// the notes of a firmware release.
 pub fn description_blocks(html: &str) -> Vec<Block> {
-    let xml = format!(
-        "<components><component type=\"desktop-application\"><id>x</id>\
-         <description>{html}</description></component></components>"
-    );
-    match parse(xml.as_bytes(), Path::new(""), "") {
-        Ok(mut parsed) => parsed.apps.pop().map(|a| a.description).unwrap_or_default(),
-        Err(e) => {
-            log::warn!("description markup: {e}");
-            Vec::new()
+    // Input that closes the wrapper could add components of its own.
+    if !html.to_ascii_lowercase().contains("</description") {
+        let xml = format!(
+            "<components><component type=\"desktop-application\"><id>x</id>\
+             <description>{}</description></component></components>",
+            xmlize(html)
+        );
+        match parse(xml.as_bytes(), Path::new(""), "") {
+            Ok(mut parsed) => {
+                if let Some(app) = parsed.apps.pop() {
+                    return app.description;
+                }
+            }
+            Err(e) => log::debug!("description markup: {e}"),
         }
     }
+    // Malformed markup: keep the text, lose the structure.
+    let text = collapse(&strip_tags(html));
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Block::Paragraph(text)]
+    }
+}
+
+/// A few HTML entities XML does not define, as they show up in descriptions.
+fn html_entity(name: &str) -> Option<char> {
+    Some(match name {
+        "nbsp" => '\u{a0}',
+        "copy" => '\u{a9}',
+        "reg" => '\u{ae}',
+        "trade" => '\u{2122}',
+        "mdash" => '\u{2014}',
+        "ndash" => '\u{2013}',
+        "hellip" => '\u{2026}',
+        "lsquo" => '\u{2018}',
+        "rsquo" => '\u{2019}',
+        "ldquo" => '\u{201c}',
+        "rdquo" => '\u{201d}',
+        "bull" => '\u{2022}',
+        "middot" => '\u{b7}',
+        "times" => '\u{d7}',
+        "deg" => '\u{b0}',
+        "eacute" => '\u{e9}',
+        _ => return None,
+    })
+}
+
+/// The entity at the start of `s` (after the `&`): its name and length including `;`.
+fn entity_at(s: &str) -> Option<(&str, usize)> {
+    let end = s.find(';').filter(|&e| e <= 10)?;
+    let name = &s[..end];
+    let body = name.strip_prefix('#').unwrap_or(name);
+    (!body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric())).then_some((name, end + 1))
+}
+
+/// Makes loose HTML parse as XML: stray `&` become `&amp;`, HTML entities become characters,
+/// and void tags (`<br>`) are closed.
+fn xmlize(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find(['&', '<']) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(after) = rest.strip_prefix('&') {
+            match entity_at(after) {
+                Some((name, len))
+                    if matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+                        || name.starts_with('#') =>
+                {
+                    out.push('&');
+                    out.push_str(&after[..len]);
+                    rest = &after[len..];
+                }
+                Some((name, len)) if html_entity(name).is_some() => {
+                    out.push(html_entity(name).unwrap_or_default());
+                    rest = &after[len..];
+                }
+                _ => {
+                    out.push_str("&amp;");
+                    rest = after;
+                }
+            }
+        } else if let Some(end) = rest.find('>') {
+            let tag = &rest[..end];
+            let name = tag[1..]
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(name.as_str(), "br" | "hr" | "img" | "wbr") {
+                // A void tag only separates words.
+                out.push(' ');
+            } else {
+                out.push_str(tag);
+                out.push('>');
+            }
+            rest = &rest[end + 1..];
+        } else {
+            // A lone `<`.
+            out.push_str("&lt;");
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of `html` without tags, with entities resolved.
+fn strip_tags(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(['&', '<']) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(after) = rest.strip_prefix('&') {
+            let decoded = entity_at(after).and_then(|(name, len)| {
+                let c = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    _ => match name.strip_prefix('#') {
+                        Some(n) => {
+                            let code = match n.strip_prefix(['x', 'X']) {
+                                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                                None => n.parse().ok()?,
+                            };
+                            char::from_u32(code)?
+                        }
+                        None => html_entity(name)?,
+                    },
+                };
+                Some((c, len))
+            });
+            match decoded {
+                Some((c, len)) => {
+                    out.push(c);
+                    rest = &after[len..];
+                }
+                None => {
+                    out.push('&');
+                    rest = after;
+                }
+            }
+        } else if let Some(end) = rest.find('>') {
+            out.push(' ');
+            rest = &rest[end + 1..];
+        } else {
+            out.push('<');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Component types the store lists.
@@ -792,9 +951,19 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
 
     loop {
         buf.clear();
-        let event = reader
-            .read_event_into(&mut buf)
-            .map_err(|e| Error::Parse(e.to_string()))?;
+        let event = match reader.read_event_into(&mut buf) {
+            Ok(event) => event,
+            // A damaged or truncated file keeps what was read before the damage: one bad
+            // byte must not drop the whole remote.
+            Err(e) if !parsed.apps.is_empty() || !parsed.addons.is_empty() => {
+                log::warn!(
+                    "appstream: {e}; keeping the {} apps read so far",
+                    parsed.apps.len()
+                );
+                break;
+            }
+            Err(e) => return Err(Error::Parse(e.to_string())),
+        };
         let (start, empty) = match &event {
             Event::Start(e) => (Some(e), false),
             Event::Empty(e) => (Some(e), true),
@@ -892,7 +1061,7 @@ fn parse(reader: impl BufRead, icon_dir: &Path, remote: &str) -> Result<Parsed> 
                         "gt" => text.push('>'),
                         "quot" => text.push('"'),
                         "apos" => text.push('\''),
-                        _ => {}
+                        other => text.extend(html_entity(other)),
                     }
                 }
             }
@@ -1461,5 +1630,54 @@ mod tests {
         println!("{} apps in {:?}", catalog.len(), start.elapsed());
         assert!(catalog.len() > 1000);
         assert!(!catalog.search("gimp", 5).is_empty());
+    }
+
+    #[test]
+    fn loose_description_markup_keeps_its_text() {
+        assert_eq!(
+            description_blocks("<p>Q & A</p>"),
+            [Block::Paragraph("Q & A".into())]
+        );
+        assert_eq!(
+            description_blocks("<p>x<br>y&nbsp;z &copy;</p><ul><li>a</li></ul>"),
+            [
+                Block::Paragraph("x y z \u{a9}".into()),
+                Block::List {
+                    ordered: false,
+                    items: vec!["a".into()]
+                }
+            ]
+        );
+        // Unclosed tags fall back to plain text.
+        assert_eq!(
+            description_blocks("<p>one <b>two</p>"),
+            [Block::Paragraph("one two".into())]
+        );
+        // The wrapper cannot be closed from inside.
+        assert_eq!(
+            description_blocks("a</description><component type=\"addon\"><id>y</id></component>"),
+            [Block::Paragraph("a y".into())]
+        );
+    }
+
+    #[test]
+    fn truncated_catalog_keeps_the_apps_before_the_damage() {
+        let xml = "<components><component type=\"desktop-application\"><id>a.A</id><name>A</name></component><component type=\"desktop-application\"><id>b.B</id></nope></components>";
+        let parsed = Catalog::parse_reader(xml.as_bytes(), Path::new(""), "r").unwrap();
+        assert_eq!(parsed.apps.len(), 1);
+        assert!(
+            Catalog::parse_reader("<components></nope>".as_bytes(), Path::new(""), "r").is_err()
+        );
+    }
+
+    #[test]
+    fn dotted_terms_match_ids() {
+        let mut c = Catalog::default();
+        c.extend(vec![App {
+            id: "org.gimp.GIMP".into(),
+            name: "GIMP".into(),
+            ..App::default()
+        }]);
+        assert_eq!(c.search("org.gimp", 5).len(), 1);
     }
 }

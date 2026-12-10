@@ -147,7 +147,6 @@ impl Emporio {
         let perm_inputs = crate::perms::Inputs::new(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let search_focus = input::focus_handle(&search, cx);
         Theme::sync(window, cx);
         let subscriptions = vec![
             window.observe_window_appearance(|window, cx| Theme::sync(window, cx)),
@@ -176,12 +175,12 @@ impl Emporio {
                 }
                 cx.notify();
             }),
+            // The hero turns only while the window has the focus.
+            cx.observe_window_activation(window, |this, window, _| {
+                this.explore.set_active(window.is_window_active())
+            }),
             cx.subscribe(&search, |this, _, _: &TextChanged, cx| {
                 this.search_changed(cx)
-            }),
-            // Escape blurs the field; keep the key bindings reachable.
-            cx.on_focus_out(&search_focus, window, |this, _, window, cx| {
-                window.focus(&this.focus, cx)
             }),
         ];
         let dist = store.read(cx).dist.clone();
@@ -219,10 +218,14 @@ impl Emporio {
             focus,
             shot: 0,
             show_runtimes: false,
-            lists: crate::lists::Lists::new(window, cx),
+            lists: crate::lists::Lists::new(cx),
             expanded: HashSet::new(),
             carousel: HashMap::new(),
-            explore: Default::default(),
+            explore: {
+                let mut explore = crate::explore::ExploreState::default();
+                explore.set_active(window.is_window_active());
+                explore
+            },
             more_open: false,
             system_ui: Default::default(),
             firmware_ui: Default::default(),
@@ -479,6 +482,11 @@ impl Render for Emporio {
             .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
             // A single-line field passes Tab up instead of inserting it.
             .on_action(|_: &input::Tab, window, cx| window.focus_next(cx))
+            // Escape blurs a field and passes up; the window takes the focus, so that the
+            // key bindings stay reachable.
+            .on_action(
+                cx.listener(|this, _: &input::Escape, window, cx| window.focus(&this.focus, cx)),
+            )
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 input::focus(&this.search, window, cx)
             }))

@@ -45,6 +45,8 @@ fn main() {
         )
         .init();
 
+    // Before anything is printed, so that the usage and the errors are localised.
+    emporio_core::i18n::init_from_system();
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cli = match Cli::parse(std::env::args().skip(1), &cwd) {
         Ok(Parsed::Run(cli)) => cli,
@@ -59,7 +61,6 @@ fn main() {
         }
     };
     if cli.status {
-        emporio_core::i18n::init_from_system();
         println!("{}", daemon::Pending::read().json());
         return;
     }
@@ -89,7 +90,6 @@ fn main() {
     application()
         .with_assets(assets::source())
         .run(move |cx: &mut App| {
-            emporio_core::i18n::init_from_system();
             fonts::install(cx);
             cx.set_global(Theme::pick(cx.window_appearance()));
             input::bind_keys(cx);

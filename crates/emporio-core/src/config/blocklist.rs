@@ -114,28 +114,51 @@ fn verdict(c: &RawCondition, env: &Environment) -> Verdict {
     }
 }
 
-/// One blocklist's id sets, `^(…)$` over literals and regexes.
-struct Matchers {
-    allow: Option<Regex>,
-    block: Option<Regex>,
+/// A set of ids: literals, and regexes that must match the whole id. Each regex is compiled
+/// on its own, so one pattern's syntax (an extended-mode `#` comment, flags) cannot leak into
+/// the others.
+#[derive(Default)]
+struct IdSet {
+    literals: HashSet<String>,
+    regexes: Vec<Regex>,
 }
 
-fn full_match(literals: Option<&[String]>, regexes: Option<&[String]>) -> Option<Regex> {
-    let mut alternatives: Vec<String> = literals
-        .unwrap_or_default()
-        .iter()
-        .map(|id| regex::escape(id))
-        .collect();
+impl IdSet {
+    fn is_match(&self, id: &str) -> bool {
+        self.literals.contains(id) || self.regexes.iter().any(|re| re.is_match(id))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.literals.is_empty() && self.regexes.is_empty()
+    }
+}
+
+/// One blocklist's id sets.
+struct Matchers {
+    allow: IdSet,
+    block: IdSet,
+}
+
+/// Compiles `pattern` as a whole-id match. The closing parenthesis goes on its own line in
+/// the second attempt, so a trailing extended-mode comment does not swallow it.
+fn full_regex(pattern: &str) -> std::result::Result<Regex, regex::Error> {
+    Regex::new(pattern)?;
+    Regex::new(&format!(r"\A(?:{pattern})\z"))
+        .or_else(|_| Regex::new(&format!("\\A(?:{pattern}\n)\\z")))
+}
+
+fn full_match(literals: Option<&[String]>, regexes: Option<&[String]>) -> IdSet {
+    let mut set = IdSet {
+        literals: literals.unwrap_or_default().iter().cloned().collect(),
+        regexes: Vec::new(),
+    };
     for pattern in regexes.unwrap_or_default() {
-        match Regex::new(pattern) {
-            Ok(_) => alternatives.push(format!("(?:{pattern})")),
+        match full_regex(pattern) {
+            Ok(re) => set.regexes.push(re),
             Err(e) => log::warn!("blocklist: invalid regular expression {pattern:?}: {e}"),
         }
     }
-    (!alternatives.is_empty()).then(|| {
-        Regex::new(&format!("^(?:{})$", alternatives.join("|")))
-            .expect("alternatives were validated")
-    })
+    set
 }
 
 struct Rule {
@@ -163,22 +186,40 @@ impl std::fmt::Debug for Policy {
 
 impl Policy {
     /// Reads every blocklist file named by `config`; unreadable or malformed files are logged
-    /// and skipped.
+    /// and skipped. [`Policy::try_load`] is the fail-closed variant.
     pub fn load(config: &Config, env: &Environment) -> Policy {
+        let (policy, errors) = Policy::load_collecting(config, env);
+        for e in errors {
+            log::warn!("{e}");
+        }
+        policy
+    }
+
+    /// Like [`Policy::load`], but an error in any blocklist file named by `config` fails the
+    /// load: a blocklist that cannot be read must not mean "allow everything".
+    pub fn try_load(config: &Config, env: &Environment) -> Result<Policy> {
+        match Policy::load_collecting(config, env) {
+            (policy, errors) if errors.is_empty() => Ok(policy),
+            (_, errors) => Err(Error::Parse(errors.join("; "))),
+        }
+    }
+
+    fn load_collecting(config: &Config, env: &Environment) -> (Policy, Vec<String>) {
         let mut policy = Policy::default();
+        let mut errors = Vec::new();
         for path in &config.yaml_blocklist_paths {
             if let Err(e) = policy.add_yaml_file(path, env) {
-                log::warn!("blocklist {}: {e}", path.display());
+                errors.push(format!("blocklist {}: {e}", path.display()));
             }
         }
         for path in &config.txt_blocklist_paths {
             match std::fs::read_to_string(path) {
                 Ok(text) => policy.add_txt(&text),
-                Err(e) => log::warn!("blocklist {}: {e}", path.display()),
+                Err(e) => errors.push(format!("blocklist {}: {e}", path.display())),
             }
         }
         policy.override_eol(config.override_eol_markings.iter().cloned());
-        policy
+        (policy, errors)
     }
 
     pub fn add_yaml_file(&mut self, path: &Path, env: &Environment) -> Result<()> {
@@ -211,7 +252,7 @@ impl Policy {
                 allow: full_match(raw.allow.as_deref(), raw.allow_regex.as_deref()),
                 block: full_match(raw.block.as_deref(), raw.block_regex.as_deref()),
             };
-            if matchers.allow.is_some() || matchers.block.is_some() {
+            if !matchers.allow.is_empty() || !matchers.block.is_empty() {
                 self.rules.push(Rule {
                     priority: raw.priority.unwrap_or(0),
                     matchers,
@@ -228,9 +269,10 @@ impl Policy {
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'));
-        let before = self.txt.len();
-        self.txt.extend(ids.take(MAX_TXT_IDS).map(str::to_string));
-        if self.txt.len() == before + MAX_TXT_IDS {
+        let mut ids = ids.peekable();
+        self.txt
+            .extend(ids.by_ref().take(MAX_TXT_IDS).map(str::to_string));
+        if ids.peek().is_some() {
             log::warn!("blocklist: only the first {MAX_TXT_IDS} ids of a TXT blocklist are used");
         }
     }
@@ -247,22 +289,10 @@ impl Policy {
         }
         let (mut allowed, mut blocked) = (i32::MAX, i32::MAX);
         for rule in &self.rules {
-            if rule.priority < allowed
-                && rule
-                    .matchers
-                    .allow
-                    .as_ref()
-                    .is_some_and(|re| re.is_match(id))
-            {
+            if rule.priority < allowed && rule.matchers.allow.is_match(id) {
                 allowed = rule.priority;
             }
-            if rule.priority < blocked
-                && rule
-                    .matchers
-                    .block
-                    .as_ref()
-                    .is_some_and(|re| re.is_match(id))
-            {
+            if rule.priority < blocked && rule.matchers.block.is_match(id) {
                 blocked = rule.priority;
             }
         }
@@ -565,5 +595,37 @@ blocklists:
                 && !p.is_blocked("e.E")
                 && p.eol_overridden("e.E")
         );
+    }
+
+    #[test]
+    fn extended_mode_comment_does_not_panic_or_leak() {
+        let p = policy(
+            "blocklists:\n  - block-regex:\n      - \"(?x) org\\\\.Foo # comment\"\n      - 'com\\.Bar'\n",
+            &env(),
+        );
+        assert!(p.is_blocked("org.Foo"));
+        assert!(!p.is_blocked("org.Foox"));
+        assert!(p.is_blocked("com.Bar"));
+    }
+
+    #[test]
+    fn unreadable_blocklist_fails_closed_in_try_load() {
+        let config = Config {
+            txt_blocklist_paths: vec!["/nonexistent/emporio-blocklist.txt".into()],
+            ..Config::default()
+        };
+        assert!(Policy::try_load(&config, &env()).is_err());
+        assert!(Policy::try_load(&Config::default(), &env()).is_ok());
+    }
+
+    #[test]
+    fn txt_truncation_is_detected_with_duplicates() {
+        let mut p = Policy::default();
+        let mut text = String::from("dup.A\n");
+        for i in 0..MAX_TXT_IDS + 5 {
+            text.push_str(&format!("id.n{i}\n"));
+        }
+        p.add_txt(&text);
+        assert!(p.is_blocked("dup.A") && !p.is_blocked(&format!("id.n{}", MAX_TXT_IDS + 4)));
     }
 }

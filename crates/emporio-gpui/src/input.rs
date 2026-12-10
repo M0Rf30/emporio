@@ -123,6 +123,9 @@ pub struct InputState {
     redo: Vec<Snapshot>,
     /// The last edit typed one plain character; the next one joins its undo step.
     typing: bool,
+    /// The state before the IME composition in progress began. The pre-edit updates are not
+    /// undo steps; the whole composition becomes one when it is committed.
+    compose_base: Option<Snapshot>,
 }
 
 impl EventEmitter<TextChanged> for InputState {}
@@ -168,6 +171,7 @@ impl InputState {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            compose_base: None,
         }
     }
 
@@ -230,9 +234,26 @@ impl InputState {
         self.selected = snapshot.selected;
         self.selection_reversed = false;
         self.marked = None;
+        self.compose_base = None;
         self.typing = false;
         self.touch(cx);
         cx.emit(TextChanged);
+    }
+
+    fn push_undo(&mut self, before: Snapshot) {
+        if self.undo.len() == UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+    }
+
+    /// The IME composition ended: it is one undo step, unless it changed nothing.
+    fn finish_composition(&mut self) {
+        if let Some(base) = self.compose_base.take()
+            && base.content != self.content
+        {
+            self.push_undo(base);
+        }
     }
 
     /// Replaces `range` with `new_text`, leaves the caret after it, and records an undo
@@ -242,14 +263,22 @@ impl InputState {
             && range.is_empty()
             && new_text.graphemes(true).count() == 1
             && !new_text.chars().all(char::is_whitespace);
-        if !(typing && self.typing) {
-            if self.undo.len() == UNDO_DEPTH {
-                self.undo.remove(0);
+        if compose {
+            if self.compose_base.is_none() {
+                self.compose_base = Some(self.snapshot());
             }
-            let before = self.snapshot();
-            self.undo.push(before);
+            self.typing = false;
+        } else if let Some(base) = self.compose_base.take() {
+            // The commit of a composition: one step from before it began.
+            self.push_undo(base);
+            self.typing = false;
+        } else {
+            if !(typing && self.typing) {
+                let before = self.snapshot();
+                self.push_undo(before);
+            }
+            self.typing = typing;
         }
-        self.typing = typing;
         self.redo.clear();
         self.content = format!(
             "{}{}{}",
@@ -262,6 +291,10 @@ impl InputState {
         self.selected = end..end;
         self.selection_reversed = false;
         self.marked = (compose && !new_text.is_empty()).then_some(range.start..end);
+        if compose && self.marked.is_none() {
+            // The composition was cancelled.
+            self.finish_composition();
+        }
         self.touch(cx);
         cx.emit(TextChanged);
     }
@@ -412,11 +445,13 @@ impl InputState {
         }
     }
 
-    /// Drops the selection and gives up the focus.
+    /// Drops the selection and gives up the focus. Bubbles up, so that an ancestor can take
+    /// the focus over and keep its key bindings reachable.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         let end = self.content.len();
         self.move_to(end, cx);
         window.blur(cx);
+        cx.propagate();
     }
 
     fn show_character_palette(
@@ -532,8 +567,10 @@ impl InputState {
         self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
     }
 
+    /// The byte range of a UTF-16 range; a reversed one (from the platform) becomes empty.
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+        let start = self.offset_from_utf16(range.start);
+        start..self.offset_from_utf16(range.end).max(start)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -616,6 +653,7 @@ impl EntityInputHandler for InputState {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.finish_composition();
         self.touch(cx);
     }
 
@@ -665,6 +703,13 @@ impl EntityInputHandler for InputState {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.content.is_empty() {
+            // The layout holds the placeholder: the candidate window goes at the field's start.
+            return Some(Bounds::new(
+                bounds.origin,
+                size(Pixels::ZERO, bounds.size.height),
+            ));
+        }
         let line = self.last_layout.as_ref()?;
         if line.text != self.content {
             return None;
@@ -689,6 +734,9 @@ impl EntityInputHandler for InputState {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
+        if self.content.is_empty() {
+            return Some(0);
+        }
         let line = self.last_layout.as_ref()?;
         if line.text != self.content {
             return None;
@@ -1128,6 +1176,54 @@ mod tests {
         cx.simulate_keystrokes("escape");
         let focused = input.update_in(cx, |input, window, _| input.focus_handle.is_focused(window));
         assert!(!focused);
+    }
+
+    #[gpui::test]
+    fn an_ime_composition_is_one_undo_step(cx: &mut TestAppContext) {
+        let (Fixture { input, .. }, cx) = setup(cx);
+        input.update_in(cx, |input, window, cx| {
+            input.replace_text_in_range(None, "ab", window, cx);
+            for preedit in ["n", "ni", "ni h", "你h", "你好"] {
+                input.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            }
+            input.replace_text_in_range(None, "你好", window, cx);
+            assert_eq!(input.as_str(), "ab你好");
+            assert_eq!(input.undo.len(), 2);
+            input.undo(&Undo, window, cx);
+            assert_eq!(input.as_str(), "ab");
+            input.redo(&Redo, window, cx);
+            assert_eq!(input.as_str(), "ab你好");
+        });
+    }
+
+    #[gpui::test]
+    fn a_cancelled_composition_leaves_no_undo_step(cx: &mut TestAppContext) {
+        let (Fixture { input, .. }, cx) = setup(cx);
+        input.update_in(cx, |input, window, cx| {
+            input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+            assert_eq!(input.as_str(), "");
+            assert!(input.undo.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_field_still_reports_the_caret_position(cx: &mut TestAppContext) {
+        let (Fixture { input, .. }, cx) = setup(cx);
+        input.update_in(cx, |input, window, cx| {
+            let field = Bounds::new(point(px(10.0), px(20.0)), size(px(200.0), px(18.0)));
+            let at = input
+                .bounds_for_range(0..0, field, window, cx)
+                .expect("a caret rectangle");
+            assert_eq!(at.origin, field.origin);
+            // A reversed range from the platform is read as empty, not a panic.
+            input.replace_text_in_range(None, "abc", window, cx);
+            let reversed = std::ops::Range { start: 2, end: 1 };
+            assert_eq!(
+                input.text_for_range(reversed, &mut None, window, cx),
+                Some(String::new())
+            );
+        });
     }
 
     #[gpui::test]

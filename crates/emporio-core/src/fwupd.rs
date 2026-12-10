@@ -1510,7 +1510,14 @@ impl Client {
         if !remote.is_download() || (!force && !remote.is_stale(now())) {
             return Ok(false);
         }
-        let dir = cache_dir().join("fwupd").join(sanitize(&remote.id));
+        // Private to this call: a concurrent refresh of the same remote must not share it.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = cache_dir().join("fwupd").join(format!(
+            "{}-{}-{}",
+            sanitize(&remote.id),
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let data = dir.join(file_name(&remote.metadata_uri, "metadata"));
         let sig = dir.join(file_name(&remote.metadata_uri_sig, "metadata.jcat"));
         let result = (|| -> Result<bool> {
@@ -1518,7 +1525,7 @@ impl Client {
                 (&remote.metadata_uri, &data),
                 (&remote.metadata_uri_sig, &sig),
             ] {
-                if !download(url, path, cancelled, None, |_, _| {})? {
+                if !download(url, path, cancelled, METADATA_LIMIT, None, |_, _| {})? {
                     return Ok(false);
                 }
             }
@@ -1645,9 +1652,25 @@ fn download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        // A stalled stream must fail instead of blocking the worker thread for good.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(concat!("emporio/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
+}
+
+/// The most a remote's metadata file may weigh.
+const METADATA_LIMIT: u64 = 256 << 20;
+/// The most a payload without a stated size may weigh.
+const PAYLOAD_LIMIT: u64 = 4 << 30;
+
+/// The most a release payload of the stated `size` may weigh: a little slack over it.
+fn payload_limit(size: u64) -> u64 {
+    if size == 0 {
+        PAYLOAD_LIMIT
+    } else {
+        size.saturating_add(size / 10).saturating_add(1 << 20)
+    }
 }
 
 /// The digest to check a download against: the strongest the release lists.
@@ -1698,12 +1721,13 @@ impl Check {
 }
 
 /// Downloads `url` to `dest` (through `<dest>.part`), feeding `check` and calling
-/// `progress(received, total)`. Returns `false` when `cancelled` turned true: nothing is left
+/// `progress(received, total)`; more than `limit` bytes is an error. Returns `false` when `cancelled` turned true: nothing is left
 /// behind then.
 fn download(
     url: &str,
     dest: &Path,
     cancelled: &AtomicBool,
+    limit: u64,
     mut check: Option<&mut Check>,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<bool> {
@@ -1717,6 +1741,9 @@ fn download(
     let result = (|| -> Result<bool> {
         let response = download_agent().get(url).call().map_err(http_error)?;
         let total = response.body().content_length();
+        if total.is_some_and(|t| t > limit) {
+            return Err(Error::Firmware(crate::fl!("core-firmware-too-large")));
+        }
         let mut body = response.into_body();
         let mut reader = body.as_reader();
         let mut out = File::create(&partial)?;
@@ -1735,6 +1762,9 @@ fn download(
                 check.update(&buf[..n]);
             }
             received += n as u64;
+            if received > limit {
+                return Err(Error::Firmware(crate::fl!("core-firmware-too-large")));
+            }
             progress(received, total);
         }
         out.flush()?;
@@ -1858,8 +1888,9 @@ pub(crate) fn run(
                 .refresh_remotes(*force, cancelled)
                 .map_err(error_text)?;
             guard()?;
-            say(Event::Log(format!(
-                "refreshed {refreshed} firmware remotes"
+            say(Event::Log(crate::fl!(
+                "core-firmware-refreshed",
+                count = refreshed
             )));
             Ok(())
         }
@@ -2052,6 +2083,10 @@ fn install(
     let path = match &source {
         Source::Local(path) => path.clone(),
         Source::Download { url } => {
+            // A payload nobody can verify is not installed.
+            let Some(mut check) = release.and_then(|r| Check::for_checksums(&r.checksums)) else {
+                return Err(crate::fl!("core-firmware-checksum-missing"));
+            };
             say(Event::Step {
                 index: 1,
                 total,
@@ -2062,26 +2097,33 @@ fn install(
                 fnv1a(url),
                 file_name(url, "firmware.cab")
             ));
-            let mut check = release.and_then(|r| Check::for_checksums(&r.checksums));
+            let limit = payload_limit(release.map_or(0, |r| r.size));
             let mut last = None;
-            let finished = download(url, &dest, cancelled, check.as_mut(), |received, length| {
-                if let Some(length) = length.filter(|l| *l > 0) {
-                    let percent = (received.saturating_mul(100) / length).min(100) as u8;
-                    if last != Some(percent) {
-                        last = Some(percent);
-                        say(Event::Progress {
-                            percent,
-                            speed: None,
-                        });
+            let finished = download(
+                url,
+                &dest,
+                cancelled,
+                limit,
+                Some(&mut check),
+                |received, length| {
+                    if let Some(length) = length.filter(|l| *l > 0) {
+                        let percent = (received.saturating_mul(100) / length).min(100) as u8;
+                        if last != Some(percent) {
+                            last = Some(percent);
+                            say(Event::Progress {
+                                percent,
+                                speed: None,
+                            });
+                        }
                     }
-                }
-            })
+                },
+            )
             .map_err(error_text)?;
             if !finished {
                 return Err(CANCELLED.to_string());
             }
             downloaded = Some(dest.clone());
-            if check.is_some_and(|check| !check.matches()) {
+            if !check.matches() {
                 let _ = std::fs::remove_file(&dest);
                 return Err(crate::fl!("core-firmware-checksum-mismatch"));
             }
@@ -3358,6 +3400,8 @@ mod tests {
         let mock = mock(slow);
         let release = FirmwareRelease {
             locations: vec![format!("{}/firmware.cab", mock.http.base)],
+            checksums: vec![format!("{:x}", sha2::Sha256::digest(b"slow"))],
+            size: 5_000_000,
             ..FirmwareRelease::default()
         };
         let mut running = transaction::spawn_firmware(
@@ -3404,6 +3448,53 @@ mod tests {
             ))))
         );
         assert!(mock.calls.work().iter().all(|c| !c.starts_with("Install(")));
+    }
+
+    #[test]
+    fn a_payload_without_a_usable_checksum_is_refused() {
+        let mock = mock_with(b"payload");
+        let release = FirmwareRelease {
+            checksums: vec![],
+            ..release_of(&mock, b"payload")
+        };
+        let mut running = transaction::spawn_firmware(
+            mock.client.clone(),
+            &install_op(Some(release), None, WEBCAM),
+        );
+        let seen = until(&mut running, finished);
+        assert_eq!(
+            seen.last(),
+            Some(&Event::Finished(Err(crate::fl!(
+                "core-firmware-checksum-missing"
+            ))))
+        );
+        assert!(mock.calls.work().iter().all(|c| !c.starts_with("Install(")));
+    }
+
+    #[test]
+    fn a_payload_larger_than_stated_is_refused() {
+        let mock = mock_with(&[1u8; 3_000_000]);
+        let release = FirmwareRelease {
+            size: 1000,
+            ..release_of(&mock, &[1u8; 3_000_000])
+        };
+        let mut running = transaction::spawn_firmware(
+            mock.client.clone(),
+            &install_op(Some(release), None, WEBCAM),
+        );
+        let seen = until(&mut running, finished);
+        assert_eq!(
+            seen.last(),
+            Some(&Event::Finished(Err(crate::fl!("core-firmware-too-large"))))
+        );
+        assert!(mock.calls.work().iter().all(|c| !c.starts_with("Install(")));
+    }
+
+    #[test]
+    fn payload_limit_leaves_slack() {
+        assert_eq!(payload_limit(0), PAYLOAD_LIMIT);
+        assert_eq!(payload_limit(1000), 1000 + 100 + (1 << 20));
+        assert_eq!(payload_limit(u64::MAX), u64::MAX);
     }
 
     #[test]

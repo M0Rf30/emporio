@@ -5,7 +5,7 @@
 //! it applies the next time the app starts.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -43,6 +43,25 @@ pub struct Perms {
     portal: HashMap<String, Load<Arc<Vec<PortalState>>>>,
     /// What each pending app update would grant.
     grants: HashMap<GrantKey, Load<Arc<Vec<Grant>>>>,
+    /// The load in flight for each editor; a result of an older one is dropped.
+    loads: HashMap<Target, u64>,
+    next_load: u64,
+    /// Changes waiting to be written, the newest per file, and the files being written now.
+    /// Writes of one file run one after the other, so the last change is the one on disk.
+    queued: HashMap<Target, (Editor, bool)>,
+    saving: HashSet<Target>,
+    /// Lookups of what updates would grant, run a few at a time.
+    grant_queue: VecDeque<GrantJob>,
+    grants_running: usize,
+}
+
+/// `flatpak remote-info` runs at most this many at once.
+const GRANT_LOOKUPS: usize = 2;
+
+struct GrantJob {
+    key: GrantKey,
+    installed: emporio_core::InstalledRef,
+    remote: String,
 }
 
 /// The text fields of the permissions page.
@@ -98,6 +117,9 @@ impl Store {
         self.perms
             .editors
             .insert(target.clone(), (commit, Load::Loading));
+        self.perms.next_load += 1;
+        let load = self.perms.next_load;
+        self.perms.loads.insert(target.clone(), load);
         let installations = self.installations.clone();
         let key = target.clone();
         cx.spawn(async move |this, cx| {
@@ -114,6 +136,10 @@ impl Store {
                 })
                 .await;
             this.update(cx, |s, cx| {
+                if s.perms.loads.get(&key) != Some(&load) {
+                    return;
+                }
+                s.perms.loads.remove(&key);
                 if let Some((_, state)) = s.perms.editors.get_mut(&key) {
                     *state = match loaded {
                         Ok(editor) => Load::Ready(Arc::new(editor)),
@@ -131,6 +157,7 @@ impl Store {
     /// Reads `target` again from disk on the next draw: another tool may have changed it.
     pub fn reload_permissions(&mut self, target: &Target) {
         self.perms.editors.remove(target);
+        self.perms.loads.remove(target);
         if let Target::App(id) = target {
             self.perms.portal.remove(id);
         }
@@ -155,30 +182,63 @@ impl Store {
         let Some((_, Load::Ready(editor))) = self.perms.editors.get(target) else {
             return;
         };
-        let mut next = (**editor).clone();
-        match next.reset() {
-            Ok(()) => self.editor_saved(next),
-            Err(e) => {
-                self.notice = Some(emporio_core::fl!(
-                    "system-perms-reset-failed",
-                    error = e.to_string()
-                ))
-            }
-        }
+        let mut shown = (**editor).clone();
+        let next = shown.clone();
+        shown.user = Default::default();
+        self.editor_saved(shown);
+        self.write_editor(next, true, cx);
         cx.notify();
     }
 
-    fn save_editor(&mut self, mut editor: Editor, cx: &mut Context<Self>) {
-        match editor.save() {
-            Ok(()) => self.editor_saved(editor),
-            Err(e) => {
-                self.notice = Some(emporio_core::fl!(
-                    "system-perms-save-failed",
-                    error = e.to_string()
-                ))
-            }
-        }
+    fn save_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
+        self.editor_saved(editor.clone());
+        self.write_editor(editor, false, cx);
         cx.notify();
+    }
+
+    /// Writes the file of `editor` (or deletes it, for a `reset`) in the background. The
+    /// screen already shows the change; a failure says so and reads the file again.
+    fn write_editor(&mut self, editor: Editor, reset: bool, cx: &mut Context<Self>) {
+        let target = editor.target.clone();
+        self.perms.queued.insert(target.clone(), (editor, reset));
+        if !self.perms.saving.insert(target.clone()) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some((mut editor, reset))) =
+                    this.update(cx, |s, _| s.perms.queued.remove(&target))
+                else {
+                    break;
+                };
+                let (done, written) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let written = if reset { editor.reset() } else { editor.save() };
+                        (editor, written)
+                    })
+                    .await;
+                let alive = this.update(cx, |s, cx| {
+                    if let Err(e) = written {
+                        let error = e.to_string();
+                        s.notice = Some(if reset {
+                            emporio_core::fl!("system-perms-reset-failed", error = error)
+                        } else {
+                            emporio_core::fl!("system-perms-save-failed", error = error)
+                        });
+                        s.reload_permissions(&done.target);
+                    } else if reset && !s.perms.queued.contains_key(&done.target) {
+                        s.editor_saved(done);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |s, _| s.perms.saving.remove(&target)).ok();
+        })
+        .detach();
     }
 
     /// Keeps the saved editor and drops what was computed from the old file.
@@ -286,35 +346,56 @@ impl Store {
             return Some(state.clone());
         }
         self.perms.grants.insert(key.clone(), Load::Loading);
-        let installations = self.installations.clone();
-        let remote = update.remote.clone();
-        cx.spawn(async move |this, cx| {
-            let grants = cx
-                .background_executor()
-                .spawn(async move {
-                    let metadata = transaction::remote_metadata(
-                        installed.scope,
-                        &remote,
-                        &installed.flatpak_ref(),
-                    )?;
-                    overrides::update_grants(&installations, &installed, &metadata)
-                })
-                .await;
-            this.update(cx, |s, cx| {
-                let state = match grants {
-                    Ok(grants) => Load::Ready(Arc::new(grants)),
-                    Err(e) => {
-                        log::warn!("new permissions of {}: {e}", key.1);
-                        Load::Failed(e.to_string())
-                    }
-                };
-                s.perms.grants.insert(key, state);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.perms.grant_queue.push_back(GrantJob {
+            key,
+            installed,
+            remote: update.remote.clone(),
+        });
+        self.pump_grants(cx);
         Some(Load::Loading)
+    }
+
+    /// Starts queued lookups, at most [`GRANT_LOOKUPS`] at a time: each one loads a remote's
+    /// summary.
+    fn pump_grants(&mut self, cx: &mut Context<Self>) {
+        while self.perms.grants_running < GRANT_LOOKUPS
+            && let Some(GrantJob {
+                key,
+                installed,
+                remote,
+            }) = self.perms.grant_queue.pop_front()
+        {
+            self.perms.grants_running += 1;
+            let installations = self.installations.clone();
+            cx.spawn(async move |this, cx| {
+                let grants = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let metadata = transaction::remote_metadata(
+                            installed.scope,
+                            &remote,
+                            &installed.flatpak_ref(),
+                        )?;
+                        overrides::update_grants(&installations, &installed, &metadata)
+                    })
+                    .await;
+                this.update(cx, |s, cx| {
+                    let state = match grants {
+                        Ok(grants) => Load::Ready(Arc::new(grants)),
+                        Err(e) => {
+                            log::warn!("new permissions of {}: {e}", key.1);
+                            Load::Failed(e.to_string())
+                        }
+                    };
+                    s.perms.grants.insert(key, state);
+                    s.perms.grants_running -= 1;
+                    s.pump_grants(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Takes `grants` away in the app's override file, then queues the update.
@@ -322,36 +403,52 @@ impl Store {
         let Some(installed) = updated_ref(self, update).cloned() else {
             return;
         };
-        let restricted = install::user_dir()
-            .ok_or_else(|| emporio_core::fl!("system-perms-no-home"))
-            .and_then(|dir| {
-                let mut editor = Editor::app(&self.installations, &dir, &installed)
-                    .map_err(|e| e.to_string())?;
-                editor.restrict(grants);
-                editor.save().map_err(|e| e.to_string())?;
-                Ok(editor)
-            });
-        match restricted {
-            Ok(editor) => {
-                let target = editor.target.clone();
-                self.perms.editors.remove(&target);
-                self.editor_saved(editor);
-                let title =
-                    emporio_core::fl!("system-perms-updating", name = self.name_of(&update.id));
-                self.enqueue(
-                    Op::Update {
-                        ids: vec![update.id.clone()],
-                        scope: update.scope,
-                    },
-                    title,
-                    cx,
-                );
-            }
-            Err(e) => {
-                self.notice = Some(emporio_core::fl!("system-perms-restrict-failed", error = e));
+        let installations = self.installations.clone();
+        let grants = grants.to_vec();
+        let update = update.clone();
+        cx.spawn(async move |this, cx| {
+            let restricted = cx
+                .background_executor()
+                .spawn(async move {
+                    let dir = install::user_dir()
+                        .ok_or_else(|| emporio_core::fl!("system-perms-no-home"))?;
+                    let mut editor =
+                        Editor::app(&installations, &dir, &installed).map_err(|e| e.to_string())?;
+                    editor.restrict(&grants);
+                    editor.save().map_err(|e| e.to_string())?;
+                    Ok::<_, String>(editor)
+                })
+                .await;
+            this.update(cx, |s, cx| {
+                match restricted {
+                    Ok(editor) => {
+                        let target = editor.target.clone();
+                        s.perms.editors.remove(&target);
+                        s.perms.loads.remove(&target);
+                        s.editor_saved(editor);
+                        let title = emporio_core::fl!(
+                            "system-perms-updating",
+                            name = s.name_of(&update.id)
+                        );
+                        s.enqueue(
+                            Op::Update {
+                                ids: vec![update.id.clone()],
+                                scope: update.scope,
+                            },
+                            title,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        s.notice =
+                            Some(emporio_core::fl!("system-perms-restrict-failed", error = e));
+                    }
+                }
                 cx.notify();
-            }
-        }
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

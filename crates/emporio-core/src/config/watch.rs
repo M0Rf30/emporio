@@ -12,6 +12,18 @@ use crate::{Error, Result};
 /// Changes closer together than this count as one (editors write files in several steps).
 const QUIET: Duration = Duration::from_millis(150);
 
+/// `path` with its directory made absolute and symlink-free (the file itself may not exist).
+fn resolve(path: &std::path::Path) -> PathBuf {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    match (parent.canonicalize(), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Calls a callback, on a background thread, after files change. Dropping it stops watching.
 ///
 /// Parent directories are watched, not the files, so editors that replace a file by renaming
@@ -34,6 +46,8 @@ impl Watcher {
         quiet: Duration,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<Watcher> {
+        // Events carry absolute, resolved paths; compare against the same form.
+        let files: Vec<PathBuf> = files.iter().map(|f| resolve(f)).collect();
         let wanted: HashSet<PathBuf> = files.iter().cloned().collect();
         let (tx, rx) = mpsc::channel::<()>();
         let mut inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {

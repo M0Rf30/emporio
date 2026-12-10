@@ -17,9 +17,9 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred,
-    div, img, point, px,
+    Anchor, AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, anchored,
+    deferred, div, img, point, px,
 };
 
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
     perms::{setting_row, settings_group},
     store::{
         Detail, DeviceDetail, FileCheck, FirmwareRequest, FirmwareState, InstallKind, TreeRow,
-        device_tree, install_kind,
+        device_tree, install_kind, is_plain_install,
     },
     system::{date, mono_value, strip_row, when},
     theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
@@ -37,6 +37,81 @@ use crate::{
 
 /// Releases listed on a device page before "Show all".
 const RELEASES_SHOWN: usize = 5;
+
+/// What the user is told about an install besides its flags: that it goes back or repeats,
+/// and the message of the release or device.
+fn install_message_notes(device: &Device, release: &Release, t: &Theme) -> Vec<AnyElement> {
+    let mut body = Vec::new();
+    let kind = install_kind(device, release);
+    match kind {
+        InstallKind::Downgrade => body.push(dialog_text(
+            emporio_core::fl!(
+                "fw-confirm-downgrade-body",
+                version = device.version.as_str()
+            ),
+            t,
+        )),
+        InstallKind::Reinstall => body.push(dialog_text(
+            emporio_core::fl!("fw-confirm-reinstall-body"),
+            t,
+        )),
+        InstallKind::Update => {}
+    }
+    let message = if release.update_message.is_empty() {
+        device.update_message.clone()
+    } else {
+        release.update_message.clone()
+    };
+    if !message.is_empty() {
+        body.push(dialog_text(message, t));
+    }
+    body
+}
+
+/// The warnings an install carries: community source, disk encryption, power, restart.
+fn install_flag_notes(device: &Device, release: &Release, t: &Theme) -> Vec<AnyElement> {
+    let mut body = Vec::new();
+    if release.flags.is_community() {
+        body.push(dialog_note(
+            "info",
+            emporio_core::fl!("fw-confirm-community"),
+            Tone::Warn,
+            t,
+        ));
+    }
+    if device.flags.affects_fde() {
+        body.push(dialog_note(
+            "key",
+            emporio_core::fl!("fw-confirm-fde"),
+            Tone::Warn,
+            t,
+        ));
+    }
+    if device.flags.requires_ac() {
+        body.push(dialog_note(
+            "info",
+            emporio_core::fl!("fw-confirm-ac"),
+            Tone::Neutral,
+            t,
+        ));
+    }
+    if device.flags.needs_reboot() {
+        body.push(dialog_note(
+            "refresh",
+            emporio_core::fl!("fw-confirm-reboot"),
+            Tone::Info,
+            t,
+        ));
+    } else if device.flags.needs_shutdown() {
+        body.push(dialog_note(
+            "refresh",
+            emporio_core::fl!("fw-confirm-shutdown"),
+            Tone::Info,
+            t,
+        ));
+    }
+    body
+}
 
 /// Whether `path` is a firmware archive.
 pub fn is_firmware_file(path: &Path) -> bool {
@@ -996,13 +1071,7 @@ impl Emporio {
         release: Release,
         cx: &mut Context<Self>,
     ) {
-        let plain = install_kind(&device, &release) == InstallKind::Update
-            && release.update_message.is_empty()
-            && device.update_message.is_empty()
-            && release.update_image.is_empty()
-            && !device.flags.affects_fde()
-            && !release.flags.is_community();
-        if plain {
+        if is_plain_install(&device, &release) {
             self.store
                 .update(cx, |s, cx| s.install_firmware(&device, &release, cx));
         } else {
@@ -1647,9 +1716,6 @@ impl Emporio {
             Some(Detail::Ready(d)) if d.results.as_ref().is_some_and(|r| r.update_state != UpdateState::Unknown)
         );
         let mut menu = div()
-            .absolute()
-            .top(px(metric::H_CONTROL + 4.))
-            .left_0()
             .flex()
             .flex_col()
             .w(px(256.))
@@ -1741,7 +1807,19 @@ impl Emporio {
                 cx.notify();
             })),
         );
-        wrap = wrap.child(menu);
+        // Deferred, so the page below does not paint over it.
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(metric::H_CONTROL + 4.))
+                .child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window()
+                        .child(menu),
+                )),
+        );
         wrap.into_any_element()
     }
 
@@ -1942,7 +2020,8 @@ impl Emporio {
             .bg(t.surface)
             .px_4();
         for (ix, release) in detail.releases.iter().take(shown).enumerate() {
-            let row = self.release_row(ix, device, release, t, cx);
+            let notes = detail.notes.get(ix).map_or(&[][..], Vec::as_slice);
+            let row = self.release_row(ix, device, release, notes, t, cx);
             card = card.child(if ix == 0 {
                 row
             } else {
@@ -1987,6 +2066,7 @@ impl Emporio {
         ix: usize,
         device: &Device,
         r: &Release,
+        notes: &[emporio_core::Block],
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -2116,11 +2196,8 @@ impl Emporio {
                     .child(r.summary.clone()),
             );
         }
-        if !r.description.trim().is_empty() {
-            let parsed = description_blocks(&r.description);
-            if !parsed.is_empty() {
-                col = col.child(blocks(&parsed, t));
-            }
+        if !notes.is_empty() {
+            col = col.child(blocks(notes, t));
         }
         if !r.issues.is_empty() {
             col = col.child(
@@ -2206,6 +2283,10 @@ impl Emporio {
         }
         if let Some(confirm) = self.firmware_ui.confirm.clone() {
             return vec![self.install_dialog(&confirm, t, cx)];
+        }
+        let all = self.store.read(cx).firmware.confirm_all.clone();
+        if !all.is_empty() {
+            return vec![self.install_all_dialog(&all, t, cx)];
         }
         if let Some(remote) = self.firmware_ui.agreement.clone() {
             return vec![self.agreement_dialog(&remote, t, cx)];
@@ -2320,29 +2401,7 @@ impl Emporio {
                 version = release.version.as_str()
             ),
         };
-        let mut body = Vec::new();
-        match kind {
-            InstallKind::Downgrade => body.push(dialog_text(
-                emporio_core::fl!(
-                    "fw-confirm-downgrade-body",
-                    version = device.version.as_str()
-                ),
-                t,
-            )),
-            InstallKind::Reinstall => body.push(dialog_text(
-                emporio_core::fl!("fw-confirm-reinstall-body"),
-                t,
-            )),
-            InstallKind::Update => {}
-        }
-        let message = if release.update_message.is_empty() {
-            device.update_message.clone()
-        } else {
-            release.update_message.clone()
-        };
-        if !message.is_empty() {
-            body.push(dialog_text(message, t));
-        }
+        let mut body = install_message_notes(device, release, t);
         let image = if release.update_image.is_empty() {
             device.update_image.clone()
         } else {
@@ -2351,45 +2410,7 @@ impl Emporio {
         if let Some(pic) = self.dialog_picture(&image, t, cx) {
             body.push(pic);
         }
-        if release.flags.is_community() {
-            body.push(dialog_note(
-                "info",
-                emporio_core::fl!("fw-confirm-community"),
-                Tone::Warn,
-                t,
-            ));
-        }
-        if device.flags.affects_fde() {
-            body.push(dialog_note(
-                "key",
-                emporio_core::fl!("fw-confirm-fde"),
-                Tone::Warn,
-                t,
-            ));
-        }
-        if device.flags.requires_ac() {
-            body.push(dialog_note(
-                "info",
-                emporio_core::fl!("fw-confirm-ac"),
-                Tone::Neutral,
-                t,
-            ));
-        }
-        if device.flags.needs_reboot() {
-            body.push(dialog_note(
-                "refresh",
-                emporio_core::fl!("fw-confirm-reboot"),
-                Tone::Info,
-                t,
-            ));
-        } else if device.flags.needs_shutdown() {
-            body.push(dialog_note(
-                "refresh",
-                emporio_core::fl!("fw-confirm-shutdown"),
-                Tone::Info,
-                t,
-            ));
-        }
+        body.extend(install_flag_notes(device, release, t));
         let cancel = widgets::button(
             "fw-confirm-cancel",
             &emporio_core::fl!("page-cancel"),
@@ -2414,6 +2435,80 @@ impl Emporio {
             t,
         );
         self.firmware_modal("fw-confirm-scrim", dialog, close, t, cx)
+    }
+
+    /// Before "Update all" installs updates that a single install would ask about: one
+    /// dialog with what each of them says.
+    fn install_all_dialog(
+        &mut self,
+        all: &[(Device, Release)],
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.store.update(cx, |s, cx| {
+                s.firmware.confirm_all.clear();
+                cx.notify();
+            });
+        };
+        let mut body = vec![dialog_text(emporio_core::fl!("fw-confirm-all-body"), t)];
+        for (device, release) in all {
+            let mut item = div().flex().flex_col().gap_2().child(
+                div()
+                    .text_size(px(text::BASE))
+                    .font_weight(weight::STRONG)
+                    .text_color(t.fg)
+                    .child(emporio_core::fl!(
+                        "fw-confirm-all-item",
+                        name = device.name.as_str(),
+                        version = release.version.as_str()
+                    )),
+            );
+            for note in install_message_notes(device, release, t)
+                .into_iter()
+                .chain(install_flag_notes(device, release, t))
+            {
+                item = item.child(note);
+            }
+            body.push(item.into_any_element());
+        }
+        let cancel = widgets::button(
+            "fw-confirm-all-cancel",
+            &emporio_core::fl!("page-cancel"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| close(this, cx)));
+        let go = widgets::button(
+            "fw-confirm-all-go",
+            &emporio_core::fl!("fw-confirm-all-go"),
+            Kind::Primary,
+            None,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.store
+                .update(cx, |s, cx| s.confirm_install_all_firmware(cx));
+        }));
+        let dialog = dialog_box(
+            "fw-confirm-all",
+            emporio_core::fl!("fw-confirm-all-title", count = (all.len() as i64)),
+            vec![
+                div()
+                    .id("fw-confirm-all-body")
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(body)
+                    .into_any_element(),
+            ],
+            vec![cancel.into_any_element(), go.into_any_element()],
+            t,
+        );
+        self.firmware_modal("fw-confirm-all-scrim", dialog, close, t, cx)
     }
 
     /// Enabling a remote whose agreement the user has to accept.

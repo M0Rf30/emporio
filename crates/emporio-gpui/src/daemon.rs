@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -189,13 +189,44 @@ pub struct Handle {
     pub notify_initial: bool,
 }
 
-/// Runs blocking work (disk, network) off the bus thread.
-async fn unblock<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+/// Threads that run the blocking work of bus calls.
+const WORKERS: usize = 4;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The queue of the worker threads, started on first use. A call per keystroke from the shell
+/// shares these instead of spawning a thread each.
+fn workers() -> &'static std::sync::mpsc::Sender<Job> {
+    static QUEUE: OnceLock<std::sync::mpsc::Sender<Job>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        for n in 0..WORKERS {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("emporio-bus-{n}"))
+                .spawn(move || {
+                    loop {
+                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok(job) = job else { break };
+                        // A panicking job drops its sender: the caller sees `None`.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                })
+                .expect("a worker thread can be started");
+        }
+        tx
+    })
+}
+
+/// Runs blocking work (disk, network) off the bus thread. `None` when the work panicked.
+async fn unblock<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = oneshot::channel();
-    std::thread::spawn(move || {
+    let job: Job = Box::new(move || {
         let _ = tx.send(work());
     });
-    rx.await.expect("the worker thread always sends its result")
+    workers().send(job).ok()?;
+    rx.await.ok()
 }
 
 // The objects
@@ -267,6 +298,7 @@ impl SearchProvider {
                 .collect()
         })
         .await
+        .unwrap_or_default()
     }
 
     fn activate_result(&self, identifier: String, _terms: Vec<String>, _timestamp: u32) {
@@ -636,6 +668,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Parsed, String> {
         Cli::parse(args.iter().map(|s| s.to_string()), Path::new("/home/u"))
+    }
+
+    #[test]
+    fn blocking_work_returns_its_result_and_survives_a_panic() {
+        use futures::executor::block_on;
+        assert_eq!(block_on(unblock(|| 7)), Some(7));
+        assert_eq!(block_on(unblock(|| -> u32 { panic!("a bad icon") })), None);
+        // Every worker still serves after panics.
+        for n in 0..WORKERS * 3 {
+            assert_eq!(block_on(unblock(move || n)), Some(n));
+        }
     }
 
     fn cli(args: &[&str]) -> Cli {

@@ -37,10 +37,6 @@
       <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/03-app-gimp.png</image>
       <caption>An app page</caption>
     </screenshot>
-    <screenshot>
-      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/09-queue-running.png</image>
-      <caption>The transaction queue</caption>
-    </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/M0Rf30/emporio</url>
   <url type="bugtracker">https://github.com/M0Rf30/emporio/issues</url>
