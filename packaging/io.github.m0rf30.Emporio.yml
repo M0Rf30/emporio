@@ -11,9 +11,8 @@ sdk: org.freedesktop.Sdk
 command: emporio
 
 finish-args:
-  # Window system: gpui-ce renders through Vulkan on Wayland, with an X11 fallback.
+  # Window system: gpui renders through Vulkan on Wayland (its X11 backend is not built).
   - --socket=wayland
-  - --socket=fallback-x11
   - --share=ipc
   - --device=dri
   # Flathub API, appstream icons and screenshots, .flatpakref downloads.

@@ -9,8 +9,10 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 emporio-core = { path = "crates/emporio-core" }
-gpui = { package = "gpui-ce", version = "0.3.0" }
-gpui_platform = { package = "gpui_ce_platform", version = "0.3.0" }
+gpui = "0.3.0"
+# Without a windowing feature gpui_platform runs headless. Not "x11": gpui_platform_linux
+# 0.3.0 pins zed-xim =0.3.0, which crates.io does not offer.
+gpui_platform = { version = "0.3.0", features = ["wayland"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
@@ -19,3 +21,13 @@ serde-saphyr = "3"
 notify = "9"
 pulldown-cmark = { version = "0.13", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Optional gpui dependency patches (see https://github.com/zed-industries/gpui#optional-dependency-patches).
+[patch.crates-io]
+# Linux: limits idle callbacks to about 10 ms per event-loop dispatch, so a flood
+# of them can't starve input and display events. Not in any calloop release.
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+
+# Linux and other EGL users: returns an error instead of panicking when an EGL call
+# fails but eglGetError reports EGL_SUCCESS, which some drivers do. Not upstream.
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

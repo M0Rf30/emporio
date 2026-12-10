@@ -1,13 +1,13 @@
 # emporio
 
-A Flatpak app store in Rust on gpui-ce, modelled on [Bazaar](https://github.com/bazaar-org/bazaar)
+A Flatpak app store in Rust on gpui, modelled on [Bazaar](https://github.com/bazaar-org/bazaar)
 (GTK4/libadwaita, C, libflatpak).
 
 ## Goals
 
 - Browse, search, install, update and remove Flatpak apps from every configured remote.
 - Fast: the catalog loads from the local appstream cache and search runs in-process as you type.
-- No GLib/libflatpak/libostree in the process: Rust code only, plus gpui-ce's own system libraries.
+- No GLib/libflatpak/libostree in the process: Rust code only, plus gpui's own system libraries.
 
 ## Backend: how "pure Rust" talks to Flatpak
 
@@ -306,7 +306,7 @@ tarballs for the ones it has just built.
 flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.Emporio.yml
 ```
 
-Permissions: Wayland, fallback X11, IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
+Permissions: Wayland, IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
 `own-name=io.github.m0rf30.Emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
 `host-etc` (distributor config in `/run/host/etc/emporio/`), writable

@@ -8,7 +8,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Div, ElementId, HighlightStyle,
     InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Render, Rgba, SharedString,
     Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img,
-    linear_color_stop, linear_gradient, px, relative, rgb_to_hsla, svg,
+    linear_color_stop, linear_gradient, px, relative, svg,
 };
 
 use crate::theme::{FONT, FiguresExt, Theme, clear, metric, text, weight};
@@ -20,7 +20,7 @@ pub fn no_flatpak() -> String {
 
 /// `c` with its alpha replaced.
 pub fn alpha(mut c: Rgba, a: f32) -> Rgba {
-    c.alpha = a;
+    c.a = a;
     c
 }
 
@@ -800,7 +800,7 @@ pub fn banner(
         format!("{lead} {body}")
     };
     let bold = HighlightStyle {
-        color: Some(rgb_to_hsla(t.fg)),
+        color: Some(t.fg.into()),
         font_weight: Some(weight::STRONG),
         ..Default::default()
     };

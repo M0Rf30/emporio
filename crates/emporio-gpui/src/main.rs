@@ -1,4 +1,4 @@
-//! emporio: a Flatpak app store on gpui-ce.
+//! emporio: a Flatpak app store on gpui.
 
 mod account;
 mod addons;
@@ -87,7 +87,7 @@ fn main() {
     };
 
     application()
-        .with_assets(assets::registry())
+        .with_assets(assets::source())
         .run(move |cx: &mut App| {
             emporio_core::i18n::init_from_system();
             fonts::install(cx);
