@@ -71,6 +71,8 @@ pub enum Page {
     Installed,
     Updates,
     Queue,
+    /// The operating system, as systemd-sysupdate manages it.
+    System,
     /// The user's Flathub bookmarks.
     Bookmarks,
     /// Sign-in, or the signed-in Flathub account.
@@ -120,6 +122,8 @@ pub struct Emporio {
     pub explore: crate::explore::ExploreState,
     /// The Compact layout's "More" sheet is open.
     pub more_open: bool,
+    /// The System page's menus and the restart dialog.
+    pub system_ui: crate::system::SystemUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,6 +146,11 @@ impl Emporio {
                 }
                 // Bookmarks belong to a signed-in user.
                 if store.read(cx).accounts.user.is_none() && this.stack.contains(&Page::Bookmarks) {
+                    this.stack = vec![Page::Explore];
+                }
+                // The OS has no update system any more.
+                // (Only once known: a page opened from a notification at startup waits for it.)
+                if store.read(cx).system.absent() && this.stack.contains(&Page::System) {
                     this.stack = vec![Page::Explore];
                 }
                 cx.notify();
@@ -194,6 +203,7 @@ impl Emporio {
             carousel: HashMap::new(),
             explore: Default::default(),
             more_open: false,
+            system_ui: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -416,6 +426,7 @@ impl Render for Emporio {
             Page::Installed => self.render_installed(window, &t, cx),
             Page::Updates => self.render_updates(window, &t, cx),
             Page::Queue => self.render_queue(window, &t, cx),
+            Page::System => self.render_system(window, &t, cx),
             Page::Bookmarks => self.render_bookmarks(window, &t, cx),
             Page::Account => self.render_account(window, &t, cx),
             Page::Permissions(target) => self.render_permissions(&target, window, &t, cx),

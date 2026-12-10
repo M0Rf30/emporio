@@ -168,7 +168,7 @@ fn kv(label: String, value: impl IntoElement, first: bool, t: &Theme) -> impl In
 }
 
 /// A cell of the metadata strip: label, headline value, one line under it.
-fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Theme) -> gpui::Div {
+pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -193,7 +193,7 @@ fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Theme) -> gpui:
         }))
 }
 
-fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+pub(crate) fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     div()
         .truncate()
         .text_size(px(text::LG))
@@ -203,7 +203,7 @@ fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
         .child(value.into())
 }
 
-fn menu_item(
+pub(crate) fn menu_item(
     id: impl Into<ElementId>,
     icon: &'static str,
     label: &str,
@@ -269,7 +269,7 @@ impl Emporio {
     }
 
     /// The page's column: centred, at most `CONTENT_MAX` wide, with the page padding.
-    fn page_column(&self, class: WidthClass, body: impl IntoElement) -> gpui::Div {
+    pub(crate) fn page_column(&self, class: WidthClass, body: impl IntoElement) -> gpui::Div {
         div().w_full().flex().justify_center().child(
             div()
                 .flex()

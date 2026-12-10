@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use emporio_core::{
@@ -22,13 +22,16 @@ use emporio_core::{
     flathub::{Collection, Flathub, Hit, Picks},
     flatpakref::{self, Loaded, Source},
     images::ImageCache,
-    install,
+    install, refresh,
     transaction::{self, Canceller, Event, Op},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Task};
 
 use crate::{daemon::Handle, widgets::TagState};
+
+mod sysstate;
+pub use sysstate::*;
 
 /// Finished jobs kept in the queue list.
 const KEEP_FINISHED: usize = 30;
@@ -136,7 +139,12 @@ pub fn op_touches(op: &Op, id: &str) -> bool {
         | Op::InstallRuntime { id: i, .. }
         | Op::Uninstall { id: i, .. } => i == id,
         Op::Update { ids, .. } => ids.iter().any(|i| i == id),
-        Op::RemoteAdd { .. } | Op::RemoteDelete { .. } | Op::RemoteEnable { .. } => false,
+        Op::RemoteAdd { .. }
+        | Op::RemoteDelete { .. }
+        | Op::RemoteEnable { .. }
+        | Op::SystemUpdate { .. }
+        | Op::SystemVacuum { .. }
+        | Op::SystemFeature { .. } => false,
     }
 }
 
@@ -145,15 +153,25 @@ pub struct Store {
     pub remotes: Vec<Remote>,
     pub catalog: Arc<Catalog>,
     pub catalog_loading: bool,
+    /// Fresh appstream data is being fetched.
+    pub appstream_busy: bool,
+    /// Bumped by each [`Store::refresh_appstream`], so a slow older one is dropped.
+    appstream_generation: u64,
     /// Main categories with app counts, most populated first.
     pub categories: Vec<(String, usize)>,
     pub installed: Vec<InstalledRef>,
+    /// Bumped by each [`Store::reload_installed`], so a slow older read is dropped.
+    installed_generation: u64,
+    /// When the installations were last read, to tell whether `.changed` is news.
+    installations_read: SystemTime,
     /// Installed apps the catalog lacks, described by what their deploy ships.
     local: HashMap<String, App>,
     /// Bumped by each [`Store::refresh_local`], so a slow older one is dropped.
     local_generation: u64,
     pub updates: Vec<Update>,
     pub updates_checking: bool,
+    /// Unix seconds when the last update check started, for the periodic one.
+    updates_started: Option<i64>,
     /// A reload was requested while one was running.
     updates_stale: bool,
     pub updates_error: Option<String>,
@@ -175,6 +193,10 @@ pub struct Store {
     pub sections: Vec<Section>,
     /// Flathub's picks for the Explore hero: the app of the day, then the apps of the week.
     pub picks: Load<Picks>,
+    /// Bumped whenever Explore is fetched again, so slow older answers are dropped.
+    explore_generation: u64,
+    /// Unix seconds when Explore was last fetched.
+    explore_loaded: Option<i64>,
     pub jobs: Vec<Job>,
     /// Jobs that ended during this session, oldest first.
     pub history: Vec<Finished>,
@@ -210,6 +232,8 @@ pub struct Store {
     pub accounts: crate::account::Accounts,
     /// Override editors, portal permissions and what updates would grant.
     pub perms: crate::perms::Perms,
+    /// The operating system, when systemd-sysupdate manages it.
+    pub system: SystemSlot,
 }
 
 impl Store {
@@ -234,10 +258,15 @@ impl Store {
             remotes: Vec::new(),
             catalog: Arc::new(Catalog::default()),
             catalog_loading: true,
+            appstream_busy: false,
+            appstream_generation: 0,
             categories: Vec::new(),
             installed: Vec::new(),
+            installed_generation: 0,
+            installations_read: SystemTime::now(),
             updates: Vec::new(),
             updates_checking: false,
+            updates_started: None,
             updates_stale: false,
             updates_error: None,
             flatpak: false,
@@ -266,12 +295,15 @@ impl Store {
             refs: HashMap::new(),
             bundles: HashMap::new(),
             picks: Load::Loading,
+            explore_generation: 0,
+            explore_loaded: None,
             sections_requested: false,
             daemon,
             updates_seen: None,
             details: Default::default(),
             accounts: Default::default(),
             perms: Default::default(),
+            system: SystemSlot::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());
@@ -295,8 +327,12 @@ impl Store {
                         .jobs
                         .iter()
                         .any(|j| matches!(j.state, JobState::Running { .. }));
-                    if s.ready && !busy {
-                        s.sync_installations(cx);
+                    // Our own jobs touch `.changed` too, before the read their end makes.
+                    if s.ready
+                        && !busy
+                        && refresh::changed_since(&install::watch_paths(), s.installations_read)
+                    {
+                        s.sync_installations(false, cx);
                     }
                 });
                 if synced.is_err() {
@@ -305,20 +341,25 @@ impl Store {
             }
         })
         .detach();
-        // Periodic update checks, at the interval the configuration has at the time.
+        // Periodic update checks, every `update_check_interval` minutes after the last check
+        // of any kind. The configuration is looked at every minute, so a new interval (or a
+        // turned-off check) applies at once instead of after the old wait.
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(minutes) = this.read_with(cx, |s, _| s.dist.config.update_check_interval)
-                else {
-                    break;
-                };
-                // A disabled check looks at the configuration again every minute.
-                let wait = Duration::from_secs(60 * u64::from(minutes.max(1)));
-                cx.background_executor().timer(wait).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
                 let checked = this.update(cx, |s, cx| {
-                    if s.dist.config.update_check_interval > 0 && s.ready {
+                    if s.ready
+                        && refresh::update_check_due(
+                            unix_now(),
+                            s.updates_started,
+                            s.dist.config.update_check_interval,
+                        )
+                    {
                         s.reload_updates(cx);
                     }
+                    s.check_system_if_due(cx);
                 });
                 if checked.is_err() {
                     break;
@@ -328,20 +369,43 @@ impl Store {
         .detach();
         store.load_local(cx);
         store.start_account(cx);
+        store.reload_system(cx);
         store
     }
 
     /// Fetches the Explore sections and the hero's picks once, when a window first needs them.
+    /// A process kept running in the background shows the same window many times: data that
+    /// failed, or is old, is fetched again then (what is shown stays until the answer).
     pub fn ensure_sections(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.sections_requested, true) {
-            self.load_sections(cx);
-            self.load_picks(cx);
+        let failed = matches!(self.picks, Load::Failed(_))
+            || self
+                .sections
+                .iter()
+                .any(|s| matches!(s.hits, Load::Failed(_)));
+        let current = self
+            .explore_loaded
+            .is_some_and(|at| !refresh::explore_stale(unix_now(), at));
+        if std::mem::replace(&mut self.sections_requested, true) && current && !failed {
+            return;
         }
+        for section in &mut self.sections {
+            if matches!(section.hits, Load::Failed(_)) {
+                section.hits = Load::Loading;
+            }
+        }
+        if matches!(self.picks, Load::Failed(_)) {
+            self.picks = Load::Loading;
+        }
+        self.load_explore(cx);
+        cx.notify();
     }
 
     /// Asks Flathub for Explore again, showing skeletons until it answers: the offline
-    /// banner's Retry. Does nothing before Explore was first needed.
+    /// banner's Retry and the refresh button. Does nothing before Explore was first needed.
+    /// Images that could not be downloaded (offline) are tried again too.
     pub fn reload_explore(&mut self, cx: &mut Context<Self>) {
+        self.images
+            .retain(|_, image| !matches!(image, Image::Failed));
         if !self.sections_requested {
             return;
         }
@@ -349,9 +413,15 @@ impl Store {
             section.hits = Load::Loading;
         }
         self.picks = Load::Loading;
+        self.load_explore(cx);
+        cx.notify();
+    }
+
+    fn load_explore(&mut self, cx: &mut Context<Self>) {
+        self.explore_generation += 1;
+        self.explore_loaded = Some(unix_now());
         self.load_sections(cx);
         self.load_picks(cx);
-        cx.notify();
     }
 
     // Distributor configuration
@@ -528,6 +598,7 @@ impl Store {
     }
 
     fn load_sections(&mut self, cx: &mut Context<Self>) {
+        let generation = self.explore_generation;
         for ix in 0..self.sections.len() {
             let collection = self.sections[ix].collection;
             let flathub = Flathub::with_timeout(EXPLORE_TIMEOUT);
@@ -537,8 +608,13 @@ impl Store {
                     .spawn(async move { flathub.collection(collection, 1, SECTION_SIZE) })
                     .await;
                 this.update(cx, |s, cx| {
+                    if s.explore_generation != generation {
+                        return;
+                    }
                     s.sections[ix].hits = match hits {
                         Ok(hits) => Load::Ready(hits),
+                        // A shelf already showing stays, rather than turn into an error.
+                        Err(_) if matches!(s.sections[ix].hits, Load::Ready(_)) => return,
                         Err(e) => Load::Failed(e.to_string()),
                     };
                     cx.notify();
@@ -556,14 +632,19 @@ impl Store {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let day = crate::widgets::date(now);
+        let generation = self.explore_generation;
         cx.spawn(async move |this, cx| {
             let picks = cx
                 .background_executor()
                 .spawn(async move { flathub.picks(&day) })
                 .await;
             this.update(cx, |s, cx| {
+                if s.explore_generation != generation {
+                    return;
+                }
                 s.picks = match picks {
                     Ok(picks) => Load::Ready(picks),
+                    Err(_) if matches!(s.picks, Load::Ready(_)) => return,
                     Err(e) => Load::Failed(e.to_string()),
                 };
                 cx.notify();
@@ -610,7 +691,7 @@ impl Store {
             let catalog = catalog.await;
             this.update(cx, |s, cx| {
                 s.set_catalog(catalog, cx);
-                s.refresh_appstream(cx);
+                s.refresh_appstream(false, cx);
             })
             .ok();
         })
@@ -672,30 +753,52 @@ impl Store {
     }
 
     /// Fetches fresh appstream data through `flatpak`, then reloads the catalog from it:
-    /// the cached data can be stale or, for a just-added remote, missing.
-    fn refresh_appstream(&mut self, cx: &mut Context<Self>) {
+    /// the cached data can be stale or, for a just-added remote, missing. A failure is shown
+    /// when `report` (the user asked for it), else only logged.
+    fn refresh_appstream(&mut self, report: bool, cx: &mut Context<Self>) {
         if !self.flatpak {
             return;
         }
+        self.appstream_generation += 1;
+        let generation = self.appstream_generation;
+        self.appstream_busy = true;
+        cx.notify();
         let sources = catalog_sources(&self.installations, &self.remotes);
         cx.spawn(async move |this, cx| {
-            let catalog = cx
+            let (fetched, catalog) = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Err(e) = transaction::refresh_appstream() {
-                        log::warn!("appstream refresh: {e}");
-                    }
-                    Catalog::load(&sources, install::default_arch())
+                    let fetched = transaction::refresh_appstream();
+                    (fetched, Catalog::load(&sources, install::default_arch()))
                 })
                 .await;
-            this.update(cx, |s, cx| s.set_catalog(catalog, cx)).ok();
+            this.update(cx, |s, cx| {
+                // A newer refresh was started meanwhile and will have the last word.
+                if s.appstream_generation != generation {
+                    return;
+                }
+                s.appstream_busy = false;
+                if let Err(e) = fetched {
+                    log::warn!("appstream refresh: {e}");
+                    if report {
+                        s.notice = Some(emporio_core::fl!(
+                            "shell-refresh-failed",
+                            error = e.to_string()
+                        ));
+                    }
+                }
+                s.set_catalog(catalog, cx);
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// Checks `flatpak` again, then reloads the installed refs, the updates and the catalog:
-    /// the refresh button, Ctrl+R and the banner's "Check again".
+    /// Checks `flatpak` again, then reloads the installations, the installed refs, the updates,
+    /// the catalog (with fresh appstream data) and Explore: the refresh button, Ctrl+R and
+    /// the banner's "Check again".
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload_system(cx);
         cx.spawn(async move |this, cx| {
             let flatpak = cx
                 .background_executor()
@@ -703,9 +806,7 @@ impl Store {
                 .await;
             this.update(cx, |s, cx| {
                 s.flatpak = flatpak;
-                s.reload_installed(cx);
-                s.reload_updates(cx);
-                s.refresh_appstream(cx);
+                s.sync_installations(true, cx);
                 s.reload_explore(cx);
                 cx.notify();
             })
@@ -716,8 +817,11 @@ impl Store {
 
     /// Reads the installations again after something changed them (a job of ours, or another
     /// program): the remotes, then the installed refs and pending updates. The catalog is
-    /// reloaded, with fresh appstream data, only when the set of enabled remotes differs.
-    fn sync_installations(&mut self, cx: &mut Context<Self>) {
+    /// reloaded, with fresh appstream data, when the set of enabled remotes differs, or
+    /// when `appstream` asks for it.
+    fn sync_installations(&mut self, appstream: bool, cx: &mut Context<Self>) {
+        // Taken before reading, so a change made while reading is not missed.
+        self.installations_read = SystemTime::now();
         cx.spawn(async move |this, cx| {
             let (installations, remotes) = cx
                 .background_executor()
@@ -728,8 +832,8 @@ impl Store {
                     != catalog_sources(&s.installations, &s.remotes);
                 s.installations = installations;
                 s.remotes = remotes;
-                if remotes_changed {
-                    s.refresh_appstream(cx);
+                if remotes_changed || appstream {
+                    s.refresh_appstream(appstream, cx);
                 }
                 s.watch_installations();
                 s.reload_installed(cx);
@@ -743,12 +847,18 @@ impl Store {
 
     pub fn reload_installed(&mut self, cx: &mut Context<Self>) {
         let installations = self.installations.clone();
+        self.installed_generation += 1;
+        let generation = self.installed_generation;
         cx.spawn(async move |this, cx| {
             let installed = cx
                 .background_executor()
                 .spawn(async move { read_installed(&installations) })
                 .await;
             this.update(cx, |s, cx| {
+                // A newer read was started meanwhile; this one may be older than it.
+                if s.installed_generation != generation {
+                    return;
+                }
                 s.installed = installed;
                 s.lists_rev += 1;
                 s.load_ref_meta(cx);
@@ -769,6 +879,7 @@ impl Store {
             return;
         }
         self.updates_checking = true;
+        self.updates_started = Some(unix_now());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let updates = cx
@@ -1219,6 +1330,9 @@ impl Store {
                 cx,
             );
         }
+        if self.system_update_count() > 0 {
+            self.enqueue_system_action(cx);
+        }
     }
 
     pub fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1317,18 +1431,19 @@ impl Store {
 
     /// Starts the next queued job unless one is running: one `flatpak` process at a time.
     fn pump(&mut self, cx: &mut Context<Self>) {
-        if !self.flatpak
-            || self
-                .jobs
-                .iter()
-                .any(|j| matches!(j.state, JobState::Running { .. }))
+        if self
+            .jobs
+            .iter()
+            .any(|j| matches!(j.state, JobState::Running { .. }))
         {
             return;
         }
+        // The OS does not need the `flatpak` command.
+        let flatpak = self.flatpak;
         let Some(job) = self
             .jobs
             .iter_mut()
-            .find(|j| matches!(j.state, JobState::Queued))
+            .find(|j| matches!(j.state, JobState::Queued) && (flatpak || is_system_op(&j.op)))
         else {
             return;
         };
@@ -1420,6 +1535,7 @@ impl Store {
     }
 
     fn finish(&mut self, id: u64, result: Result<(), String>, cx: &mut Context<Self>) {
+        let mut finished = None;
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             job.canceller = None;
             job.state = match result {
@@ -1437,8 +1553,12 @@ impl Store {
                 },
                 at: unix_now(),
             });
+            finished = Some((job.op.clone(), matches!(job.state, JobState::Done)));
         }
-        self.sync_installations(cx);
+        if let Some((op, ok)) = finished {
+            self.system_job_finished(&op, ok, cx);
+        }
+        self.sync_installations(false, cx);
         self.pump(cx);
         cx.notify();
     }

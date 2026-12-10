@@ -50,9 +50,11 @@ pub enum Command {
 
 // Command line
 
-/// `emporio [--no-window] [--search QUERY] [PATH|URI]...`
+/// `emporio [--no-window] [--status] [--search QUERY] [PATH|URI]...`
 #[derive(Debug, Default, PartialEq)]
 pub struct Cli {
+    /// Print what is pending (apps and the OS) as one JSON line for a status bar and exit.
+    pub status: bool,
     /// Start without a window and stay running when windows close (the `bazaar-daemon` mode).
     pub no_window: bool,
     pub search: Option<String>,
@@ -81,6 +83,7 @@ impl Cli {
                     "-h" | "--help" => return Ok(Parsed::Help),
                     "--version" => return Ok(Parsed::Version),
                     "--no-window" => cli.no_window = true,
+                    "--status" => cli.status = true,
                     "--search" => {
                         cli.search = Some(
                             args.next()
@@ -362,6 +365,11 @@ pub fn updates_message(new: usize, total: usize) -> (String, String) {
 impl Notifier {
     pub async fn updates(&self, new: usize, total: usize) -> zbus::Result<()> {
         let (summary, body) = updates_message(new, total);
+        self.send(summary, body).await
+    }
+
+    /// Shows a notification, replacing the last one of ours.
+    pub async fn send(&self, summary: String, body: String) -> zbus::Result<()> {
         let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
         hints.insert("desktop-entry", Variant::from(NAME));
         let reply = self
@@ -386,6 +394,101 @@ impl Notifier {
         self.last
             .store(reply.body().deserialize::<u32>()?, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+// Status line
+
+/// What is pending: apps and the operating system.
+#[derive(Debug, Default, PartialEq)]
+pub struct Pending {
+    pub apps: usize,
+    /// The name of the OS and the version a download or install would bring.
+    pub update: Option<(String, String)>,
+    /// The name of the OS and the installed version that a restart would start.
+    pub restart: Option<(String, String)>,
+}
+
+impl Pending {
+    /// Reads flatpak and systemd-sysupdate directly; a part that is not there counts as nothing
+    /// pending.
+    pub fn read() -> Pending {
+        use emporio_core::sysupdate::{self, Client, State, TargetClass};
+        let apps = match emporio_core::transaction::updates() {
+            Ok(updates) => updates.len(),
+            Err(e) => {
+                log::debug!("app updates: {e}");
+                0
+            }
+        };
+        let mut pending = Pending {
+            apps,
+            ..Pending::default()
+        };
+        let Ok(Some(client)) = Client::system() else {
+            return pending;
+        };
+        let Some(host) = client
+            .targets()
+            .ok()
+            .and_then(|t| t.into_iter().find(|t| t.class == TargetClass::Host))
+        else {
+            return pending;
+        };
+        let os = sysupdate::os_release().unwrap_or_default();
+        let name = crate::store::os_name(&os);
+        match client.status(&host, os.image_version.as_deref()) {
+            Ok(status) => match status.state {
+                State::Available(v) | State::Downloaded(v) => pending.update = Some((name, v)),
+                State::RestartNeeded(v) => pending.restart = Some((name, v)),
+                State::Incomplete(_) | State::UpToDate => {}
+            },
+            Err(e) => log::debug!("system status: {e}"),
+        }
+        pending
+    }
+
+    /// The line `emporio --status` prints, for a Waybar `custom` module with
+    /// `"return-type": "json"`.
+    pub fn json(&self) -> String {
+        let count = self.apps + usize::from(self.update.is_some());
+        let alt = if self.restart.is_some() {
+            "restart"
+        } else if self.apps > 0 {
+            "updates"
+        } else if self.update.is_some() {
+            "system"
+        } else {
+            "none"
+        };
+        let mut lines = Vec::new();
+        if self.apps > 0 {
+            lines.push(emporio_core::fl!("os-status-apps", count = self.apps));
+        }
+        if let Some((name, version)) = &self.update {
+            lines.push(emporio_core::fl!(
+                "os-status-available",
+                name = name.as_str(),
+                version = version.as_str()
+            ));
+        }
+        if let Some((name, version)) = &self.restart {
+            lines.push(emporio_core::fl!(
+                "os-status-restart",
+                name = name.as_str(),
+                version = version.as_str()
+            ));
+        }
+        if lines.is_empty() {
+            lines.push(emporio_core::fl!("os-status-none"));
+        }
+        serde_json::json!({
+            "text": if count > 0 { count.to_string() } else { String::new() },
+            "alt": alt,
+            "class": alt,
+            "tooltip": lines.join("\n"),
+        })
+        .to_string()
     }
 }
 
@@ -549,6 +652,34 @@ mod tests {
                 Command::Search("x".into())
             ]
         );
+    }
+
+    #[test]
+    fn status_line_is_one_json_object() {
+        let parse = |s: String| serde_json::from_str::<serde_json::Value>(&s).unwrap();
+        assert_eq!(
+            parse(Pending::default().json()),
+            serde_json::json!({"alt": "none", "class": "none", "text": "", "tooltip": "Everything is up to date."})
+        );
+        let both = Pending {
+            apps: 3,
+            update: Some(("MorfeOS".into(), "2".into())),
+            restart: None,
+        }
+        .json();
+        assert_eq!(
+            parse(both),
+            serde_json::json!({"alt": "updates", "class": "updates", "text": "4", "tooltip": "3 app updates\nMorfeOS 2 is available"})
+        );
+        let restart = Pending {
+            apps: 0,
+            update: None,
+            restart: Some(("MorfeOS".into(), "1".into())),
+        }
+        .json();
+        let restart = parse(restart);
+        assert_eq!(restart["alt"], "restart");
+        assert_eq!(restart["text"], "");
     }
 
     #[test]

@@ -228,6 +228,12 @@ pub enum TagState {
     Update {
         solid: bool,
     },
+    /// Painted like `Update`, labelled "Restart" (the OS update is installed, not running).
+    Restart {
+        solid: bool,
+    },
+    /// Painted like a quiet `Get`, labelled "Repair" (an installed OS version lost a file).
+    Repair,
     /// The ink fills the tag to `percent`.
     Installing {
         percent: u8,
@@ -250,6 +256,8 @@ impl TagState {
             Self::Install { .. } => emporio_core::fl!("shell-tag-install"),
             Self::Open => emporio_core::fl!("shell-tag-open"),
             Self::Update { .. } => emporio_core::fl!("shell-tag-update"),
+            Self::Restart { .. } => emporio_core::fl!("os-tag-restart"),
+            Self::Repair => emporio_core::fl!("os-tag-repair"),
             Self::Installing { percent, updating } => {
                 if matches!(size, TagSize::Sm | TagSize::Md) {
                     format!("{percent}%")
@@ -378,7 +386,7 @@ pub fn tag(
             t.accent_hover,
             t.accent_hover,
         ),
-        TagState::Get { solid: false } | TagState::Install { solid: false } => (
+        TagState::Get { solid: false } | TagState::Install { solid: false } | TagState::Repair => (
             t.surface_3,
             clear(),
             false,
@@ -396,7 +404,7 @@ pub fn tag(
             t.surface_2,
             t.surface_3,
         ),
-        TagState::Update { solid: true } => (
+        TagState::Update { solid: true } | TagState::Restart { solid: true } => (
             t.accent,
             clear(),
             false,
@@ -405,7 +413,7 @@ pub fn tag(
             t.accent_hover,
             t.accent_hover,
         ),
-        TagState::Update { solid: false } => (
+        TagState::Update { solid: false } | TagState::Restart { solid: false } => (
             t.accent_tint,
             t.accent,
             false,

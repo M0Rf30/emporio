@@ -178,7 +178,7 @@ fn ymd(date: &str) -> Option<(i32, usize, u32)> {
 }
 
 /// `2 Dec`, with the year when it is not `now`'s.
-fn short_date(unix: i64, now: i64) -> Option<String> {
+pub(crate) fn short_date(unix: i64, now: i64) -> Option<String> {
     let (year, month, day) = ymd(&widgets::date(unix))?;
     let (this_year, ..) = ymd(&widgets::date(now))?;
     Some(if year == this_year {
