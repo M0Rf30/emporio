@@ -171,6 +171,21 @@ core-error-unauthorized = accesso a Flathub non effettuato o sessione scaduta
 core-flatpak-exit-status = flatpak è terminato con stato { $code }
 core-flatpak-signal = flatpak è stato terminato da un segnale
 core-flatpak-not-found = il comando flatpak non è stato trovato
+core-error-sysupdate = aggiornamento del sistema: { $detail }
+core-sysupdate-not-authorized = non hai l’autorizzazione per modificare il sistema
+core-sysupdate-exit-status = l’aggiornamento è terminato con stato { $code }
+core-sysupdate-timeout = il servizio di sistema non ha risposto
+core-sysupdate-unavailable = questo sistema non può essere aggiornato da qui (systemd-sysupdate assente)
+core-sysupdate-lost = il servizio di aggiornamento del sistema ha smesso di rispondere
+core-sysupdate-downloading = Download in corso…
+core-sysupdate-installing = Installazione in corso…
+core-sysupdate-vacuuming = Rimozione delle versioni precedenti…
+core-sysupdate-feature = Applicazione della funzionalità opzionale…
+core-sysupdate-vacuumed-none = Nessuna versione precedente da rimuovere.
+core-sysupdate-vacuumed = { $count ->
+    [one] Rimossa una versione precedente.
+   *[other] Rimosse { $count } versioni precedenti.
+  }
 core-eol-default = Non più mantenuta
 core-ref-no-group = non è un flatpakref: nessun gruppo [{ $group }]
 core-ref-no-name = flatpakref senza Name
@@ -225,6 +240,7 @@ shell-search-placeholder = Cerca app, sviluppatori e categorie
 shell-back = Indietro
 shell-install-file = Installa da file
 shell-refresh = Aggiorna
+shell-refresh-failed = Impossibile aggiornare il catalogo delle app: { $error }
 shell-flatpak-check = Riprova
 shell-dismiss = Chiudi
 shell-flatpak-missing = Flatpak non è installato.
@@ -755,3 +771,96 @@ system-curated-show-more = { $count ->
 }
 system-curated-article-failed = Impossibile caricare questo articolo.
 ## end system
+
+## os: aggiornamenti del sistema operativo
+os-name-fallback = Sistema operativo
+os-class-sysext = Estensione di sistema
+os-class-confext = Estensione di configurazione
+os-class-portable = Servizio portatile
+os-class-machine = Macchina virtuale
+os-class-component = Componente
+os-badge-running = In uso
+os-badge-installed = Installata
+os-badge-downloaded = Scaricata
+os-badge-available = Disponibile
+os-badge-protected = Protetta
+os-badge-obsolete = Obsoleta
+os-badge-incomplete = Incompleta
+os-tag-restart = Riavvio necessario
+os-tag-repair = Da riparare
+os-running = In uso { $version }
+os-installed = Installata { $version }
+os-versions = Versioni
+os-versions-empty = Nessuna versione trovata.
+os-release-notes = Note di rilascio
+os-updates-sub = Sistema operativo
+os-components = Componenti
+os-component-none = Nessun componente separato.
+os-features = Funzioni opzionali
+os-features-pending = Le modifiche si applicano con il prossimo aggiornamento.
+os-features-apply = Applica le modifiche
+os-feature-suggested = Consigliata
+os-feature-docs = Documentazione
+os-menu-home = Sito web
+os-menu-support = Ottieni assistenza
+os-menu-report = Segnala un problema
+os-menu-vacuum = Rimuovi le versioni vecchie
+os-menu-copy-version = Copia la versione
+os-menu-repair = Ripara
+os-menu-install-version = Installa questa versione
+os-error-title = Impossibile leggere lo stato del sistema
+os-error-retry = Riprova
+os-offline-title = Il servizio di sistema non è disponibile
+os-offline-body = Da qui non si possono controllare gli aggiornamenti del sistema operativo.
+os-empty-title = Niente da aggiornare
+os-empty-hint = Questo sistema non offre aggiornamenti da qui.
+os-restart-lead = { $name } { $version } è installato.
+os-restart-body = Riavvia per usare la nuova versione.
+os-restart-later = Più tardi
+os-restart-now = Riavvia ora
+os-restart-confirm-title = Riavviare il computer?
+os-restart-confirm-body = Prima salva il tuo lavoro. Il computer si riavvia subito.
+os-strip-running = In uso
+os-strip-installed = Installata
+os-strip-installed-restart = Installata, riavvia per usarla
+os-strip-downloaded = Scaricata
+os-strip-up-to-date = Aggiornato
+os-strip-offline = Non disponibile
+os-strip-available = Disponibile
+os-strip-checks = Controllo aggiornamenti
+os-strip-off = Disattivato
+os-strip-last = Controllato { $when }
+os-strip-next = Alle { $time } · ultimo { $last }
+os-strip-next-only = Alle { $time }
+os-day-today = Oggi
+os-day-tomorrow = Domani
+os-day-yesterday = Ieri
+os-strip-versions = Versioni
+os-strip-protected = { $count ->
+    [one] Una protetta
+   *[other] { $count } protette
+  }
+os-when-today = oggi alle { $time }
+os-when-tomorrow = domani alle { $time }
+os-when-yesterday = ieri alle { $time }
+os-when-date = { $day } alle { $time }
+os-job-updating = Aggiornamento di { $name } a { $version }
+os-job-installing = Installazione di { $name } { $version }
+os-job-repairing = Riparazione di { $name } { $version }
+os-job-apply = Applicazione delle modifiche a { $name }
+os-job-vacuum = Rimozione delle versioni vecchie di { $name }
+os-job-feature-on = Attivazione di { $feature }
+os-job-feature-off = Disattivazione di { $feature }
+os-job-component-updating = Aggiornamento di { $name } a { $version }
+os-notify-available = { $name } { $version } è disponibile
+os-notify-available-body = Apri emporio per aggiornare.
+os-notify-restart = { $name } è pronto
+os-notify-restart-body = Riavvia per usare la nuova versione.
+os-status-apps = { $count ->
+    [one] Un aggiornamento di app
+   *[other] { $count } aggiornamenti di app
+  }
+os-status-available = { $name } { $version } è disponibile
+os-status-restart = { $name } { $version }: riavvio necessario
+os-status-none = Tutto è aggiornato.
+## end os

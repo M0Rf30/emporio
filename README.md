@@ -25,6 +25,30 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
 - Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
   handling, and update notifications.
 - Flathub sign-in and bookmarks.
+- Operating system updates on image-based systems that use `systemd-sysupdate` (systemd 257
+  or newer): a page for the OS with the running and installed versions, every version on
+  disk or on offer, optional features, system extensions and when the next automatic check
+  runs. Updates download and install through the same queue as apps, then a banner offers
+  the restart. Installing an older version and freeing up space ask for an administrator.
+
+## Waybar
+
+`emporio --status` prints one JSON line with the number of pending updates, apps and OS
+together, for a Waybar `custom` module:
+
+```jsonc
+"custom/updates": {
+  "exec": "emporio --status",          // flatpak: "flatpak run io.github.m0rf30.Emporio --status"
+  "return-type": "json",
+  "interval": 3600,
+  "format": "{icon} {}",
+  "format-icons": { "updates": "↑", "system": "⇪", "restart": "⟳", "none": "✓" },
+  "on-click": "emporio"
+}
+```
+
+`class` and `alt` are `updates`, `system` (an OS update is waiting), `restart` (an installed
+OS update needs a restart) or `none`; the tooltip lists what is pending.
 
 ## Install
 

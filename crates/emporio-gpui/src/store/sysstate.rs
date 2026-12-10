@@ -1,0 +1,678 @@
+//! The operating system as systemd-sysupdate sees it: the host target's versions, features and
+//! update [`State`], the other targets (system extensions, ...), and the queue jobs that
+//! change them. Every D-Bus read runs on the background executor.
+
+use std::path::{Path, PathBuf};
+
+use emporio_core::{
+    sysupdate::{
+        self, Client, Feature, OsRelease, State, Status, Target, TargetClass, Timer, VersionInfo,
+    },
+    transaction::Op,
+};
+use gpui::Context;
+
+use super::{Job, JobState, Store, unix_now};
+use crate::widgets::TagState;
+
+/// Versions described on the System page, newest first.
+const MAX_VERSIONS: usize = 24;
+
+/// The host target and what is known about it.
+#[derive(Clone, Debug)]
+pub struct SystemState {
+    pub os: OsRelease,
+    pub host: Target,
+    pub status: Status,
+    /// Newest first.
+    pub versions: Vec<VersionInfo>,
+    /// The list of versions comes from the disk: the server could not be asked.
+    pub offline: bool,
+    pub features: Vec<Feature>,
+    pub timer: Option<Timer>,
+    /// System extensions, configuration extensions, portable services, ... Filled in after
+    /// the host, as each one asks the network.
+    pub others: Vec<Component>,
+    /// The icon file named by `LOGO=` in os-release, when the theme has it.
+    pub logo: Option<PathBuf>,
+}
+
+/// A target other than the host.
+#[derive(Clone, Debug)]
+pub struct Component {
+    pub target: Target,
+    pub version: Option<String>,
+    /// A newer version than `version`, once the network was asked.
+    pub newer: Option<String>,
+    /// `version` and `newer` are known.
+    pub checked: bool,
+}
+
+/// What the tag of the operating system does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SystemAction {
+    /// Download and install the newest version.
+    Update(String),
+    /// Install the downloaded version.
+    Install(String),
+    /// Reboot into the installed version.
+    Restart(String),
+    /// Download and install the current version again.
+    Repair(String),
+}
+
+/// Everything the store keeps about the operating system.
+#[derive(Default)]
+pub struct SystemSlot {
+    pub state: Option<SystemState>,
+    /// sysupdated is there and has a host target: the sidebar entry and the page exist.
+    pub available: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// A feature was changed; an update applies it.
+    pub features_pending: bool,
+    /// The restart banner was put away for this installed version.
+    pub restart_later: Option<String>,
+    generation: u64,
+    started: Option<i64>,
+    loaded: bool,
+    /// A read has finished, whatever it found.
+    read_once: bool,
+    /// The last version a notification was sent for.
+    notified: Option<String>,
+    /// An update installed by us has not been announced as "restart to finish" yet.
+    restart_notify: bool,
+}
+
+impl SystemSlot {
+    /// Known to have no OS updates (loaded, and nothing found); false while still loading.
+    pub fn absent(&self) -> bool {
+        self.read_once && !self.available
+    }
+}
+
+pub enum Read {
+    /// No systemd-sysupdate, or nothing it updates.
+    Absent,
+    Loaded(Box<SystemState>),
+    Failed(String),
+}
+
+pub fn is_system_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. }
+    )
+}
+
+/// The name of the OS to show: `NAME` without a trailing qualifier in parentheses
+/// ("MorfeOS (Arch Linux Flavour)" is "MorfeOS"), else `PRETTY_NAME`, else "System".
+pub fn os_name(os: &OsRelease) -> String {
+    let name = os
+        .name
+        .as_deref()
+        .or(os.pretty_name.as_deref())
+        .unwrap_or("");
+    let name = name.split(" (").next().unwrap_or(name).trim();
+    if name.is_empty() {
+        emporio_core::fl!("os-name-fallback")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Reads the host's state; blocks on D-Bus and the network.
+pub fn read() -> Read {
+    let client = match Client::system() {
+        Ok(Some(client)) => client,
+        Ok(None) => return Read::Absent,
+        Err(e) => {
+            log::debug!("systemd-sysupdate: {e}");
+            return Read::Absent;
+        }
+    };
+    let targets = match client.targets() {
+        Ok(targets) => targets,
+        Err(e) => return Read::Failed(e.to_string()),
+    };
+    let Some(host) = targets
+        .iter()
+        .find(|t| t.class == TargetClass::Host)
+        .cloned()
+    else {
+        return Read::Absent;
+    };
+    let os = sysupdate::os_release().unwrap_or_default();
+    let booted = os.image_version.clone();
+    let status = match client.status(&host, booted.as_deref()) {
+        Ok(status) => status,
+        Err(e) => return Read::Failed(e.to_string()),
+    };
+    let (names, offline) = match client.versions(&host, false) {
+        Ok(names) => (names, false),
+        Err(e) => {
+            log::debug!("listing versions online: {e}");
+            match client.versions(&host, true) {
+                Ok(names) => (names, true),
+                Err(e) => return Read::Failed(e.to_string()),
+            }
+        }
+    };
+    let versions = names
+        .iter()
+        .take(MAX_VERSIONS)
+        .filter_map(|v| {
+            client
+                .describe(&host, v, offline)
+                .or_else(|_| client.describe(&host, v, true))
+                .inspect_err(|e| log::debug!("describing {v}: {e}"))
+                .ok()
+        })
+        .collect();
+    let features = client.features(&host).unwrap_or_else(|e| {
+        log::debug!("features: {e}");
+        Vec::new()
+    });
+    let timer = client.update_timer().unwrap_or_else(|e| {
+        log::debug!("update timer: {e}");
+        None
+    });
+    let others = targets
+        .into_iter()
+        .filter(|t| t.class != TargetClass::Host)
+        .map(|target| Component {
+            target,
+            version: None,
+            newer: None,
+            checked: false,
+        })
+        .collect();
+    let logo = os.logo.as_deref().and_then(find_logo);
+    Read::Loaded(Box::new(SystemState {
+        os,
+        host,
+        status,
+        versions,
+        offline,
+        features,
+        timer,
+        others,
+        logo,
+    }))
+}
+
+/// The installed version and the newest one of each target, asking the network.
+fn read_components(targets: Vec<Target>) -> Vec<Component> {
+    let client = Client::system().ok().flatten();
+    targets
+        .into_iter()
+        .map(|target| {
+            let version = client
+                .as_ref()
+                .and_then(|c| c.version(&target).ok())
+                .flatten();
+            let newest = client
+                .as_ref()
+                .and_then(|c| c.check_new(&target).ok())
+                .flatten();
+            let newer = newest.filter(|n| {
+                version
+                    .as_deref()
+                    .is_none_or(|v| sysupdate::compare_versions(n, v).is_gt())
+            });
+            Component {
+                target,
+                version,
+                newer,
+                checked: true,
+            }
+        })
+        .collect()
+}
+
+/// The file of the icon `name` in the icon theme, or `name` itself when it is a path.
+fn find_logo(name: &str) -> Option<PathBuf> {
+    if name.starts_with('/') {
+        return Path::new(name).is_file().then(|| name.into());
+    }
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
+    let dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
+    let roots: Vec<PathBuf> = home
+        .into_iter()
+        .chain(dirs.split(':').map(PathBuf::from))
+        .collect();
+    // Bitmaps from the largest down, then the scalable one.
+    let places = [
+        ("pixmaps", "png"),
+        ("icons/hicolor/512x512/apps", "png"),
+        ("icons/hicolor/256x256/apps", "png"),
+        ("icons/hicolor/128x128/apps", "png"),
+        ("icons/hicolor/64x64/apps", "png"),
+        ("icons/hicolor/48x48/apps", "png"),
+        ("icons/hicolor/scalable/apps", "svg"),
+        ("pixmaps", "svg"),
+    ];
+    places.iter().find_map(|(dir, ext)| {
+        roots.iter().find_map(|root| {
+            let file = root.join(dir).join(format!("{name}.{ext}"));
+            file.is_file().then_some(file)
+        })
+    })
+}
+
+impl Store {
+    /// The name of the OS: see [`os_name`].
+    pub fn os_name(&self) -> String {
+        self.system
+            .state
+            .as_ref()
+            .map_or_else(|| emporio_core::fl!("os-name-fallback"), |s| os_name(&s.os))
+    }
+
+    /// What stands for the OS where an app icon would go.
+    pub fn os_mark(&self) -> crate::system::OsMark {
+        self.system
+            .state
+            .as_ref()
+            .map(crate::system::OsMark::of)
+            .unwrap_or_default()
+    }
+
+    pub fn system_state(&self) -> Option<&State> {
+        self.system.state.as_ref().map(|s| &s.status.state)
+    }
+
+    /// What the OS tag would do now.
+    pub fn system_action(&self) -> Option<SystemAction> {
+        Some(match self.system_state()? {
+            State::UpToDate => return None,
+            State::Available(v) => SystemAction::Update(v.clone()),
+            State::Downloaded(v) => SystemAction::Install(v.clone()),
+            State::RestartNeeded(v) => SystemAction::Restart(v.clone()),
+            State::Incomplete(v) => SystemAction::Repair(v.clone()),
+        })
+    }
+
+    /// 1 while a newer version waits to be downloaded or installed.
+    pub fn system_update_count(&self) -> usize {
+        usize::from(matches!(
+            self.system_state(),
+            Some(State::Available(_) | State::Downloaded(_))
+        ))
+    }
+
+    /// The installed version that only a restart starts.
+    pub fn restart_pending(&self) -> Option<&str> {
+        match self.system_state() {
+            Some(State::RestartNeeded(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The running OS job, else the first queued one.
+    pub fn system_job(&self) -> Option<&Job> {
+        self.jobs
+            .iter()
+            .filter(|j| j.active() && is_system_op(&j.op))
+            .min_by_key(|j| matches!(j.state, JobState::Queued))
+    }
+
+    /// The tag of the OS: the job running or queued, the last update that failed, else what
+    /// the state asks for. `None` when there is nothing to do.
+    pub fn system_tag(&self, solid: bool) -> Option<TagState> {
+        if let Some(job) = self.system_job() {
+            return Some(match &job.state {
+                JobState::Running { percent, .. } => match job.op {
+                    Op::SystemVacuum { .. } => TagState::Removing,
+                    _ => TagState::Installing {
+                        percent: percent.unwrap_or(0),
+                        updating: matches!(
+                            job.op,
+                            Op::SystemUpdate { download: true, .. } | Op::SystemFeature { .. }
+                        ),
+                    },
+                },
+                _ => {
+                    let before = self
+                        .jobs
+                        .iter()
+                        .take_while(|j| j.id != job.id)
+                        .filter(|j| matches!(j.state, JobState::Queued))
+                        .count();
+                    TagState::Queued {
+                        position: Some(before + 1),
+                    }
+                }
+            });
+        }
+        let action = self.system_action();
+        if action.is_some()
+            && self
+                .jobs
+                .iter()
+                .rev()
+                .find(|j| matches!(j.op, Op::SystemUpdate { .. }))
+                .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
+        {
+            return Some(TagState::Failed);
+        }
+        Some(match action? {
+            SystemAction::Update(_) => TagState::Update { solid },
+            SystemAction::Install(_) => TagState::Install { solid },
+            SystemAction::Restart(_) => TagState::Restart { solid },
+            SystemAction::Repair(_) => TagState::Repair,
+        })
+    }
+
+    /// Whether a feature switch is being applied: the state it is going to, if so.
+    pub fn feature_job(&self, id: &str) -> Option<bool> {
+        self.jobs.iter().find_map(|j| match &j.op {
+            Op::SystemFeature {
+                feature, enabled, ..
+            } if j.active() && feature == id => Some(*enabled == Some(true)),
+            _ => None,
+        })
+    }
+
+    /// Runs what the tag offers, except a restart (which the window confirms first): the
+    /// failed update again, or the action's job. `false` when it is running already.
+    pub fn press_system(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.system_tag(false) {
+            Some(TagState::Failed) => {
+                let failed = self
+                    .jobs
+                    .iter()
+                    .rev()
+                    .find(|j| matches!(j.op, Op::SystemUpdate { .. }))
+                    .map(|j| (j.op.clone(), j.title.clone()));
+                if let Some((op, title)) = failed {
+                    self.enqueue(op, title, cx);
+                }
+                true
+            }
+            Some(TagState::Update { .. } | TagState::Install { .. } | TagState::Repair) => {
+                self.enqueue_system_action(cx)
+            }
+            _ => false,
+        }
+    }
+
+    /// Queues the job of the current action (not a restart).
+    pub fn enqueue_system_action(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = &self.system.state else {
+            return false;
+        };
+        let (name, host) = (os_name(&state.os), state.host.clone());
+        let (version, download, install, title) = match self.system_action() {
+            Some(SystemAction::Update(v)) => (
+                None,
+                true,
+                true,
+                emporio_core::fl!("os-job-updating", name = name, version = v),
+            ),
+            Some(SystemAction::Install(v)) => (
+                None,
+                false,
+                true,
+                emporio_core::fl!("os-job-installing", name = name, version = v),
+            ),
+            Some(SystemAction::Repair(v)) => (
+                Some(v.clone()),
+                true,
+                true,
+                emporio_core::fl!("os-job-repairing", name = name, version = v),
+            ),
+            _ => return false,
+        };
+        self.enqueue(
+            Op::SystemUpdate {
+                target: host,
+                version,
+                download,
+                install,
+            },
+            title,
+            cx,
+        );
+        true
+    }
+
+    /// Downloads and installs a given version (administrator rights).
+    pub fn install_system_version(&mut self, version: &str, repair: bool, cx: &mut Context<Self>) {
+        let Some(state) = &self.system.state else {
+            return;
+        };
+        let (name, host) = (os_name(&state.os), state.host.clone());
+        let title = if repair {
+            emporio_core::fl!("os-job-repairing", name = name, version = version)
+        } else {
+            emporio_core::fl!("os-job-installing", name = name, version = version)
+        };
+        self.enqueue(
+            Op::SystemUpdate {
+                target: host,
+                version: Some(version.to_string()),
+                download: true,
+                install: true,
+            },
+            title,
+            cx,
+        );
+    }
+
+    /// Downloads and installs the current version again, which brings the features that
+    /// were switched on or off since into effect.
+    pub fn apply_system_features(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &self.system.state else {
+            return;
+        };
+        let (name, host) = (os_name(&state.os), state.host.clone());
+        let version = state.status.current.clone();
+        self.enqueue(
+            Op::SystemUpdate {
+                target: host,
+                version,
+                download: true,
+                install: true,
+            },
+            emporio_core::fl!("os-job-apply", name = name),
+            cx,
+        );
+    }
+
+    pub fn vacuum_system(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &self.system.state else {
+            return;
+        };
+        let (name, host) = (os_name(&state.os), state.host.clone());
+        self.enqueue(
+            Op::SystemVacuum { target: host },
+            emporio_core::fl!("os-job-vacuum", name = name),
+            cx,
+        );
+    }
+
+    pub fn set_system_feature(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(state) = &self.system.state else {
+            return;
+        };
+        let host = state.host.clone();
+        let title = if enabled {
+            emporio_core::fl!("os-job-feature-on", feature = id)
+        } else {
+            emporio_core::fl!("os-job-feature-off", feature = id)
+        };
+        self.enqueue(
+            Op::SystemFeature {
+                target: host,
+                feature: id.to_string(),
+                enabled: Some(enabled),
+            },
+            title,
+            cx,
+        );
+    }
+
+    /// Restarts the computer through logind.
+    pub fn reboot(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async {
+                    match Client::system() {
+                        Ok(Some(client)) => client.reboot().map_err(|e| e.to_string()),
+                        Ok(None) => Err(emporio_core::fl!("core-sysupdate-unavailable")),
+                        Err(e) => Err(e.to_string()),
+                    }
+                })
+                .await;
+            if let Err(message) = result {
+                this.update(cx, |s, cx| {
+                    s.notice = Some(message);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the OS state again, and its other targets once the host is in.
+    pub fn reload_system(&mut self, cx: &mut Context<Self>) {
+        self.system.generation += 1;
+        let generation = self.system.generation;
+        self.system.loading = true;
+        self.system.started = Some(unix_now());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async { read() }).await;
+            this.update(cx, |s, cx| s.apply_system(generation, read, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The periodic check: as often as the app updates are looked for.
+    pub(super) fn check_system_if_due(&mut self, cx: &mut Context<Self>) {
+        if !self.system.loading
+            && emporio_core::refresh::update_check_due(
+                unix_now(),
+                self.system.started,
+                self.dist.config.update_check_interval,
+            )
+        {
+            self.reload_system(cx);
+        }
+    }
+
+    fn apply_system(&mut self, generation: u64, read: Read, cx: &mut Context<Self>) {
+        // A newer read was started meanwhile; this one may be older than it.
+        if self.system.generation != generation {
+            return;
+        }
+        self.system.loading = false;
+        self.system.read_once = true;
+        match read {
+            Read::Absent => {
+                self.system.state = None;
+                self.system.available = false;
+                self.system.error = None;
+            }
+            Read::Failed(e) => {
+                self.system.available = true;
+                self.system.error = Some(e);
+            }
+            Read::Loaded(state) => {
+                self.system.available = true;
+                self.system.error = None;
+                self.notify_system(&state);
+                let targets: Vec<Target> = state.others.iter().map(|c| c.target.clone()).collect();
+                self.system.state = Some(*state);
+                if !targets.is_empty() {
+                    cx.spawn(async move |this, cx| {
+                        let others = cx
+                            .background_executor()
+                            .spawn(async move { read_components(targets) })
+                            .await;
+                        this.update(cx, |s, cx| {
+                            if s.system.generation == generation
+                                && let Some(state) = &mut s.system.state
+                            {
+                                state.others = others;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Tells the desktop about a new version once, and about a restart needed after an update
+    /// we installed. The first check after startup only counts in a `--no-window` start.
+    fn notify_system(&mut self, state: &SystemState) {
+        let first = !std::mem::replace(&mut self.system.loaded, true);
+        let restart = std::mem::take(&mut self.system.restart_notify);
+        let name = os_name(&state.os);
+        let message = match &state.status.state {
+            State::Available(v) | State::Downloaded(v) => {
+                let seen = self.system.notified.replace(v.clone());
+                let skip = seen.as_deref() == Some(v) || (first && !self.notify_initial());
+                (!skip).then(|| {
+                    (
+                        emporio_core::fl!(
+                            "os-notify-available",
+                            name = name.as_str(),
+                            version = v.as_str()
+                        ),
+                        emporio_core::fl!("os-notify-available-body"),
+                    )
+                })
+            }
+            State::RestartNeeded(_) if restart => Some((
+                emporio_core::fl!("os-notify-restart", name = name.as_str()),
+                emporio_core::fl!("os-notify-restart-body"),
+            )),
+            _ => None,
+        };
+        let (Some((summary, body)), Some(daemon)) = (message, &self.daemon) else {
+            return;
+        };
+        let notifier = daemon.notifier.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = futures::executor::block_on(notifier.send(summary, body)) {
+                log::warn!("system update notification: {e}");
+            }
+        });
+    }
+
+    fn notify_initial(&self) -> bool {
+        self.daemon.as_ref().is_some_and(|d| d.notify_initial)
+    }
+
+    /// A job ended: the OS changed, or a change we asked for was made.
+    pub(super) fn system_job_finished(&mut self, op: &Op, ok: bool, cx: &mut Context<Self>) {
+        if !is_system_op(op) {
+            return;
+        }
+        if ok {
+            match op {
+                Op::SystemUpdate { install: true, .. } => {
+                    self.system.restart_notify = true;
+                    self.system.features_pending = false;
+                }
+                Op::SystemFeature { .. } => self.system.features_pending = true,
+                _ => {}
+            }
+        }
+        self.reload_system(cx);
+    }
+}

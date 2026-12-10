@@ -171,6 +171,21 @@ core-error-unauthorized = not signed in to Flathub, or the session expired
 core-flatpak-exit-status = flatpak exited with status { $code }
 core-flatpak-signal = flatpak was terminated by a signal
 core-flatpak-not-found = the flatpak command was not found
+core-error-sysupdate = system update: { $detail }
+core-sysupdate-not-authorized = not authorized to change the system
+core-sysupdate-exit-status = the update exited with status { $code }
+core-sysupdate-timeout = the system service did not answer
+core-sysupdate-unavailable = this system cannot be updated from here (no systemd-sysupdate)
+core-sysupdate-lost = the system update service stopped responding
+core-sysupdate-downloading = Downloading…
+core-sysupdate-installing = Installing…
+core-sysupdate-vacuuming = Removing old versions…
+core-sysupdate-feature = Applying the optional feature…
+core-sysupdate-vacuumed-none = No old versions to remove.
+core-sysupdate-vacuumed = { $count ->
+    [one] Removed one old version.
+   *[other] Removed { $count } old versions.
+  }
 core-eol-default = No longer maintained
 core-ref-no-group = not a flatpakref: no [{ $group }] group
 core-ref-no-name = flatpakref without a Name
@@ -225,6 +240,7 @@ shell-search-placeholder = Search apps, developers and categories
 shell-back = Back
 shell-install-file = Install from file
 shell-refresh = Refresh
+shell-refresh-failed = Couldn't refresh the app catalog: { $error }
 shell-flatpak-check = Check again
 shell-dismiss = Dismiss
 shell-flatpak-missing = Flatpak isn't installed.
@@ -746,3 +762,96 @@ system-curated-install-all = Install all
 system-curated-show-more = Show { $count } more
 system-curated-article-failed = This article couldn't be loaded.
 ## end system
+
+## os: operating system updates
+os-name-fallback = Operating system
+os-class-sysext = System extension
+os-class-confext = Configuration extension
+os-class-portable = Portable service
+os-class-machine = Virtual machine
+os-class-component = Component
+os-badge-running = Running
+os-badge-installed = Installed
+os-badge-downloaded = Downloaded
+os-badge-available = Available
+os-badge-protected = Protected
+os-badge-obsolete = Obsolete
+os-badge-incomplete = Incomplete
+os-tag-restart = Restart needed
+os-tag-repair = Needs repair
+os-running = Running { $version }
+os-installed = Installed { $version }
+os-versions = Versions
+os-versions-empty = No versions found.
+os-release-notes = Release notes
+os-updates-sub = Operating system
+os-components = Components
+os-component-none = No separate components.
+os-features = Optional features
+os-features-pending = Changes are applied with the next update.
+os-features-apply = Apply changes
+os-feature-suggested = Suggested
+os-feature-docs = Documentation
+os-menu-home = Website
+os-menu-support = Get support
+os-menu-report = Report a problem
+os-menu-vacuum = Remove old versions
+os-menu-copy-version = Copy version
+os-menu-repair = Repair
+os-menu-install-version = Install this version
+os-error-title = Couldn't read the system state
+os-error-retry = Try again
+os-offline-title = The system service isn't available
+os-offline-body = Updates for the operating system can't be checked from here.
+os-empty-title = Nothing to update
+os-empty-hint = This system doesn't offer updates from here.
+os-restart-lead = { $name } { $version } is installed.
+os-restart-body = Restart to start using the new version.
+os-restart-later = Later
+os-restart-now = Restart now
+os-restart-confirm-title = Restart the computer?
+os-restart-confirm-body = Save your work first. The computer restarts right away.
+os-strip-running = Running
+os-strip-installed = Installed
+os-strip-installed-restart = Installed, restart to use
+os-strip-downloaded = Downloaded
+os-strip-up-to-date = Up to date
+os-strip-offline = Unavailable
+os-strip-available = Available
+os-strip-checks = Update checks
+os-strip-off = Off
+os-strip-last = Checked { $when }
+os-strip-next = At { $time } · checked { $last }
+os-strip-next-only = At { $time }
+os-day-today = Today
+os-day-tomorrow = Tomorrow
+os-day-yesterday = Yesterday
+os-strip-versions = Versions
+os-strip-protected = { $count ->
+    [one] One protected
+   *[other] { $count } protected
+  }
+os-when-today = today at { $time }
+os-when-tomorrow = tomorrow at { $time }
+os-when-yesterday = yesterday at { $time }
+os-when-date = { $day } at { $time }
+os-job-updating = Updating { $name } to { $version }
+os-job-installing = Installing { $name } { $version }
+os-job-repairing = Repairing { $name } { $version }
+os-job-apply = Applying changes to { $name }
+os-job-vacuum = Removing old versions of { $name }
+os-job-feature-on = Turning on { $feature }
+os-job-feature-off = Turning off { $feature }
+os-job-component-updating = Updating { $name } to { $version }
+os-notify-available = { $name } { $version } is available
+os-notify-available-body = Open emporio to update.
+os-notify-restart = { $name } is ready
+os-notify-restart-body = Restart to start using the new version.
+os-status-apps = { $count ->
+    [one] One app update
+   *[other] { $count } app updates
+  }
+os-status-available = { $name } { $version } is available
+os-status-restart = { $name } { $version }: restart needed
+os-status-none = Everything is up to date.
+## end os

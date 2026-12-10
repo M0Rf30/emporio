@@ -20,6 +20,7 @@ mod remotes;
 mod safety;
 mod shell;
 mod store;
+mod system;
 mod theme;
 mod widgets;
 
@@ -56,6 +57,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if cli.status {
+        emporio_core::i18n::init_from_system();
+        println!("{}", daemon::Pending::read().json());
+        return;
+    }
     let commands = cli.commands();
 
     // One instance per session: hand the arguments to the one that has the name.

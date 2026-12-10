@@ -8,7 +8,7 @@ use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 
 use emporio_core::{
     App, Block, InstalledRef, RefKind, Scope, Update, install::Origin, overrides::Target,
-    transaction::Op,
+    sysupdate::State, transaction::Op,
 };
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
@@ -19,7 +19,7 @@ use gpui::{
 use crate::{
     app::{Emporio, PAGE_PAD, Page},
     input::{self, InputState, TextChanged},
-    store::{Finished, Job, JobState, Outcome, Store, op_touches, unix_now},
+    store::{Finished, Job, JobState, Outcome, Store, is_system_op, op_touches, unix_now},
     theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
     widgets::{self, Kind, TagSize, TagState, Tone},
 };
@@ -369,18 +369,18 @@ fn utc_offset() -> i64 {
     *OFFSET
 }
 
-fn local(unix: i64) -> i64 {
+pub(crate) fn local(unix: i64) -> i64 {
     unix + utc_offset()
 }
 
 /// `14:32` in local time.
-fn clock(unix: i64) -> String {
+pub(crate) fn clock(unix: i64) -> String {
     let day_secs = local(unix).rem_euclid(86_400);
     format!("{:02}:{:02}", day_secs / 3600, day_secs % 3600 / 60)
 }
 
 /// Whole local days between `unix` and `now`.
-fn days_ago(unix: i64, now: i64) -> i64 {
+pub(crate) fn days_ago(unix: i64, now: i64) -> i64 {
     local(now).div_euclid(86_400) - local(unix).div_euclid(86_400)
 }
 
@@ -419,17 +419,21 @@ fn op_scope(op: &Op) -> Scope {
         | Op::RemoteAdd { scope, .. }
         | Op::RemoteDelete { scope, .. }
         | Op::RemoteEnable { scope, .. } => *scope,
+        // The OS belongs to the system, whatever the installation.
+        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
+            Scope::System
+        }
     }
 }
 
 /// Past and progressive verb of an operation.
 fn op_verbs(op: &Op) -> (String, String) {
     match op {
-        Op::Update { .. } => (
+        Op::Update { .. } | Op::SystemUpdate { .. } => (
             emporio_core::fl!("lists-verb-updated"),
             emporio_core::fl!("lists-verb-updating"),
         ),
-        Op::Uninstall { .. } | Op::RemoteDelete { .. } => (
+        Op::Uninstall { .. } | Op::RemoteDelete { .. } | Op::SystemVacuum { .. } => (
             emporio_core::fl!("lists-verb-removed"),
             emporio_core::fl!("lists-verb-removing"),
         ),
@@ -437,7 +441,7 @@ fn op_verbs(op: &Op) -> (String, String) {
             emporio_core::fl!("lists-verb-added"),
             emporio_core::fl!("lists-verb-adding"),
         ),
-        Op::RemoteEnable { .. } => (
+        Op::RemoteEnable { .. } | Op::SystemFeature { .. } => (
             emporio_core::fl!("lists-verb-changed"),
             emporio_core::fl!("lists-verb-changing"),
         ),
@@ -1300,6 +1304,8 @@ impl Emporio {
         let blocked = self.blocked(cx);
         self.lists.cols = cols_for(window);
         let store = self.store.clone();
+        let os_count = store.read(cx).system_update_count();
+        let os_row = self.os_row(t, cx);
         let (
             count,
             total,
@@ -1360,7 +1366,7 @@ impl Emporio {
         .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_updates(cx))))
         .into_any_element();
         let mut actions = vec![recheck];
-        if count > 0 {
+        if count + os_count > 0 {
             actions.push(match running_all {
                 Some(percent) => widgets::tag(
                     "update-all-running",
@@ -1387,9 +1393,10 @@ impl Emporio {
                 .into_any_element(),
             });
         }
-        let summary = (count > 0).then(|| {
-            let mut text = emporio_core::fl!("lists-updates-count", count = count);
-            if all_sized {
+        let summary = (count + os_count > 0).then(|| {
+            let mut text =
+                emporio_core::fl!("lists-updates-count", count = ((count + os_count) as i64));
+            if all_sized && os_count == 0 {
                 text.push_str(&format!(" · {}", widgets::bytes(total)));
             }
             text
@@ -1411,7 +1418,9 @@ impl Emporio {
             );
         }
 
-        let body: AnyElement = if count == 0 {
+        let body: AnyElement = if count == 0 && os_row.is_some() {
+            div().flex_1().into_any_element()
+        } else if count == 0 {
             if ready && !flatpak {
                 widgets::empty_state(
                     "updates",
@@ -1461,7 +1470,7 @@ impl Emporio {
         };
 
         let c = self.lists.cols;
-        let header = (count > 0).then(|| {
+        let header = (count > 0 || os_row.is_some()).then(|| {
             let mut cells: Vec<AnyElement> = vec![
                 header_label(&emporio_core::fl!("lists-col-name"), t)
                     .flex_1()
@@ -1494,9 +1503,140 @@ impl Emporio {
             .child(title)
             .children(banner)
             .children(header)
+            .children(os_row)
             .child(body)
             .children(footer_note.map(|n| div().flex_none().px(px(PAGE_PAD)).py_2().child(n)));
         content.into_any_element()
+    }
+
+    /// The "Operating system" row above the app updates: the OS mark, what changes, and the
+    /// tag of what to do. `None` when the OS has nothing to do.
+    fn os_row(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (name, mark, from, to, notes, tag) = {
+            let s = self.store.read(cx);
+            let st = s.system.state.as_ref()?;
+            let tag = s.system_tag(false)?;
+            let (from, to) = match &st.status.state {
+                State::Available(v) | State::Downloaded(v) => {
+                    (st.status.current.clone(), Some(v.clone()))
+                }
+                State::RestartNeeded(v) => (st.os.image_version.clone(), Some(v.clone())),
+                State::Incomplete(v) => (Some(v.clone()), None),
+                State::UpToDate => return None,
+            };
+            let notes = to
+                .as_ref()
+                .and_then(|to| st.versions.iter().find(|v| v.version == *to))
+                .and_then(|v| v.changelog_urls.first().cloned());
+            (s.os_name(), s.os_mark(), from, to, notes, tag)
+        };
+        let cols = self.lists.cols;
+        let version = match (from, to) {
+            (Some(old), Some(new)) => div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_color(t.muted).child(old))
+                .child(widgets::icon("chevron-right", 11., t.meta))
+                .child(div().text_color(t.fg).child(new)),
+            (None, Some(v)) | (Some(v), None) => div().text_color(t.fg).child(v),
+            (None, None) => div(),
+        };
+        let tag = widgets::tag("os-utag", tag, TagSize::Sm, t.panel, None, t).on_click(
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.press_os_tag(cx);
+            }),
+        );
+        let more: AnyElement = match notes {
+            Some(url) => widgets::icon_button(
+                "os-unotes",
+                "book",
+                &emporio_core::fl!("os-release-notes"),
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            }))
+            .into_any_element(),
+            None => fixed(W_MORE).into_any_element(),
+        };
+        let mut row = div()
+            .id("os-urow")
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .h(px(ROW_H))
+            .px(px(ROW_IN))
+            .cursor_pointer()
+            .child(crate::system::os_mark(&mark, metric::ICON_SM, t))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::BASE))
+                            .font_weight(weight::STRONG)
+                            .text_color(t.fg)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(text::SM))
+                            .text_color(t.muted)
+                            .child(emporio_core::fl!("os-updates-sub")),
+                    ),
+            );
+        // Image versions are long (`20261210.1237 → 20261210.1304`) and the OS has no
+        // download size, so the version takes the size column's room too.
+        if cols.version {
+            let w = if cols.size {
+                W_VERSION + GAP + W_SIZE + 16.
+            } else {
+                W_VERSION
+            };
+            row = row.child(
+                fixed(w)
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .mono()
+                    .child(version),
+            );
+        } else if cols.size {
+            row = row.child(fixed(W_SIZE + 16.));
+        }
+        row = row
+            .child(fixed(W_TAG).flex().justify_end().child(tag))
+            .child(more)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(ROW_IN))
+                    .right(px(ROW_IN))
+                    .h(px(1.))
+                    .bg(t.border_soft),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::System, cx)));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .px(px(PAGE_PAD))
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     fn update_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1737,6 +1877,7 @@ impl Emporio {
             id: u64,
             name: String,
             icon_id: Option<String>,
+            system: bool,
             detail: String,
             tag: TagState,
         }
@@ -1763,7 +1904,10 @@ impl Emporio {
                             Op::Uninstall { .. } => TagState::Removing,
                             _ => TagState::Installing {
                                 percent: percent.unwrap_or(0),
-                                updating: matches!(j.op, Op::Update { .. }),
+                                updating: matches!(
+                                    j.op,
+                                    Op::Update { .. } | Op::SystemUpdate { download: true, .. }
+                                ),
                             },
                         };
                         (parts.join(" · "), tag)
@@ -1786,6 +1930,7 @@ impl Emporio {
                         .as_deref()
                         .map_or_else(|| j.title.clone(), |id| s.name_of(id)),
                     icon_id,
+                    system: is_system_op(&j.op),
                     detail,
                     tag,
                 });
@@ -1871,6 +2016,9 @@ impl Emporio {
             let last = active.len() - 1;
             for (ix, job) in active.into_iter().enumerate() {
                 let icon = match &job.icon_id {
+                    _ if job.system => {
+                        crate::system::os_mark(&store.read(cx).os_mark(), metric::ICON_MD, t)
+                    }
                     Some(id) => self.ref_icon(id, &job.name, metric::ICON_MD, cx, t),
                     None => widgets::app_icon(None, &job.name, metric::ICON_MD, t),
                 };
@@ -2016,6 +2164,9 @@ impl Emporio {
             ),
         };
         let icon = match op_id(&f.op) {
+            _ if is_system_op(&f.op) => {
+                crate::system::os_mark(&self.store.read(cx).os_mark(), metric::ICON_SM, t)
+            }
             Some(id) => self.ref_icon(id, &name, metric::ICON_SM, cx, t),
             None => widgets::app_icon(None, &name, metric::ICON_SM, t),
         };

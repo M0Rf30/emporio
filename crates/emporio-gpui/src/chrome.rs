@@ -7,6 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::system::{OsMark, os_mark};
 use crate::{
     app::{Emporio, Page},
     input,
@@ -24,6 +25,10 @@ pub struct NavItem {
     label: String,
     page: Page,
     count: Option<usize>,
+    /// Drawn instead of the icon: the OS mark.
+    mark: Option<OsMark>,
+    /// A dot for something that waits for the user, like a restart.
+    dot: bool,
 }
 
 pub struct NavGroup {
@@ -90,6 +95,8 @@ impl Emporio {
             label: emporio_core::fl!("shell-nav-explore"),
             page: Page::Explore,
             count: None,
+            mark: None,
+            dot: false,
         }];
         if store.dist.has_curated() {
             discover.push(NavItem {
@@ -97,6 +104,8 @@ impl Emporio {
                 label: emporio_core::fl!("shell-nav-curated"),
                 page: Page::Curated,
                 count: None,
+                mark: None,
+                dot: false,
             });
         }
         if store.accounts.user.is_some() {
@@ -105,6 +114,44 @@ impl Emporio {
                 label: emporio_core::fl!("shell-nav-bookmarks"),
                 page: Page::Bookmarks,
                 count: None,
+                mark: None,
+                dot: false,
+            });
+        }
+        let mut computer = vec![
+            NavItem {
+                icon: "installed",
+                label: emporio_core::fl!("shell-nav-installed"),
+                page: Page::Installed,
+                count: count(apps),
+                mark: None,
+                dot: false,
+            },
+            NavItem {
+                icon: "updates",
+                label: emporio_core::fl!("shell-nav-updates"),
+                page: Page::Updates,
+                count: count(updates + store.system_update_count()),
+                mark: None,
+                dot: false,
+            },
+            NavItem {
+                icon: "activity",
+                label: emporio_core::fl!("shell-nav-activity"),
+                page: Page::Queue,
+                count: count(active),
+                mark: None,
+                dot: false,
+            },
+        ];
+        if store.system.available {
+            computer.push(NavItem {
+                icon: "package",
+                label: store.os_name(),
+                page: Page::System,
+                count: count(store.system_update_count()),
+                mark: Some(store.os_mark()),
+                dot: store.restart_pending().is_some(),
             });
         }
         vec![
@@ -114,26 +161,7 @@ impl Emporio {
             },
             NavGroup {
                 title: emporio_core::fl!("shell-nav-group-computer"),
-                items: vec![
-                    NavItem {
-                        icon: "installed",
-                        label: emporio_core::fl!("shell-nav-installed"),
-                        page: Page::Installed,
-                        count: count(apps),
-                    },
-                    NavItem {
-                        icon: "updates",
-                        label: emporio_core::fl!("shell-nav-updates"),
-                        page: Page::Updates,
-                        count: count(updates),
-                    },
-                    NavItem {
-                        icon: "activity",
-                        label: emporio_core::fl!("shell-nav-activity"),
-                        page: Page::Queue,
-                        count: count(active),
-                    },
-                ],
+                items: computer,
             },
             NavGroup {
                 title: emporio_core::fl!("shell-nav-group-manage"),
@@ -143,12 +171,16 @@ impl Emporio {
                         label: emporio_core::fl!("shell-nav-permissions"),
                         page: Page::Permissions(overrides::Target::Global),
                         count: None,
+                        mark: None,
+                        dot: false,
                     },
                     NavItem {
                         icon: "package",
                         label: emporio_core::fl!("shell-nav-repositories"),
                         page: Page::Remotes,
                         count: None,
+                        mark: None,
+                        dot: false,
                     },
                 ],
             },
@@ -236,13 +268,10 @@ impl Emporio {
                     .hover(move |s| s.bg(hover))
                     .on_click(self.nav_click(item.page.clone(), cx))
                     .children(active.then(|| nav_mark(t, metric::H_NAV_ITEM)))
-                    .child(widgets::icon(
-                        item.icon,
-                        16.,
-                        if active { t.fg } else { t.muted },
-                    ))
+                    .child(nav_icon(&item, active, t))
                     .child(div().flex_1().truncate().child(item.label.clone()))
-                    .children(item.count.map(|n| widgets::badge(n, t)));
+                    .children(item.count.map(|n| widgets::badge(n, t)))
+                    .children(item.dot.then(|| attention_dot(t, 0.)));
                 let el = widgets::focusable(el, t);
                 col = col.child(match JUMP_KEYS.get(ix) {
                     Some(keys) => widgets::with_shortcut(el, item.label.clone(), keys),
@@ -305,11 +334,8 @@ impl Emporio {
                     .hover(move |s| s.bg(hover))
                     .on_click(self.nav_click(item.page.clone(), cx))
                     .children(active.then(|| nav_mark(t, 40.)))
-                    .child(widgets::icon(
-                        item.icon,
-                        16.,
-                        if active { t.fg } else { t.muted },
-                    ))
+                    .child(nav_icon(&item, active, t))
+                    .children(item.dot.then(|| attention_dot(t, 8.)))
                     .children(item.count.map(|_| {
                         div()
                             .absolute()
@@ -399,6 +425,7 @@ impl Emporio {
                     | Page::Account
                     | Page::Permissions(_)
                     | Page::Remotes
+                    | Page::System
             );
         let more = div()
             .id("tab-more")
@@ -448,13 +475,13 @@ impl Emporio {
             .bg(t.surface)
             .rounded_t(px(metric::RADIUS_LG))
             .shadow(t.shadow_dialog.to_vec());
-        let mut entries: Vec<(usize, &'static str, String, Page)> = Vec::new();
+        let mut entries: Vec<(usize, &'static str, String, Page, Option<OsMark>)> = Vec::new();
         for item in groups.into_iter().flat_map(|g| g.items) {
             if !matches!(
                 item.page,
                 Page::Explore | Page::Installed | Page::Updates | Page::Queue
             ) {
-                entries.push((entries.len(), item.icon, item.label, item.page));
+                entries.push((entries.len(), item.icon, item.label, item.page, item.mark));
             }
         }
         entries.push((
@@ -462,8 +489,9 @@ impl Emporio {
             "user",
             emporio_core::fl!("shell-nav-account"),
             Page::Account,
+            None,
         ));
-        for (ix, icon, label, page) in entries {
+        for (ix, icon, label, page, mark) in entries {
             let active = self.is_active(&page);
             let hover = t.surface_2;
             sheet = sheet.child(widgets::focusable(
@@ -482,7 +510,10 @@ impl Emporio {
                     .font_weight(weight::MEDIUM)
                     .hover(move |s| s.bg(hover))
                     .on_click(self.nav_click(page, cx))
-                    .child(widgets::icon(icon, 16., t.muted))
+                    .child(match &mark {
+                        Some(mark) => os_mark(mark, 16., t),
+                        None => widgets::icon(icon, 16., t.muted).into_any_element(),
+                    })
                     .child(label),
                 t,
             ));
@@ -557,6 +588,12 @@ impl Emporio {
             t,
         )
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        // Dimmed while the catalog or the updates are being fetched.
+        let refresh = {
+            let store = self.store.read(cx);
+            let busy = store.appstream_busy || store.updates_checking;
+            refresh.opacity(if busy { 0.5 } else { 1.0 })
+        };
         div()
             .flex()
             .flex_none()
@@ -602,7 +639,9 @@ impl Emporio {
                 .into_any_element(),
             );
         }
-        let message = store.notice.clone()?;
+        let Some(message) = store.notice.clone() else {
+            return self.restart_banner(pad, t, cx);
+        };
         let dismiss = widgets::button(
             "notice-dismiss",
             &emporio_core::fl!("shell-dismiss"),
@@ -629,6 +668,64 @@ impl Emporio {
         )
     }
 
+    /// "The update is installed, restart to use it", until it is put off or done.
+    fn restart_banner(&self, pad: f32, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let store = self.store.read(cx);
+        let version = store
+            .system
+            .state
+            .as_ref()
+            .and_then(|s| match &s.status.state {
+                emporio_core::sysupdate::State::RestartNeeded(v) => Some(v.clone()),
+                _ => None,
+            })?;
+        if store.system.restart_later.as_deref() == Some(version.as_str()) {
+            return None;
+        }
+        let os_name = store.os_name();
+        let lead = emporio_core::fl!(
+            "os-restart-lead",
+            name = os_name.as_str(),
+            version = version.as_str()
+        );
+        let later = widgets::button(
+            "restart-later",
+            &emporio_core::fl!("os-restart-later"),
+            Kind::Ghost,
+            None,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let version = version.clone();
+            this.store.update(cx, |s, cx| {
+                s.system.restart_later = Some(version);
+                cx.notify();
+            });
+        }));
+        let now = widgets::button(
+            "restart-now",
+            &emporio_core::fl!("os-restart-now"),
+            Kind::Default,
+            None,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.system_ui.restart_confirm = true;
+            cx.notify();
+        }));
+        Some(
+            widgets::banner(
+                Tone::Info,
+                &lead,
+                &emporio_core::fl!("os-restart-body"),
+                vec![later.into_any_element(), now.into_any_element()],
+                pad,
+                t,
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Chrome plus page: what the window draws for `class`.
     pub fn shell(
         &mut self,
@@ -647,7 +744,8 @@ impl Emporio {
             .bg(t.panel)
             .child(self.top_bar(class, window, t, cx))
             .children(self.status_banner(class, t, cx))
-            .child(page);
+            .child(page)
+            .children(self.restart_dialog(t, cx));
         match class {
             WidthClass::Expanded => div()
                 .flex()
@@ -702,4 +800,24 @@ fn tab_mark(t: &Theme) -> impl IntoElement {
                 .rounded_b_sm()
                 .bg(t.accent),
         )
+}
+
+/// The icon of a sidebar entry: the OS mark, or its icon.
+fn nav_icon(item: &NavItem, active: bool, t: &Theme) -> AnyElement {
+    match &item.mark {
+        Some(mark) => os_mark(mark, 16., t),
+        None => {
+            widgets::icon(item.icon, 16., if active { t.fg } else { t.muted }).into_any_element()
+        }
+    }
+}
+
+/// The dot of something that waits for the user; `inset` places it on the rail.
+fn attention_dot(t: &Theme, inset: f32) -> gpui::Div {
+    let dot = div().size(px(6.)).flex_none().rounded_full().bg(t.accent);
+    if inset > 0. {
+        dot.absolute().top(px(inset)).left(px(inset))
+    } else {
+        dot
+    }
 }

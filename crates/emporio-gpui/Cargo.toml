@@ -19,5 +19,6 @@ tracing-subscriber.workspace = true
 gpui_ce_elements = "0.3.0"
 palette = "0.7"
 futures = "0.3"
+serde_json.workspace = true
 zbus = "6"
 i18n-embed-fl = "0.10"
