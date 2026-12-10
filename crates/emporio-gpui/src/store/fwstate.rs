@@ -825,7 +825,11 @@ impl Store {
         let body = fresh.join(", ");
         let notifier = daemon.notifier.clone();
         std::thread::spawn(move || {
-            if let Err(e) = futures::executor::block_on(notifier.send(summary, body)) {
+            if let Err(e) = futures::executor::block_on(notifier.send(
+                crate::daemon::Kind::Firmware,
+                summary,
+                body,
+            )) {
                 log::warn!("firmware update notification: {e}");
             }
         });

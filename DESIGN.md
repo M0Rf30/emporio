@@ -22,7 +22,7 @@ Only libflatpak (C) exposes the full transaction API that Bazaar uses. emporio s
 | Catalog | `appstream/<remote>/<arch>/active/appstream.xml.gz` + cached `icons/` | flatpak keeps it up to date; works offline |
 | Explore (popular, trending, new, updated) | `https://flathub.org/api/v2` | Same data Bazaar shows |
 | Install / update / uninstall | `flatpak` CLI, `LC_ALL=C`, piped stdout | Without a tty, the CLI prints one line per operation (`Installing 2/3…`) and per progress tick (`… 42%  1.2 MB/s`), which can be parsed. System scope authorizes through polkit as usual |
-| Pending updates | `flatpak remote-ls --updates` | Needs remote summaries; the CLI already fetches and verifies them |
+| Pending updates | `flatpak remote-ls --updates` | Needs remote summaries; the CLI already fetches and verifies them. For OCI remotes it compares the image digest with the locally rebuilt commit, so a row whose deployed commit records that digest (`xa.alt-id`) is dropped |
 
 When emporio itself runs as a Flatpak, every CLI call goes through `flatpak-spawn --host`, and
 the host installations are read directly from the granted paths (`~/.local/share/flatpak`, the
@@ -123,8 +123,9 @@ last change re-reads the remotes, installed refs and pending updates, so install
 **Update checks.** The process runs `flatpak remote-ls --updates` every `update-check-interval`
 minutes (config, default 360, 0 = off; changes apply live) and feeds the Updates badge. When a
 check finds refs that were not pending at the previous one, it sends one
-`org.freedesktop.Notifications.Notify` (replacing the last one). The first check after startup
-only notifies in a `--no-window` start.
+`org.freedesktop.Notifications.Notify`, replacing the previous one of the same kind (app, OS
+and firmware updates each keep their own). The first check after startup only notifies in a
+`--no-window` start.
 
 **Files to install** (`data/`, names follow the desktop id; paths for a `/usr` prefix):
 
@@ -287,7 +288,7 @@ note on the page; the other files still render. `examples/config/` has a full se
 
 **Live reload.** The config, blocklists, curated files and the local articles, feeds and images
 they reference are watched (`notify`, 150 ms debounce, parent directories so atomic saves
-are seen). Any change reloads everything: the Curated page, the visible catalog and the
+are seen, plus the target of a file that is a symlink). Any change reloads everything: the Curated page, the visible catalog and the
 open articles refresh without restarting; the sidebar entry appears or disappears.
 
 **Not implemented.** `hooks` (shell hooks and their dialogs) and search biases are ignored;
@@ -358,5 +359,6 @@ Permissions page), and `system-talk-name` for `org.freedesktop.sysupdate1` (OS u
 `/.flatpak-info`. Transactions run with `--watch-bus` (a cancel or quit stops the host process);
 launching an app does not, so it outlives the store. The `.desktop`, D-Bus service (`Exec=`
 rewritten to `/app/bin/emporio --no-window`), search provider ini, metainfo and SVG icon are
-installed under `/app/share`; the autostart entry is not (it is not installed by `just install` either: copy it to `/etc/xdg/autostart/` to opt in) (a Flatpak has no `/etc/xdg/autostart`;
-the D-Bus service starts the background instance on the first shell search).
+installed under `/app/share`. The autostart entry is not: a Flatpak has no `/etc/xdg/autostart`,
+and the D-Bus service starts the background instance on the first shell search. `just install`
+does not install it either; copy it to `/etc/xdg/autostart/` to opt in.

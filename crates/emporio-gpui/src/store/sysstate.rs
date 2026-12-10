@@ -651,7 +651,11 @@ impl Store {
         };
         let notifier = daemon.notifier.clone();
         std::thread::spawn(move || {
-            if let Err(e) = futures::executor::block_on(notifier.send(summary, body)) {
+            if let Err(e) = futures::executor::block_on(notifier.send(
+                crate::daemon::Kind::System,
+                summary,
+                body,
+            )) {
                 log::warn!("system update notification: {e}");
             }
         });

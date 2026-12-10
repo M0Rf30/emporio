@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::fwupd::{self, FirmwareRelease};
 use crate::install::installations;
@@ -38,6 +39,8 @@ pub enum Op {
         id: String,
         branch: String,
         scope: Scope,
+        /// Also deletes the app's data in `~/.var/app/<id>` (`--delete-data`).
+        delete_data: bool,
     },
     /// `flatpak install --from <file>` for a `.flatpakref` (which adds the remotes it needs);
     /// `id` is the file's `Name`.
@@ -375,8 +378,9 @@ const LOCALE: &str = "C.UTF-8";
 
 /// `flatpak <args>`, through `flatpak-spawn --host` inside a sandbox.
 ///
-/// `tied` makes the host process die with this one (`--watch-bus`): right for transactions,
-/// which a cancel or a quit must stop, wrong for an app we launch.
+/// `tied` is for a call we wait on and parse: the host process dies with this one
+/// (`--watch-bus`), as a cancel or a quit must stop a transaction, and runs untranslated.
+/// An app we launch is not tied: it outlives us and keeps the user's locale.
 fn flatpak_command(args: &[String], tied: bool) -> Command {
     command_for(crate::install::sandboxed(), args, tied)
 }
@@ -386,22 +390,23 @@ fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
         let mut c = Command::new("flatpak-spawn");
         c.arg("--host");
         if tied {
-            c.arg("--watch-bus");
+            // The host's own LANGUAGE would translate the messages we parse; an empty one
+            // is unset.
+            c.args([
+                "--watch-bus",
+                &format!("--env=LC_ALL={LOCALE}"),
+                "--env=LANGUAGE=",
+            ]);
         }
-        // The host's own LANGUAGE would translate the messages we parse; an empty one is unset.
-        c.args([
-            &format!("--env=LC_ALL={LOCALE}"),
-            "--env=LANGUAGE=",
-            "flatpak",
-        ]);
+        c.arg("flatpak");
         c
     } else {
         Command::new("flatpak")
     };
-    command
-        .args(args)
-        .env("LC_ALL", LOCALE)
-        .env_remove("LANGUAGE");
+    command.args(args);
+    if tied {
+        command.env("LC_ALL", LOCALE).env_remove("LANGUAGE");
+    }
     command
 }
 
@@ -487,14 +492,22 @@ fn argv(op: &Op) -> Vec<String> {
                 format!("{id}//{branch}"),
             ]
         }
-        Op::Uninstall { id, branch, scope } => {
-            vec![
-                "uninstall".into(),
+        Op::Uninstall {
+            id,
+            branch,
+            scope,
+            delete_data,
+        } => {
+            let mut args = vec![
+                "uninstall".to_string(),
                 "-y".into(),
                 scope_flag(*scope).into(),
-                "--".into(),
-                format!("{id}//{branch}"),
-            ]
+            ];
+            if *delete_data {
+                args.push("--delete-data".into());
+            }
+            args.extend(["--".into(), format!("{id}//{branch}")]);
+            args
         }
         Op::RemoteAdd {
             name,
@@ -718,32 +731,71 @@ fn failure(stderr: &[u8]) -> Error {
 
 /// Refs with pending updates across both scopes
 /// (`flatpak remote-ls --updates --<scope> --columns=...`).
+///
+/// For a ref from an OCI remote, `remote-ls` compares the remote's image digest with the
+/// checksum of the commit flatpak built from that image, which never match: the ref would
+/// stay "updatable" forever, while `flatpak update` finds nothing to do. Such a row is
+/// dropped when the deployed commit's `xa.alt-id` is that same digest.
+///
+/// An installation that fails (a broken remote, say) does not hide the other's updates:
+/// the error is returned only when no installation could be checked.
 pub fn updates() -> Result<Vec<Update>> {
     let mut all = Vec::new();
+    let mut first_error = None;
+    let mut checked = false;
     for installation in installations() {
-        let args: Vec<String> = [
-            "remote-ls",
-            "--updates",
-            scope_flag(installation.scope),
-            "--columns=ref,origin,download-size",
-        ]
-        .map(String::from)
-        .into();
-        let output = flatpak_command(&args, true)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(spawn_error)?;
-        if !output.status.success() {
-            return Err(failure(&output.stderr));
+        match installation_updates(&installation) {
+            Ok(updates) => {
+                checked = true;
+                all.extend(updates);
+            }
+            Err(e) => {
+                log::warn!(
+                    "checking the {:?} installation for updates: {e}",
+                    installation.scope
+                );
+                first_error.get_or_insert(e);
+            }
         }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        all.extend(
-            stdout
-                .lines()
-                .filter_map(|line| parse_update(line, installation.scope)),
-        );
     }
-    Ok(all)
+    match first_error {
+        Some(e) if !checked => Err(e),
+        _ => Ok(all),
+    }
+}
+
+/// The pending updates of one installation.
+fn installation_updates(installation: &crate::Installation) -> Result<Vec<Update>> {
+    let args: Vec<String> = [
+        "remote-ls",
+        "--updates",
+        scope_flag(installation.scope),
+        "--columns=ref,origin,download-size,commit",
+    ]
+    .map(String::from)
+    .into();
+    let output = flatpak_command(&args, true)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(spawn_error)?;
+    if !output.status.success() {
+        return Err(failure(&output.stderr));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout
+        .lines()
+        .filter_map(|line| parse_update(line, installation.scope))
+        .filter(|(u, commit)| !deployed_digest(installation, u, commit))
+        .map(|(u, _)| u)
+        .collect())
+}
+
+/// Whether the deployed commit of `u` was built from the OCI image `commit` names
+/// (`remote-ls` prints a prefix of the digest).
+fn deployed_digest(installation: &crate::Installation, u: &Update, commit: &str) -> bool {
+    !commit.is_empty()
+        && crate::install::deployed_alt_id(installation, u.kind, &u.id, &u.arch, &u.branch)
+            .is_some_and(|alt| alt.starts_with(commit))
 }
 
 /// Downloads fresh appstream data for every remote of every installation
@@ -788,8 +840,9 @@ pub fn remote_metadata(scope: Scope, remote: &str, flatpak_ref: &str) -> Result<
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// One tab-separated `ref  origin  download-size` row of `remote-ls`.
-fn parse_update(line: &str, scope: Scope) -> Option<Update> {
+/// One tab-separated `ref  origin  download-size  commit` row of `remote-ls`, with the
+/// (abbreviated) remote commit.
+fn parse_update(line: &str, scope: Scope) -> Option<(Update, &str)> {
     let mut columns = line.split('\t');
     let mut parts = columns.next()?.trim().split('/');
     let kind = match parts.next()? {
@@ -799,15 +852,18 @@ fn parse_update(line: &str, scope: Scope) -> Option<Update> {
     };
     let (id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?);
     let remote = columns.next()?.trim();
-    Some(Update {
+    let download_size = columns.next().and_then(parse_size);
+    let commit = columns.next().unwrap_or_default().trim();
+    let update = Update {
         scope,
         kind,
         id: id.to_string(),
         arch: arch.to_string(),
         branch: branch.to_string(),
         remote: remote.to_string(),
-        download_size: columns.next().and_then(parse_size),
-    })
+        download_size,
+    };
+    Some((update, commit))
 }
 
 /// Parses `g_format_size` output (`1.2 MB`, `512 bytes`, `< 1 kB`) into bytes.
@@ -826,7 +882,11 @@ fn parse_size(text: &str) -> Option<u64> {
     Some((number.parse::<f64>().ok()? * scale).round() as u64)
 }
 
-/// Starts an installed app detached (`flatpak run <id>`).
+/// How long a launched app is watched for an early failure (missing runtime, broken app).
+const LAUNCH_GRACE: Duration = Duration::from_secs(2);
+
+/// Starts an installed app detached (`flatpak run <id>`). Blocks for up to [`LAUNCH_GRACE`]:
+/// a `flatpak run` that fails within it is reported with its error.
 pub fn launch(id: &str, scope: Scope) -> Result<()> {
     let args = [
         "run".to_string(),
@@ -837,11 +897,32 @@ pub fn launch(id: &str, scope: Scope) -> Result<()> {
     let mut child = flatpak_command(&args, false)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;
-    // Reap it when the app exits.
-    thread::spawn(move || child.wait());
+    let deadline = Instant::now() + LAUNCH_GRACE;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(());
+            }
+            let mut stderr = Vec::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                pipe.read_to_end(&mut stderr).ok();
+            }
+            return Err(failure(&stderr));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    // Still running: keep draining stderr so the app never blocks on a full pipe, and reap
+    // it when it exits.
+    let stderr = child.stderr.take();
+    thread::spawn(move || {
+        if let Some(mut pipe) = stderr {
+            std::io::copy(&mut pipe, &mut std::io::sink()).ok();
+        }
+        child.wait()
+    });
     Ok(())
 }
 
@@ -1022,8 +1103,8 @@ mod tests {
         );
         assert_eq!(events.last(), Some(&Event::Log("Updates complete.".into())));
         // The `remote-ls --updates` row of the same ref, in the user installation.
-        let u = parse_update(
-            "app/io.github.fragglet.sdl_sopwith/x86_64/stable\tflathub\t145.9\u{a0}kB",
+        let (u, _) = parse_update(
+            "app/io.github.fragglet.sdl_sopwith/x86_64/stable\tflathub\t145.9\u{a0}kB\t1a2b3c4d5e6f",
             Scope::User,
         )
         .unwrap();
@@ -1146,14 +1227,29 @@ mod tests {
             }),
             ["update", "-y", "--user", "--", "a", "b"]
         );
-        let uninstall = Op::Uninstall {
+        let mut uninstall = Op::Uninstall {
             id: "org.x.App".into(),
             branch: "beta".into(),
             scope: Scope::System,
+            delete_data: false,
         };
         assert_eq!(
             argv(&uninstall),
             ["uninstall", "-y", "--system", "--", "org.x.App//beta"]
+        );
+        if let Op::Uninstall { delete_data, .. } = &mut uninstall {
+            *delete_data = true;
+        }
+        assert_eq!(
+            argv(&uninstall),
+            [
+                "uninstall",
+                "-y",
+                "--system",
+                "--delete-data",
+                "--",
+                "org.x.App//beta"
+            ]
         );
     }
 
@@ -1228,9 +1324,13 @@ mod tests {
                 "-y"
             ]
         );
-        // A launched app must outlive us.
+        // A launched app must outlive us, in the user's own language.
         let launched = command_for(true, &args, false);
-        assert!(!words(&launched).contains(&"--watch-bus".to_string()));
+        assert_eq!(
+            words(&launched),
+            ["flatpak-spawn", "--host", "flatpak", "install", "-y"]
+        );
+        assert_eq!(command_for(false, &args, false).get_envs().count(), 0);
         assert_eq!(
             words(&command_for(false, &args, true)),
             ["flatpak", "install", "-y"]
@@ -1240,10 +1340,12 @@ mod tests {
     #[test]
     fn parses_update_rows() {
         let u = parse_update(
-            "app/org.gimp.GIMP/x86_64/stable\tflathub\t12.3\u{a0}MB",
+            "app/org.gimp.GIMP/x86_64/stable\tflathub\t12.3\u{a0}MB\tb685c91988f3",
             Scope::User,
         )
         .unwrap();
+        assert_eq!(u.1, "b685c91988f3");
+        let u = u.0;
         assert_eq!(
             (u.kind, u.id.as_str(), u.arch.as_str(), u.branch.as_str()),
             (RefKind::App, "org.gimp.GIMP", "x86_64", "stable")
@@ -1255,6 +1357,8 @@ mod tests {
             Scope::System,
         )
         .unwrap();
+        assert_eq!(r.1, "");
+        let r = r.0;
         assert_eq!(
             (r.kind, r.scope, r.download_size),
             (RefKind::Runtime, Scope::System, Some(512))

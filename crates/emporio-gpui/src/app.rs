@@ -98,6 +98,19 @@ pub enum Page {
     App(String),
 }
 
+/// Keeps at most one `Search` entry in `stack`: results are shown while the query is not empty,
+/// and typing again from a page opened out of the results returns to them instead of stacking a
+/// second one (Back would then leave a dangling entry).
+fn sync_search_page(stack: &mut Vec<Page>, searching: bool) {
+    if !searching {
+        stack.retain(|p| *p != Page::Search);
+    } else if let Some(at) = stack.iter().position(|p| *p == Page::Search) {
+        stack.truncate(at + 1);
+    } else {
+        stack.push(Page::Search);
+    }
+}
+
 pub const PAGE_PAD: f32 = metric::PAGE_PAD;
 pub const GAP: f32 = 12.0;
 pub const CARD_H: f32 = 88.0;
@@ -244,11 +257,8 @@ impl Emporio {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
-        if self.query(cx).is_empty() {
-            self.stack.retain(|p| *p != Page::Search);
-        } else if *self.page() != Page::Search {
-            self.stack.push(Page::Search);
-        }
+        let searching = !self.query(cx).is_empty();
+        sync_search_page(&mut self.stack, searching);
         cx.notify();
     }
 
@@ -503,5 +513,28 @@ impl Render for Emporio {
             .font_family(FONT)
             .text_size(px(text::BASE))
             .child(shell)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_on_an_app_opened_from_search_returns_to_the_one_search_entry() {
+        let mut stack = vec![Page::Explore, Page::Search, Page::App("a".into())];
+        sync_search_page(&mut stack, true);
+        assert!(stack == [Page::Explore, Page::Search]);
+        sync_search_page(&mut stack, true);
+        assert!(stack == [Page::Explore, Page::Search]);
+        sync_search_page(&mut stack, false);
+        assert!(stack == [Page::Explore]);
+    }
+
+    #[test]
+    fn first_query_pushes_search() {
+        let mut stack = vec![Page::Explore, Page::Installed];
+        sync_search_page(&mut stack, true);
+        assert!(stack == [Page::Explore, Page::Installed, Page::Search]);
     }
 }

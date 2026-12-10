@@ -29,7 +29,7 @@ use std::ops::BitOr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_lite::StreamExt;
@@ -1257,8 +1257,15 @@ fn error_text(e: Error) -> String {
 #[derive(Clone, Debug)]
 pub struct Client {
     conn: Connection,
-    /// Whether [`FEATURES`] went to the daemon, which tracks them per connection.
-    features: Arc<OnceLock<()>>,
+    /// The daemon instance (its unique bus name) that was sent [`FEATURES`]. The daemon keeps
+    /// them per sender and forgets them when it exits, so a new owner needs them again.
+    features: Arc<Mutex<Option<String>>>,
+}
+
+/// Whether [`FEATURES`] must be sent: nothing was sent yet, or the daemon is no longer the
+/// instance that got them.
+fn flags_missing(sent_to: Option<&str>, current: Option<&str>) -> bool {
+    current.is_none() || sent_to != current
 }
 
 async fn with_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> Option<T> {
@@ -1328,20 +1335,40 @@ impl Client {
     pub fn new(conn: Connection) -> Client {
         Client {
             conn,
-            features: Arc::new(OnceLock::new()),
+            features: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Tells the daemon what this client can show, once per connection.
+    /// Tells the daemon what this client can show, once per daemon instance.
     async fn ready(&self) {
-        if self.features.get().is_some() {
+        let current = self.name_owner().await;
+        if !flags_missing(self.features.lock().unwrap().as_deref(), current.as_deref()) {
             return;
         }
-        if let Ok(p) = proxy(&self.conn, INTERFACE).await {
-            // An older daemon without the call, or a refusal, just shows less.
-            let _ = p.call::<_, _, ()>("SetFeatureFlags", &FEATURES).await;
+        let Ok(p) = proxy(&self.conn, INTERFACE).await else {
+            return;
+        };
+        // An older daemon without the call, or a refusal, just shows less; it is tried again
+        // on the next request rather than remembered as done.
+        if p.call::<_, _, ()>("SetFeatureFlags", &FEATURES)
+            .await
+            .is_err()
+        {
+            return;
         }
-        let _ = self.features.set(());
+        // The call may have activated the daemon, so the owner is read after it.
+        *self.features.lock().unwrap() = self.name_owner().await;
+    }
+
+    /// Who the daemon is right now: its unique bus name, which changes when it exits and is
+    /// activated again. A direct connection has one fixed peer. `None` when nobody owns it.
+    async fn name_owner(&self) -> Option<String> {
+        if !self.conn.is_bus() {
+            return Some(String::new());
+        }
+        let bus = fdo::DBusProxy::new(&self.conn).await.ok()?;
+        let name = zbus::names::BusName::try_from(SERVICE).ok()?;
+        bus.get_name_owner(name).await.ok().map(|o| o.to_string())
     }
 
     async fn daemon_proxy(&self) -> zbus::Result<Proxy<'static>> {
@@ -3201,6 +3228,15 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn feature_flags_are_resent_to_a_new_daemon_instance() {
+        assert!(flags_missing(None, Some(":1.5")));
+        assert!(!flags_missing(Some(":1.5"), Some(":1.5")));
+        assert!(flags_missing(Some(":1.5"), Some(":1.9")));
+        assert!(flags_missing(Some(":1.5"), None));
+        assert!(flags_missing(None, None));
     }
 
     #[test]

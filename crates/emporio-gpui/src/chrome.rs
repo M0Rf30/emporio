@@ -783,8 +783,8 @@ impl Emporio {
             .child(self.top_bar(class, window, t, cx))
             .children(self.status_banner(class, t, cx))
             .child(page)
-            .children(self.restart_dialog(t, cx))
-            .children(self.firmware_dialogs(t, cx));
+            .children(self.restart_dialog(window, t, cx))
+            .children(self.firmware_dialogs(window, t, cx));
         match class {
             WidthClass::Expanded => div()
                 .flex()

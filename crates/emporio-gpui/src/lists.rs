@@ -1279,6 +1279,7 @@ impl Emporio {
                             id: id.clone(),
                             branch: branch.clone(),
                             scope,
+                            delete_data: false,
                         },
                         title.clone(),
                         cx,
@@ -1342,7 +1343,18 @@ impl Emporio {
                 rows.sort_by_cached_key(|&i| s.name_of(&s.updates[i].id).to_lowercase());
                 self.lists.update_rows = rows;
                 self.lists.update_sig = Some(s.lists_rev);
-                self.lists.updates_state.reset(self.lists.update_rows.len());
+                let (state, n) = (&self.lists.updates_state, self.lists.update_rows.len());
+                if n == state.item_count() {
+                    state.remeasure();
+                } else {
+                    // A finished job bumps `lists_rev` several times: keep the scroll position.
+                    let top = state.logical_scroll_top();
+                    state.reset(n);
+                    state.scroll_to(gpui::ListOffset {
+                        item_ix: top.item_ix.min(n.saturating_sub(1)),
+                        offset_in_item: top.offset_in_item,
+                    });
+                }
             }
             (
                 s.updates.len(),
@@ -1579,7 +1591,7 @@ impl Emporio {
             )
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
-                cx.open_url(&url);
+                crate::markdown::open_external(&url, cx);
             }))
             .into_any_element(),
             None => fixed(W_MORE).into_any_element(),

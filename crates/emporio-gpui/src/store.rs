@@ -170,6 +170,17 @@ pub fn op_touches(op: &Op, id: &str) -> bool {
     }
 }
 
+/// Whether `op` is an "update all" of a scope (what [`Store::enqueue_update_all`] queues, with no
+/// ids) and `id` has a pending update in that scope, so the job is about to update it too.
+fn updates_all_touches(op: &Op, id: &str, updates: &[Update]) -> bool {
+    match op {
+        Op::Update { ids, scope } if ids.is_empty() => {
+            updates.iter().any(|u| u.id == id && u.scope == *scope)
+        }
+        _ => false,
+    }
+}
+
 pub struct Store {
     pub installations: Vec<Installation>,
     pub remotes: Vec<Remote>,
@@ -1146,7 +1157,9 @@ impl Store {
 
     /// The queued or running job that installs, updates or removes `id`.
     pub fn job_for(&self, id: &str) -> Option<&Job> {
-        self.jobs.iter().find(|j| j.active() && j.touches(id))
+        self.jobs.iter().find(|j| {
+            j.active() && (j.touches(id) || updates_all_touches(&j.op, id, &self.updates))
+        })
     }
 
     /// The last job that touched `id`, when it failed: what a Retry tag runs again.
@@ -1722,4 +1735,41 @@ pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(id: &str, scope: Scope) -> Update {
+        Update {
+            scope,
+            kind: RefKind::App,
+            id: id.into(),
+            arch: "x86_64".into(),
+            branch: "stable".into(),
+            remote: "flathub".into(),
+            download_size: None,
+        }
+    }
+
+    #[test]
+    fn update_all_touches_what_has_a_pending_update_in_its_scope() {
+        let updates = [
+            update("org.a.A", Scope::User),
+            update("org.b.B", Scope::System),
+        ];
+        let all = Op::Update {
+            ids: Vec::new(),
+            scope: Scope::User,
+        };
+        assert!(updates_all_touches(&all, "org.a.A", &updates));
+        assert!(!updates_all_touches(&all, "org.b.B", &updates));
+        assert!(!updates_all_touches(&all, "org.c.C", &updates));
+        let one = Op::Update {
+            ids: vec!["org.b.B".into()],
+            scope: Scope::User,
+        };
+        assert!(!updates_all_touches(&one, "org.a.A", &updates));
+    }
 }

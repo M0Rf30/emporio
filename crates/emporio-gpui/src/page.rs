@@ -1090,12 +1090,14 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_flag(&close, false, cx);
-                    cx.open_url(&url);
+                    crate::markdown::open_external(&url, cx);
                 })),
             );
         }
         if installed.is_some() && !busy {
             let (confirm, close) = (format!("uninstall:{}", app.id), key.clone());
+            // Deleting the data is opted into on each opening, never remembered.
+            let data = format!("uninstall-data:{}", app.id);
             menu = menu.child(div().my_1().h(px(1.)).bg(t.border)).child(
                 menu_item(
                     "menu-uninstall",
@@ -1106,6 +1108,7 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_flag(&close, false, cx);
+                    this.set_flag(&data, false, cx);
                     this.set_flag(&confirm, true, cx);
                 })),
             );
@@ -1151,7 +1154,7 @@ impl Emporio {
     fn uninstall_dialog(
         &mut self,
         app: &Arc<App>,
-        _window: &Window,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1161,6 +1164,8 @@ impl Emporio {
             return None;
         }
         let r = store.installed_app(&app.id).cloned()?;
+        let data_key = format!("uninstall-data:{}", app.id);
+        let delete_data = store.details.is_open(&data_key);
         let cancel_key = key.clone();
         let cancel = widgets::button(
             "uninstall-cancel",
@@ -1203,6 +1208,7 @@ impl Emporio {
                     id: id.clone(),
                     branch: branch.clone(),
                     scope,
+                    delete_data,
                 },
                 title.clone(),
                 cx,
@@ -1234,10 +1240,25 @@ impl Emporio {
                 div()
                     .text_size(px(text::BASE))
                     .text_color(t.fg_2)
-                    .child(emporio_core::fl!(
-                        "page-uninstall-body",
-                        id = app.id.as_str()
-                    )),
+                    .child(if delete_data {
+                        emporio_core::fl!("page-uninstall-body-data", id = app.id.as_str())
+                    } else {
+                        emporio_core::fl!("page-uninstall-body", id = app.id.as_str())
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(text::BASE))
+                    .text_color(t.fg)
+                    .child(
+                        widgets::switch("uninstall-data", delete_data, t).on_click(cx.listener(
+                            move |this, _, _, cx| this.set_flag(&data_key, !delete_data, cx),
+                        )),
+                    )
+                    .child(emporio_core::fl!("page-uninstall-delete-data")),
             )
             .child(
                 div()
@@ -1252,16 +1273,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .id("uninstall-scrim")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p_4()
-                        .w(px(4000.))
-                        .h(px(4000.))
-                        .bg(t.overlay)
-                        .occlude()
+                    widgets::dialog_scrim("uninstall-scrim", window, t)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| this.set_flag(&close, false, cx)),
@@ -1910,7 +1922,9 @@ impl Emporio {
                         .hover(move |s| s.bg(hover))
                         .child(div().flex_1().min_w_0().truncate().child(url_label(*kind)))
                         .child(widgets::icon("external", 14., t.muted))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::markdown::open_external(&target, cx)
+                        })),
                     t,
                 );
                 widgets::with_tooltip(row, url.clone())

@@ -45,7 +45,6 @@
     <mediatype>application/vnd.flatpak.ref</mediatype>
     <mediatype>application/vnd.ms-cab-compressed</mediatype>
     <mediatype>x-scheme-handler/flatpak+https</mediatype>
-    <mediatype>x-scheme-handler/flatpak+http</mediatype>
     <mediatype>x-scheme-handler/appstream</mediatype>
   </provides>
   <categories>

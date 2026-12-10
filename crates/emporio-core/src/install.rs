@@ -253,17 +253,65 @@ pub fn local_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
 
 /// The `active` deploy directory of `r` in `installation`.
 fn active_dir(installation: &Installation, r: &InstalledRef) -> PathBuf {
-    let dir = match r.kind {
+    deploy_dir(installation, r.kind, &r.id, &r.arch, &r.branch)
+}
+
+fn deploy_dir(
+    installation: &Installation,
+    kind: RefKind,
+    id: &str,
+    arch: &str,
+    branch: &str,
+) -> PathBuf {
+    let dir = match kind {
         RefKind::App => "app",
         RefKind::Runtime => "runtime",
     };
     installation
         .path
         .join(dir)
-        .join(&r.id)
-        .join(&r.arch)
-        .join(&r.branch)
+        .join(id)
+        .join(arch)
+        .join(branch)
         .join("active")
+}
+
+/// The image digest (`xa.alt-id`) recorded in the deployed commit of `kind/id/arch/branch`,
+/// for refs installed from an OCI remote. Flatpak rebuilds an OCI image into a local commit
+/// with a checksum of its own, so such a remote names its refs by this digest instead.
+pub fn deployed_alt_id(
+    installation: &Installation,
+    kind: RefKind,
+    id: &str,
+    arch: &str,
+    branch: &str,
+) -> Option<String> {
+    let commit = fs::read_link(deploy_dir(installation, kind, id, arch, branch)).ok()?;
+    let commit = commit.file_name()?.to_str()?;
+    if commit.len() < 3 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let object = installation
+        .path
+        .join("repo/objects")
+        .join(&commit[..2])
+        .join(format!("{}.commit", &commit[2..]));
+    alt_id(&fs::read(object).ok()?)
+}
+
+/// `xa.alt-id` of a serialized ostree commit. Its metadata is a GVariant `a{sv}`, where the
+/// entry is the NUL-terminated key, NUL padding up to the value's alignment, then the
+/// value: here a NUL-terminated hex string.
+fn alt_id(commit: &[u8]) -> Option<String> {
+    const KEY: &[u8] = b"xa.alt-id\0";
+    let start = commit.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    let rest = &commit[start..];
+    let rest = &rest[rest.iter().position(|&b| b != 0)?..];
+    let value = &rest[..rest.iter().position(|&b| b == 0)?];
+    value
+        .iter()
+        .all(u8::is_ascii_hexdigit)
+        .then(|| String::from_utf8_lossy(value).into_owned())
 }
 
 /// The version an installed app's own appstream data names (its newest release), if it
@@ -450,6 +498,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A commit flatpak built from an OCI image records the image digest the remote lists.
+    #[test]
+    fn oci_commit_alt_id() {
+        let commit = include_bytes!("../tests/fixtures/oci-wordcraft.commit");
+        assert_eq!(
+            alt_id(commit).as_deref(),
+            Some("285c558bff49adbf3d543285f13c94302b7c17fef83ec78a0c217fe5dd525e09")
+        );
+        assert_eq!(alt_id(b"\0\0xa.ref\0\0\0app/x\0\0s\0"), None);
     }
 
     #[test]

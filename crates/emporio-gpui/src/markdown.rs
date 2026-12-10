@@ -29,8 +29,7 @@ impl Emporio {
     pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         match url.strip_prefix("appstream://") {
             Some(id) => self.open_app(id.trim_end_matches('/'), cx),
-            None if is_external_link(url) => cx.open_url(url),
-            None => log::warn!("ignoring a link that is not http, https or mailto: {url}"),
+            None => open_external(url, cx),
         }
     }
 
@@ -352,8 +351,18 @@ impl Emporio {
     }
 }
 
+/// Hands `url` to the desktop's URL handler if it is `http`, `https` or `mailto`; any other
+/// scheme is dropped, since remote metadata (appstream, fwupd, os-release) supplies these.
+pub(crate) fn open_external(url: &str, cx: &mut gpui::App) {
+    if is_external_link(url) {
+        cx.open_url(url);
+    } else {
+        log::warn!("ignoring a link that is not http, https or mailto: {url}");
+    }
+}
+
 /// Whether the desktop may open `url`: `http`, `https` or `mailto`.
-fn is_external_link(url: &str) -> bool {
+pub(crate) fn is_external_link(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| {
         ["http", "https", "mailto"]
             .iter()

@@ -645,7 +645,8 @@ impl Builder {
             }
             Tag::Category => self.app.categories.push(text.trim().to_string()),
             Tag::Keyword => self.app.keywords.push(collapse(text)),
-            Tag::Url => {
+            // A release's own `<url type="details">` is not one of the app's links.
+            Tag::Url if parent == Some(Tag::Component) => {
                 let url = text.trim();
                 if !url.is_empty() {
                     self.app.urls.push((
@@ -701,7 +702,13 @@ impl Builder {
                 self.extends
                     .push(id.strip_suffix(".desktop").unwrap_or(id).to_string());
             }
-            Tag::Id | Tag::Name | Tag::Extends | Tag::Component | Tag::Developer | Tag::Other => {}
+            Tag::Id
+            | Tag::Name
+            | Tag::Extends
+            | Tag::Url
+            | Tag::Component
+            | Tag::Developer
+            | Tag::Other => {}
         }
     }
 
@@ -1123,7 +1130,7 @@ mod tests {
     <releases>
       <release version="1.0" timestamp="1000"/>
       <release version="2.0" timestamp="300000"><description><p>Big &#x26; new</p></description></release>
-      <release version="1.5" date="1970-01-02"/>
+      <release version="1.5" date="1970-01-02"><url type="details">https://example.org/1.5</url></release>
     </releases>
     <custom><value key="flathub::verification::verified">true</value></custom>
     <bundle type="flatpak" runtime="org.gnome.Platform/x86_64/47">app/org.example.Paint/x86_64/stable</bundle>

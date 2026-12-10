@@ -46,8 +46,17 @@ impl Watcher {
         quiet: Duration,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<Watcher> {
-        // Events carry absolute, resolved paths; compare against the same form.
-        let files: Vec<PathBuf> = files.iter().map(|f| resolve(f)).collect();
+        // Events carry absolute, resolved paths; compare against the same form. A file that is
+        // a symlink (into a dotfiles repository, say) is edited where it points, so its
+        // target is watched too.
+        let files: Vec<PathBuf> = files
+            .iter()
+            .flat_map(|f| {
+                let path = resolve(f);
+                let target = f.canonicalize().ok().filter(|t| *t != path);
+                std::iter::once(path).chain(target)
+            })
+            .collect();
         let wanted: HashSet<PathBuf> = files.iter().cloned().collect();
         let (tx, rx) = mpsc::channel::<()>();
         let mut inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -152,5 +161,26 @@ mod tests {
         std::fs::write(&later, "rows:\n").unwrap();
         assert!(wait_for(&count, 3), "file created after watching started");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn edits_through_a_symlink_into_another_directory() {
+        let root = std::env::temp_dir().join(format!("emporio-watch-link-{}", std::process::id()));
+        let (config, dotfiles) = (root.join("config"), root.join("dotfiles"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let (link, target) = (config.join("config.yaml"), dotfiles.join("emporio.yaml"));
+        std::fs::write(&target, "a: 1\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let _watcher = Watcher::new(std::slice::from_ref(&link), move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        std::fs::write(&target, "a: 2\n").unwrap();
+        assert!(wait_for(&count, 1), "edit of the symlink's target");
+        std::fs::remove_dir_all(&root).ok();
     }
 }
