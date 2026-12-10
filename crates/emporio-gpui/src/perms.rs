@@ -48,8 +48,13 @@ pub struct Perms {
     next_load: u64,
     /// Changes waiting to be written, the newest per file, and the files being written now.
     /// Writes of one file run one after the other, so the last change is the one on disk.
-    queued: HashMap<Target, (Editor, bool)>,
+    /// The third field is the updates to start once that write has landed.
+    queued: HashMap<Target, (Editor, bool, Vec<Update>)>,
     saving: HashSet<Target>,
+    /// Portal answers waiting to be stored, the newest per app and permission, and the ones
+    /// being stored now; stores of one answer run one after the other.
+    portal_queued: HashMap<(String, usize), Option<bool>>,
+    portal_saving: HashSet<(String, usize)>,
     /// Lookups of what updates would grant, run a few at a time.
     grant_queue: VecDeque<GrantJob>,
     grants_running: usize,
@@ -186,27 +191,39 @@ impl Store {
         let next = shown.clone();
         shown.user = Default::default();
         self.editor_saved(shown);
-        self.write_editor(next, true, cx);
+        self.write_editor(next, true, Vec::new(), cx);
         cx.notify();
     }
 
     fn save_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor_saved(editor.clone());
-        self.write_editor(editor, false, cx);
+        self.write_editor(editor, false, Vec::new(), cx);
         cx.notify();
     }
 
     /// Writes the file of `editor` (or deletes it, for a `reset`) in the background. The
-    /// screen already shows the change; a failure says so and reads the file again.
-    fn write_editor(&mut self, editor: Editor, reset: bool, cx: &mut Context<Self>) {
+    /// screen already shows the change; a failure says so and reads the file again. `then`
+    /// are updates to start once the file is written; a newer change takes them over.
+    fn write_editor(
+        &mut self,
+        editor: Editor,
+        reset: bool,
+        mut then: Vec<Update>,
+        cx: &mut Context<Self>,
+    ) {
         let target = editor.target.clone();
-        self.perms.queued.insert(target.clone(), (editor, reset));
+        if let Some((_, _, older)) = self.perms.queued.remove(&target) {
+            then.splice(0..0, older);
+        }
+        self.perms
+            .queued
+            .insert(target.clone(), (editor, reset, then));
         if !self.perms.saving.insert(target.clone()) {
             return;
         }
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some((mut editor, reset))) =
+                let Ok(Some((mut editor, reset, then))) =
                     this.update(cx, |s, _| s.perms.queued.remove(&target))
                 else {
                     break;
@@ -227,8 +244,24 @@ impl Store {
                             emporio_core::fl!("system-perms-save-failed", error = error)
                         });
                         s.reload_permissions(&done.target);
-                    } else if reset && !s.perms.queued.contains_key(&done.target) {
-                        s.editor_saved(done);
+                    } else {
+                        if reset && !s.perms.queued.contains_key(&done.target) {
+                            s.editor_saved(done);
+                        }
+                        for update in then {
+                            let title = emporio_core::fl!(
+                                "system-perms-updating",
+                                name = s.name_of(&update.id)
+                            );
+                            s.enqueue(
+                                Op::Update {
+                                    ids: vec![update.id],
+                                    scope: update.scope,
+                                },
+                                title,
+                                cx,
+                            );
+                        }
                     }
                     cx.notify();
                 });
@@ -303,26 +336,38 @@ impl Store {
                 Some(false) => PortalState::Denied,
             };
         }
-        let id = id.to_string();
-        cx.spawn(async move |this, cx| {
-            let key = id.clone();
-            let written = cx
-                .background_executor()
-                .spawn(async move { portal_store::write(&id, index, allowed) })
-                .await;
-            if let Err(e) = written {
-                this.update(cx, |s, cx| {
-                    s.notice = Some(emporio_core::fl!(
-                        "system-perms-portal-save-failed",
-                        error = e.to_string()
-                    ));
-                    s.perms.portal.remove(&key);
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
+        let key = (id.to_string(), index);
+        self.perms.portal_queued.insert(key.clone(), allowed);
+        if self.perms.portal_saving.insert(key.clone()) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let Ok(Some(allowed)) =
+                        this.update(cx, |s, _| s.perms.portal_queued.remove(&key))
+                    else {
+                        break;
+                    };
+                    let id = key.0.clone();
+                    let written = cx
+                        .background_executor()
+                        .spawn(async move { portal_store::write(&id, index, allowed) })
+                        .await;
+                    if let Err(e) = written {
+                        this.update(cx, |s, cx| {
+                            s.notice = Some(emporio_core::fl!(
+                                "system-perms-portal-save-failed",
+                                error = e.to_string()
+                            ));
+                            s.perms.portal.remove(&key.0);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }
+                this.update(cx, |s, _| s.perms.portal_saving.remove(&key))
+                    .ok();
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -398,57 +443,68 @@ impl Store {
         }
     }
 
-    /// Takes `grants` away in the app's override file, then queues the update.
+    /// Takes `grants` away in the app's override file through the write queue, then queues the
+    /// update once that write has landed, so no older edit can restore them.
     pub fn update_restricted(&mut self, update: &Update, grants: &[Grant], cx: &mut Context<Self>) {
         let Some(installed) = updated_ref(self, update).cloned() else {
             return;
         };
-        let installations = self.installations.clone();
+        let target = Target::App(installed.id.clone());
         let grants = grants.to_vec();
         let update = update.clone();
+        // The newest known state of the file: queued, else shown, else read from disk.
+        if let Some(editor) = self.current_editor(&target) {
+            self.restrict_and_write(editor, &grants, update, cx);
+            return;
+        }
+        let installations = self.installations.clone();
         cx.spawn(async move |this, cx| {
-            let restricted = cx
+            let loaded = cx
                 .background_executor()
                 .spawn(async move {
                     let dir = install::user_dir()
                         .ok_or_else(|| emporio_core::fl!("system-perms-no-home"))?;
-                    let mut editor =
-                        Editor::app(&installations, &dir, &installed).map_err(|e| e.to_string())?;
-                    editor.restrict(&grants);
-                    editor.save().map_err(|e| e.to_string())?;
-                    Ok::<_, String>(editor)
+                    Editor::app(&installations, &dir, &installed).map_err(|e| e.to_string())
                 })
                 .await;
             this.update(cx, |s, cx| {
-                match restricted {
-                    Ok(editor) => {
-                        let target = editor.target.clone();
-                        s.perms.editors.remove(&target);
-                        s.perms.loads.remove(&target);
-                        s.editor_saved(editor);
-                        let title = emporio_core::fl!(
-                            "system-perms-updating",
-                            name = s.name_of(&update.id)
-                        );
-                        s.enqueue(
-                            Op::Update {
-                                ids: vec![update.id.clone()],
-                                scope: update.scope,
-                            },
-                            title,
-                            cx,
-                        );
-                    }
+                // An edit may have been made while the file was being read.
+                match s.current_editor(&target).map_or(loaded, Ok) {
+                    Ok(editor) => s.restrict_and_write(editor, &grants, update, cx),
                     Err(e) => {
                         s.notice =
                             Some(emporio_core::fl!("system-perms-restrict-failed", error = e));
+                        cx.notify();
                     }
                 }
-                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The editor of `target` with every change made so far, if one is in memory.
+    fn current_editor(&self, target: &Target) -> Option<Editor> {
+        if let Some((editor, ..)) = self.perms.queued.get(target) {
+            return Some(editor.clone());
+        }
+        match self.perms.editors.get(target) {
+            Some((_, Load::Ready(editor))) => Some((**editor).clone()),
+            _ => None,
+        }
+    }
+
+    fn restrict_and_write(
+        &mut self,
+        mut editor: Editor,
+        grants: &[Grant],
+        update: Update,
+        cx: &mut Context<Self>,
+    ) {
+        editor.restrict(grants);
+        self.editor_saved(editor.clone());
+        self.write_editor(editor, false, vec![update], cx);
+        cx.notify();
     }
 }
 

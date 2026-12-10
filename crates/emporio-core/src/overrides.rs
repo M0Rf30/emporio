@@ -751,7 +751,9 @@ pub fn parse_env(text: &str) -> std::result::Result<(String, String), String> {
     if value.chars().any(char::is_control) {
         return Err(crate::fl!("core-parse-env-value"));
     }
-    Ok((name.to_string(), value.to_string()))
+    // A keyfile value loses its surrounding spaces when read back (by flatpak too), so the
+    // value kept is the one that takes effect.
+    Ok((name.to_string(), value.trim().to_string()))
 }
 
 /// A path relative to the sandbox's home (`.mozilla`, `Games/saves`).
@@ -1093,6 +1095,10 @@ mod tests {
         assert_eq!(
             parse_env("EMPTY="),
             Ok(("EMPTY".to_string(), String::new()))
+        );
+        assert_eq!(
+            parse_env("PADDED=  a b"),
+            Ok(("PADDED".to_string(), "a b".to_string()))
         );
         assert!(parse_env("1X=a").is_err());
         assert!(parse_env("NOVALUE").is_err());

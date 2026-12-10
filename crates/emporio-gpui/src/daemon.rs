@@ -379,8 +379,17 @@ fn meta_dict(meta: &Meta, icon: ShellIcon) -> HashMap<String, Variant<'static>> 
 #[derive(Clone)]
 pub struct Notifier {
     connection: Connection,
-    /// The last notification, replaced by the next one instead of piling up.
-    last: Arc<AtomicU32>,
+    /// The last notification of each [`Kind`], replaced by the next of that kind instead of
+    /// piling up. Kinds never replace each other, and their threads do not share a slot.
+    last: Arc<[AtomicU32; 3]>,
+}
+
+/// What a notification is about; each kind keeps its own replace-id.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Apps,
+    System,
+    Firmware,
 }
 
 /// Title and body of the "updates available" notification.
@@ -397,11 +406,12 @@ pub fn updates_message(new: usize, total: usize) -> (String, String) {
 impl Notifier {
     pub async fn updates(&self, new: usize, total: usize) -> zbus::Result<()> {
         let (summary, body) = updates_message(new, total);
-        self.send(summary, body).await
+        self.send(Kind::Apps, summary, body).await
     }
 
-    /// Shows a notification, replacing the last one of ours.
-    pub async fn send(&self, summary: String, body: String) -> zbus::Result<()> {
+    /// Shows a notification, replacing the last one of ours of the same `kind`.
+    pub async fn send(&self, kind: Kind, summary: String, body: String) -> zbus::Result<()> {
+        let last = &self.last[kind as usize];
         let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
         hints.insert("desktop-entry", Variant::from(NAME));
         let reply = self
@@ -413,7 +423,7 @@ impl Notifier {
                 "Notify",
                 &(
                     "emporio",
-                    self.last.load(Ordering::Relaxed),
+                    last.load(Ordering::Relaxed),
                     "system-software-install",
                     summary,
                     body,
@@ -423,8 +433,7 @@ impl Notifier {
                 ),
             )
             .await?;
-        self.last
-            .store(reply.body().deserialize::<u32>()?, Ordering::Relaxed);
+        last.store(reply.body().deserialize::<u32>()?, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -486,7 +495,11 @@ impl Pending {
     /// The line `emporio --status` prints, for a Waybar `custom` module with
     /// `"return-type": "json"`.
     pub fn json(&self) -> String {
-        let count = self.apps + self.firmware + usize::from(self.update.is_some());
+        // A pending restart counts too: Waybar hides a custom module whose text is empty.
+        let count = self.apps
+            + self.firmware
+            + usize::from(self.update.is_some())
+            + usize::from(self.restart.is_some());
         let alt = if self.restart.is_some() {
             "restart"
         } else if self.apps > 0 {
@@ -625,7 +638,7 @@ impl Daemon {
     pub fn notifier(&self) -> Notifier {
         Notifier {
             connection: self.connection.clone(),
-            last: Arc::new(AtomicU32::new(0)),
+            last: Arc::new(std::array::from_fn(|_| AtomicU32::new(0))),
         }
     }
 }
@@ -775,7 +788,7 @@ mod tests {
         .json();
         let restart = parse(restart);
         assert_eq!(restart["alt"], "restart");
-        assert_eq!(restart["text"], "");
+        assert_eq!(restart["text"], "1");
     }
 
     #[test]

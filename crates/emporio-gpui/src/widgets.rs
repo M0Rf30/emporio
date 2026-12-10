@@ -781,6 +781,23 @@ pub fn switch(id: impl Into<ElementId>, on: bool, t: &Theme) -> Stateful<Div> {
     )
 }
 
+/// The scrim a dialog sits on: covers the window and centers its child. Sized to the
+/// viewport, since a dialog centered in a larger box would land off screen. The caller adds
+/// the click that closes it and the dialog, and anchors it at the window's origin.
+pub fn dialog_scrim(id: impl Into<ElementId>, window: &Window, t: &Theme) -> Stateful<Div> {
+    let size = window.viewport_size();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .w(size.width)
+        .h(size.height)
+        .bg(t.overlay)
+        .occlude()
+}
+
 // ───────────────────────── banner, empty state, headers ─────────────────────────
 
 /// A banner: state tint, icon, a bold lead sentence plus one explanatory sentence, and the

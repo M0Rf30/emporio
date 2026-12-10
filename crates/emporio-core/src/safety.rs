@@ -186,35 +186,76 @@ enum Reach {
     Plumbing,
 }
 
+/// `rest` of `/home/<user>/rest` or `/var/home/<user>/rest`; `None` for the bare home forms.
+fn home_tail(path: &str) -> Option<&str> {
+    let user_rest = path
+        .strip_prefix("/home/")
+        .or_else(|| path.strip_prefix("/var/home/"))?;
+    let (user, rest) = user_rest.split_once('/')?;
+    (!user.is_empty() && !rest.is_empty()).then_some(rest)
+}
+
 fn reach(path: &str) -> Reach {
     const SYSTEM_DIRS: [&str; 8] = [
         "/etc", "/usr", "/var", "/boot", "/sys", "/proc", "/dev", "/root",
     ];
     // Places that run code outside the sandbox: sockets of container and service managers,
     // autostart and systemd units, desktop entries, shell start-up files, Flatpak's own data.
-    const ESCAPE_DIRS: [&str; 14] = [
+    // Relative to the config folder (`xdg-config/` or `~/.config/`).
+    const ESCAPE_CONFIG: [&str; 6] = [
+        "systemd",
+        "autostart",
+        "environment.d",
+        "fish",
+        "plasma-workspace/env",
+        "plasma-workspace/shutdown",
+    ];
+    // Relative to the data folder (`xdg-data/` or `~/.local/share/`).
+    const ESCAPE_DATA: [&str; 7] = [
+        "applications",
+        "flatpak",
+        "gnome-shell",
+        "dbus-1",
+        "systemd",
+        "nautilus/scripts",
+        "kservices5",
+    ];
+    // Other places that run code outside the sandbox, as `home/…` or runtime paths.
+    const ESCAPE_DIRS: [&str; 12] = [
         "xdg-run/podman",
         "xdg-run/systemd",
         "xdg-run/dbus-1",
-        "xdg-config/systemd",
-        "xdg-config/autostart",
-        "xdg-config/environment.d",
-        "xdg-data/applications",
-        "xdg-data/flatpak",
         "home/.ssh",
-        "home/.local/share/flatpak",
-        "home/.local/share/applications",
-        "home/.config/systemd",
-        "home/.config/autostart",
-        "home/.config/environment.d",
+        "home/.gnupg",
+        "home/.local/bin",
+        "/run/podman",
+        "/run/libvirt",
+        "/var/run/podman",
+        "/var/run/libvirt",
+        "/var/run/docker.sock",
+        "/run/docker.sock",
     ];
-    const ESCAPE_FILES: [&str; 5] = [
+    const ESCAPE_FILES: [&str; 10] = [
         "home/.bashrc",
         "home/.bash_profile",
+        "home/.bash_login",
+        "home/.bash_logout",
         "home/.profile",
         "home/.zshrc",
+        "home/.zshenv",
         "home/.zprofile",
+        "home/.zlogin",
+        "home/.xprofile",
     ];
+    // `/home/alice/x` and `/var/home/alice/x` are `home/x` under another name.
+    let aliased;
+    let path = match home_tail(path) {
+        Some(rest) => {
+            aliased = format!("home/{rest}");
+            aliased.as_str()
+        }
+        None => path,
+    };
     let under = |dir: &str| {
         path == dir
             || path
@@ -227,10 +268,28 @@ fn reach(path: &str) -> Reach {
             rest.is_empty() || (rest.starts_with('/') && !rest[1..].contains('/') && rest.len() > 1)
         })
     };
-    if path == "xdg-config" || path == "xdg-data" || path == "xdg-run" {
+    // Parents of the above: autostart, units and `PATH` entries live inside them.
+    if matches!(
+        path,
+        "xdg-config"
+            | "xdg-data"
+            | "xdg-run"
+            | "home/.config"
+            | "home/.local"
+            | "home/.local/share"
+    ) {
         return Reach::System;
     }
-    if ESCAPE_DIRS.iter().any(|d| under(d))
+    let rel = |a: &str, b: &str| path.strip_prefix(a).or_else(|| path.strip_prefix(b));
+    let in_dir = |rel: Option<&str>, dirs: &[&str]| {
+        rel.is_some_and(|r| {
+            dirs.iter()
+                .any(|d| r == *d || r.strip_prefix(d).is_some_and(|x| x.starts_with('/')))
+        })
+    };
+    if in_dir(rel("xdg-config/", "home/.config/"), &ESCAPE_CONFIG)
+        || in_dir(rel("xdg-data/", "home/.local/share/"), &ESCAPE_DATA)
+        || ESCAPE_DIRS.iter().any(|d| under(d))
         || ESCAPE_FILES.contains(&path)
         || path.starts_with("xdg-run/docker")
     {
@@ -631,8 +690,14 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
         ));
     }
     // Folders are listed unless all of home is open already.
-    let folders = access(Reach::Folder);
-    if !folders.is_empty() && home.is_empty() {
+    let mut folders = access(Reach::Folder);
+    if !home.is_empty() {
+        // Only what lies under home is covered; `/mnt/data` is not.
+        folders.retain(|(path, _)| {
+            path.starts_with('/') && !path.starts_with("/home/") && !path.starts_with("/var/home/")
+        });
+    }
+    if !folders.is_empty() {
         out.push(finding(
             Kind::Folders,
             Severity::Low,
@@ -933,6 +998,52 @@ mod tests {
             &perms("[Context]\nfilesystems=/home/alice/Docs;\n"),
         );
         assert_eq!(kinds(&s), [Kind::Folders]);
+    }
+
+    #[test]
+    fn absolute_home_spellings_and_more_escapes_are_system() {
+        for path in [
+            "/home/alice/.ssh",
+            "/var/home/alice/.config/autostart",
+            "/home/alice/.bashrc",
+            "/home/alice/.config",
+            "/home/alice/.local/share",
+            "/home/alice/.local/bin",
+            "home/.config",
+            "home/.local",
+            "home/.gnupg",
+            "xdg-data/gnome-shell/extensions",
+            "xdg-data/dbus-1",
+            "xdg-data/nautilus/scripts",
+            "xdg-config/fish",
+            "xdg-config/plasma-workspace/env",
+            "home/.config/fish/config.fish",
+            "home/.local/share/gnome-shell",
+            "home/.zshenv",
+            "home/.zlogin",
+            "home/.bash_login",
+            "/run/docker.sock",
+            "/var/run/docker.sock",
+            "/run/podman",
+            "/run/libvirt",
+        ] {
+            assert_eq!(reach(path), Reach::System, "{path}");
+        }
+        assert_eq!(reach("/home/alice/.config/gtk-3.0"), Reach::Folder);
+        assert_eq!(reach("xdg-config/gtk-3.0"), Reach::Plumbing);
+    }
+
+    #[test]
+    fn folders_outside_home_survive_open_home() {
+        let s = classify(
+            "org.x.App",
+            &perms(
+                "[Context]\nfilesystems=home;/mnt/data;/media/x;xdg-download;/home/alice/Docs;\n",
+            ),
+        );
+        assert_eq!(kinds(&s), [Kind::HomeFolder, Kind::Folders]);
+        let folders = s.findings.iter().find(|f| f.kind == Kind::Folders).unwrap();
+        assert_eq!(folders.items.len(), 2);
     }
 
     #[test]

@@ -1319,7 +1319,7 @@ impl Emporio {
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
-                            cx.open_url(&uri);
+                            crate::markdown::open_external(&uri, cx);
                         })),
                     ),
                 );
@@ -2230,7 +2230,9 @@ impl Emporio {
                         match url {
                             Some(url) => chip
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::markdown::open_external(&url, cx)
+                                }))
                                 .into_any_element(),
                             None => chip.into_any_element(),
                         }
@@ -2248,21 +2250,13 @@ impl Emporio {
         id: &'static str,
         dialog: gpui::Stateful<gpui::Div>,
         close: fn(&mut Self, &mut Context<Self>),
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .w(px(4000.))
-                    .h(px(4000.))
-                    .bg(t.overlay)
-                    .occlude()
+                widgets::dialog_scrim(id, window, t)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| close(this, cx)),
@@ -2276,24 +2270,29 @@ impl Emporio {
 
     /// The firmware dialogs, the most urgent one: what fwupd asks right now, then the
     /// confirmations.
-    pub fn firmware_dialogs(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn firmware_dialogs(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let request = self.store.read(cx).firmware.request.clone();
         if let Some(request) = request {
-            return vec![self.request_dialog(&request, t, cx)];
+            return vec![self.request_dialog(&request, window, t, cx)];
         }
         if let Some(confirm) = self.firmware_ui.confirm.clone() {
-            return vec![self.install_dialog(&confirm, t, cx)];
+            return vec![self.install_dialog(&confirm, window, t, cx)];
         }
         let all = self.store.read(cx).firmware.confirm_all.clone();
         if !all.is_empty() {
-            return vec![self.install_all_dialog(&all, t, cx)];
+            return vec![self.install_all_dialog(&all, window, t, cx)];
         }
         if let Some(remote) = self.firmware_ui.agreement.clone() {
-            return vec![self.agreement_dialog(&remote, t, cx)];
+            return vec![self.agreement_dialog(&remote, window, t, cx)];
         }
         let file = self.store.read(cx).firmware.file.clone();
         if let Some(file) = file {
-            return vec![self.file_dialog(&file, t, cx)];
+            return vec![self.file_dialog(&file, window, t, cx)];
         }
         Vec::new()
     }
@@ -2338,6 +2337,7 @@ impl Emporio {
     fn request_dialog(
         &mut self,
         request: &FirmwareRequest,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2370,13 +2370,14 @@ impl Emporio {
             vec![ok.into_any_element()],
             t,
         );
-        self.firmware_modal("fw-request-scrim", dialog, close, t, cx)
+        self.firmware_modal("fw-request-scrim", dialog, close, window, t, cx)
     }
 
     /// Before an install that goes back, repeats, or carries a message.
     fn install_dialog(
         &mut self,
         confirm: &InstallConfirm,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2434,7 +2435,7 @@ impl Emporio {
             vec![cancel.into_any_element(), go.into_any_element()],
             t,
         );
-        self.firmware_modal("fw-confirm-scrim", dialog, close, t, cx)
+        self.firmware_modal("fw-confirm-scrim", dialog, close, window, t, cx)
     }
 
     /// Before "Update all" installs updates that a single install would ask about: one
@@ -2442,6 +2443,7 @@ impl Emporio {
     fn install_all_dialog(
         &mut self,
         all: &[(Device, Release)],
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2508,13 +2510,14 @@ impl Emporio {
             vec![cancel.into_any_element(), go.into_any_element()],
             t,
         );
-        self.firmware_modal("fw-confirm-all-scrim", dialog, close, t, cx)
+        self.firmware_modal("fw-confirm-all-scrim", dialog, close, window, t, cx)
     }
 
     /// Enabling a remote whose agreement the user has to accept.
     fn agreement_dialog(
         &mut self,
         remote: &fwupd::Remote,
+        window: &Window,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2564,11 +2567,17 @@ impl Emporio {
             vec![cancel.into_any_element(), agree.into_any_element()],
             t,
         );
-        self.firmware_modal("fw-agreement-scrim", dialog, close, t, cx)
+        self.firmware_modal("fw-agreement-scrim", dialog, close, window, t, cx)
     }
 
     /// A `.cab`: the devices it is for, or why it cannot be used.
-    fn file_dialog(&mut self, check: &FileCheck, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn file_dialog(
+        &mut self,
+        check: &FileCheck,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.store.update(cx, |s, cx| {
                 s.firmware.file = None;
@@ -2695,7 +2704,7 @@ impl Emporio {
             }
         };
         let dialog = dialog_box("fw-file", title, body, actions, t);
-        self.firmware_modal("fw-file-scrim", dialog, close, t, cx)
+        self.firmware_modal("fw-file-scrim", dialog, close, window, t, cx)
     }
 }
 

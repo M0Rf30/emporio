@@ -496,7 +496,7 @@ impl Emporio {
             menu = menu.child(menu_item(id, icon, &label, t.fg, t).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.system_ui.menu = false;
-                    cx.open_url(&url);
+                    crate::markdown::open_external(&url, cx);
                     cx.notify();
                 },
             )));
@@ -646,7 +646,7 @@ impl Emporio {
                     None,
                     t,
                 )
-                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                .on_click(cx.listener(move |_, _, _, cx| crate::markdown::open_external(&url, cx)))
                 .into_any_element()
             }
             None => div()
@@ -828,7 +828,7 @@ impl Emporio {
                     None,
                     t,
                 )
-                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                .on_click(cx.listener(move |_, _, _, cx| crate::markdown::open_external(&url, cx)))
                 .into_any_element()
             });
             let id = f.id.clone();
@@ -1039,7 +1039,12 @@ impl Emporio {
     }
 
     /// "Restart now?" over a scrim, while it asks.
-    pub fn restart_dialog(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn restart_dialog(
+        &mut self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.system_ui.restart_confirm {
             return None;
         }
@@ -1103,16 +1108,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .id("restart-scrim")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p_4()
-                        .w(px(4000.))
-                        .h(px(4000.))
-                        .bg(t.overlay)
-                        .occlude()
+                    widgets::dialog_scrim("restart-scrim", window, t)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| close(this, cx)),

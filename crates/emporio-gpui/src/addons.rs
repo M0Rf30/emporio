@@ -174,6 +174,7 @@ impl Emporio {
                                             id: id.clone(),
                                             branch: branch.clone(),
                                             scope,
+                                            delete_data: false,
                                         },
                                         title.clone(),
                                         cx,
