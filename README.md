@@ -1,6 +1,6 @@
 # emporio
 
-A Flatpak app store for Linux, written in Rust on [gpui-ce](https://crates.io/crates/gpui-ce),
+A Flatpak app store for Linux, written in Rust on [gpui](https://crates.io/crates/gpui),
 modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
 
 ![Explore](design/shots/01-explore.png)

@@ -10,7 +10,7 @@ use gpui::{
 /// `rgba(r, g, b, alpha)` with the channels as one `0xRRGGBB`.
 pub fn rgba(hex: u32, alpha: f32) -> Rgba {
     let mut c = rgb(hex);
-    c.alpha = alpha;
+    c.a = alpha;
     c
 }
 
@@ -89,17 +89,17 @@ pub struct Theme {
 impl Global for Theme {}
 
 fn shadow(y: f32, blur: f32, color: Rgba) -> BoxShadow {
-    BoxShadow::new(px(0.), px(y), color).blur_radius(px(blur))
+    BoxShadow::new(px(0.), px(y), color.into()).blur_radius(px(blur))
 }
 
 fn edge(color: Rgba) -> BoxShadow {
-    BoxShadow::new(px(0.), px(0.), color).spread_radius(px(1.))
+    BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(1.))
 }
 
 fn ring(gap: Rgba, accent_fg: Rgba) -> [BoxShadow; 2] {
     [
-        BoxShadow::new(px(0.), px(0.), accent_fg).spread_radius(px(4.)),
-        BoxShadow::new(px(0.), px(0.), gap).spread_radius(px(2.)),
+        BoxShadow::new(px(0.), px(0.), accent_fg.into()).spread_radius(px(4.)),
+        BoxShadow::new(px(0.), px(0.), gap.into()).spread_radius(px(2.)),
     ]
 }
 

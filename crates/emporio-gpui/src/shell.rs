@@ -1,8 +1,8 @@
 //! Windows and the process lifetime: what the command line and D-Bus calls turn into.
 
 use gpui::{
-    App, AppContext, Bounds, Entity, Global, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions, px, size,
+    App, AppContext, Bounds, Entity, Global, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    px, size,
 };
 
 use crate::{
@@ -21,16 +21,40 @@ pub struct Background(pub bool);
 
 impl Global for Background {}
 
-/// The window, brought to the front; created when there is none.
-pub fn show(cx: &mut App) -> Option<WindowHandle<Emporio>> {
+type Action = Box<dyn FnOnce(&mut Emporio, &mut Window, &mut gpui::Context<Emporio>)>;
+
+/// Actions waiting for the window that is being opened.
+#[derive(Default)]
+struct Opening(Option<Vec<Action>>);
+
+impl Global for Opening {}
+
+/// Runs `act` in the window, brought to the front. Opens the window when there is none; it
+/// appears asynchronously, so actions arriving meanwhile wait for it.
+fn with_window(
+    cx: &mut App,
+    act: impl FnOnce(&mut Emporio, &mut Window, &mut gpui::Context<Emporio>) + 'static,
+) {
+    cx.activate(true);
     if let Some(handle) = cx
         .windows()
         .into_iter()
         .find_map(|w| w.downcast::<Emporio>())
     {
-        handle.update(cx, |_, window, _| window.activate()).ok();
-        return Some(handle);
+        handle
+            .update(cx, |this, window, cx| {
+                window.activate_window();
+                act(this, window, cx)
+            })
+            .ok();
+        return;
     }
+    if let Some(queue) = &mut cx.default_global::<Opening>().0 {
+        queue.push(Box::new(act));
+        return;
+    }
+    cx.global_mut::<Opening>().0 = Some(vec![Box::new(act)]);
+
     let store = cx.global::<AppStore>().0.clone();
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
@@ -47,35 +71,38 @@ pub fn show(cx: &mut App) -> Option<WindowHandle<Emporio>> {
         app_id: Some(daemon::NAME.into()),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, |window, cx| {
         cx.new(|cx| Emporio::new(store, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let queue = cx.global_mut::<Opening>().0.take().unwrap_or_default();
+            match opened {
+                Ok(handle) => {
+                    for act in queue {
+                        handle
+                            .update(cx, |this, window, cx| act(this, window, cx))
+                            .ok();
+                    }
+                }
+                Err(e) => log::error!("could not open the window: {e}"),
+            }
+        });
     })
-    .inspect_err(|e| log::error!("could not open the window: {e}"))
-    .ok()
-}
-
-fn with_window(
-    cx: &mut App,
-    act: impl FnOnce(&mut Emporio, &mut Window, &mut gpui::Context<Emporio>),
-) {
-    if let Some(handle) = show(cx) {
-        handle
-            .update(cx, |this, window, cx| act(this, window, cx))
-            .ok();
-    }
-    cx.activate(true);
+    .detach();
 }
 
 pub fn dispatch(command: Command, cx: &mut App) {
     match command {
         Command::Activate => with_window(cx, |_, _, _| {}),
         Command::OpenRef(reference) => {
-            with_window(cx, |this, _, cx| this.open_reference(&reference, cx))
+            with_window(cx, move |this, _, cx| this.open_reference(&reference, cx))
         }
-        Command::OpenApp(id) => with_window(cx, |this, _, cx| this.open_external(&id, cx)),
-        Command::Search(query) => {
-            with_window(cx, |this, window, cx| this.search_for(&query, window, cx))
-        }
+        Command::OpenApp(id) => with_window(cx, move |this, _, cx| this.open_external(&id, cx)),
+        Command::Search(query) => with_window(cx, move |this, window, cx| {
+            this.search_for(&query, window, cx)
+        }),
     }
 }
 

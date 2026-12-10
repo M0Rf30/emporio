@@ -6,7 +6,6 @@ use gpui::{
     ObjectFit, ParentElement, SharedString, StrikethroughStyle, Styled, StyledImage, StyledText,
     UnderlineStyle, div, img, px,
 };
-use palette::IntoColor;
 
 use crate::{
     app::Emporio,
@@ -58,11 +57,11 @@ impl Emporio {
                 });
             }
             if span.code {
-                style.background_color = Some(t.surface_2.into_color());
+                style.background_color = Some(t.surface_2.into());
                 mono.push((range.clone(), SharedString::from(FONT_MONO)));
             }
             if let Some(url) = &span.link {
-                style.color = Some(t.accent_fg.into_color());
+                style.color = Some(t.accent_fg.into());
                 style.underline = Some(UnderlineStyle {
                     thickness: px(1.0),
                     color: None,

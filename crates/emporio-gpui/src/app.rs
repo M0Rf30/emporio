@@ -55,7 +55,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrev, Some("Emporio")),
     ]);
     cx.bind_keys(
-        (1..=9).map(|n| KeyBinding::new(&format!("ctrl-{n}"), Jump(n - 1), Some("Emporio"))),
+        [
+            "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
+            "ctrl-9",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, keys)| KeyBinding::new(keys, Jump(n), Some("Emporio"))),
     );
 }
 
