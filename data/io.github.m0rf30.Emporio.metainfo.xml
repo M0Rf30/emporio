@@ -4,16 +4,17 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <name>Emporio</name>
-  <summary>Browse, install and update Flatpak apps</summary>
-  <summary xml:lang="it">Esplora, installa e aggiorna app Flatpak</summary>
+  <summary>Install apps and keep the system and firmware up to date</summary>
+  <summary xml:lang="it">Installa app e tieni aggiornati sistema e firmware</summary>
   <developer id="io.github.m0rf30">
     <name>Gianluca Boiano</name>
   </developer>
   <description>
     <p>
-      Emporio is a fast app store for Flatpak. The catalog loads from the local appstream
-      cache, search runs as you type, and installs, updates and removals go through a queue
-      with live progress.
+      Emporio is a fast software center for Linux: Flatpak apps, operating system updates
+      through systemd-sysupdate, and firmware updates through fwupd. The catalog loads from
+      the local appstream cache, search runs as you type, and installs, updates and removals
+      go through one queue with live progress.
     </p>
     <p>Features:</p>
     <ul>
@@ -23,6 +24,8 @@
       <li>Change the permissions of installed apps, and see what an update newly asks for</li>
       <li>Add, switch off and remove Flatpak repositories</li>
       <li>Open .flatpakref files, .flatpak bundles and flatpak+https links</li>
+      <li>Update image-based systems that use systemd-sysupdate, with versions, features and restart</li>
+      <li>Update device firmware through fwupd, with host security and update history</li>
       <li>GNOME Shell search provider and update notifications</li>
       <li>Distributor configuration with blocklists and a curated page, compatible with Bazaar</li>
     </ul>
@@ -36,6 +39,14 @@
     <screenshot>
       <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/03-app-gimp.png</image>
       <caption>An app page</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/21-os.png</image>
+      <caption>Operating system updates</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/22-firmware.png</image>
+      <caption>Firmware updates</caption>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/M0Rf30/emporio</url>

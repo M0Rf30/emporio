@@ -1,6 +1,6 @@
 [package]
 name = "emporio-gpui"
-description = "emporio: a Flatpak app store on gpui"
+description = "emporio: a Linux software center for Flatpak apps, OS and firmware updates, on gpui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

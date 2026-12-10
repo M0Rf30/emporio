@@ -1,9 +1,14 @@
 # emporio
 
-A Flatpak app store for Linux, written in Rust on [gpui](https://crates.io/crates/gpui),
-modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
+A software center for Linux, written in Rust on [gpui](https://crates.io/crates/gpui):
+Flatpak apps (modelled on [Bazaar](https://github.com/bazaar-org/bazaar)), operating system
+updates through `systemd-sysupdate`, and firmware updates through fwupd, in one queue.
 
 ![Explore](design/shots/01-explore.png)
+
+| App page | OS updates | Firmware |
+|---|---|---|
+| ![App page](design/shots/03-app-gimp.png) | ![OS updates](design/shots/21-os.png) | ![Firmware](design/shots/22-firmware.png) |
 
 - Browse Flathub's app of the day, apps of the week, charts, trending and new releases by
   category; search every configured remote as you type, best matches first.
