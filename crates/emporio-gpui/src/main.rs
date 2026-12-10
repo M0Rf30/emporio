@@ -9,6 +9,7 @@ mod curated;
 mod daemon;
 mod details;
 mod explore;
+mod firmware;
 mod fonts;
 mod input;
 mod lists;

@@ -3,7 +3,7 @@
 //! queue as a `flatpak remote-*` command, so the system installation asks polkit as usual.
 
 use emporio_core::{
-    Remote, Scope,
+    Remote, Scope, fwupd,
     transaction::{FLATHUB_REPO, Op, remote_name_from_source, valid_remote_name},
 };
 use gpui::{
@@ -14,7 +14,8 @@ use gpui::{
 use crate::{
     app::Emporio,
     input,
-    perms::{settings_group, settings_scroll, settings_skeleton},
+    perms::{setting_row, settings_group, settings_scroll, settings_skeleton},
+    system::when,
     theme::{FiguresExt, Theme, text, weight},
     widgets::{self, Kind, Tone},
 };
@@ -111,6 +112,9 @@ impl Emporio {
                 .child(settings_skeleton(&scope_title(Scope::User), 4, 2, t))
                 .child(settings_skeleton(&scope_title(Scope::System), 5, 2, t));
         }
+        if let Some(group) = self.firmware_remotes_group(t, cx) {
+            page = page.child(group);
+        }
         page = page.child(self.add_remote_card(blocked, window, t, cx));
 
         div()
@@ -121,6 +125,76 @@ impl Emporio {
             .child(header)
             .child(settings_scroll("remotes-page", page))
             .into_any_element()
+    }
+
+    /// The firmware repositories fwupd knows (LVFS and its testing and embargo channels, the
+    /// vendor directory): a switch each, and when each was last refreshed. `None` without fwupd.
+    fn firmware_remotes_group(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (remotes, working): (Vec<fwupd::Remote>, Vec<String>) = {
+            let s = self.store.read(cx);
+            let st = s.firmware.state.as_ref()?;
+            (
+                st.remotes.clone(),
+                s.jobs
+                    .iter()
+                    .filter(|j| j.active())
+                    .filter_map(|j| match &j.op {
+                        Op::FirmwareRemoteEnable { remote_id, .. } => Some(remote_id.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        };
+        let rows = remotes
+            .into_iter()
+            .enumerate()
+            .map(|(ix, r)| {
+                let title = if r.title.is_empty() {
+                    r.id.clone()
+                } else {
+                    r.title.clone()
+                };
+                let mut hint = vec![r.id.clone()];
+                if r.is_download() && r.enabled {
+                    hint.push(match r.mtime {
+                        Some(at) => {
+                            emporio_core::fl!("fw-remote-refreshed", when = when(at as i64))
+                        }
+                        None => emporio_core::fl!("fw-remote-never"),
+                    });
+                }
+                if !r.is_download() && r.enabled {
+                    hint.push(emporio_core::fl!("fw-remote-local"));
+                }
+                let control: AnyElement = if working.contains(&r.id) {
+                    widgets::note(emporio_core::fl!("system-remotes-working"), t).into_any_element()
+                } else {
+                    let on = r.enabled;
+                    widgets::switch(SharedString::from(format!("fw-remote-on-{ix}")), on, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !on && !r.agreement.is_empty() {
+                                this.firmware_ui.agreement = Some(r.clone());
+                                cx.notify();
+                            } else {
+                                this.store
+                                    .update(cx, |s, cx| s.set_firmware_remote(&r, !on, cx));
+                            }
+                        }))
+                        .into_any_element()
+                };
+                setting_row(title, Some(hint.join(" · ")), false, false, control, t)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return None;
+        }
+        Some(settings_group(
+            &emporio_core::fl!("fw-remotes-title"),
+            Some(&emporio_core::fl!("fw-remotes-note")),
+            rows,
+            t,
+        ))
     }
 
     fn remote_row(

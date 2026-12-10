@@ -131,7 +131,7 @@ impl Emporio {
                 icon: "updates",
                 label: emporio_core::fl!("shell-nav-updates"),
                 page: Page::Updates,
-                count: count(updates + store.system_update_count()),
+                count: count(updates + store.system_update_count() + store.firmware_update_count()),
                 mark: None,
                 dot: false,
             },
@@ -152,6 +152,17 @@ impl Emporio {
                 count: count(store.system_update_count()),
                 mark: Some(store.os_mark()),
                 dot: store.restart_pending().is_some(),
+            });
+        }
+        if store.firmware.available {
+            computer.push(NavItem {
+                icon: "chip",
+                label: emporio_core::fl!("shell-nav-firmware"),
+                page: Page::Firmware,
+                count: None,
+                mark: None,
+                dot: store.firmware_update_count() > 0
+                    || !store.firmware_restart_pending().is_empty(),
             });
         }
         vec![
@@ -426,6 +437,8 @@ impl Emporio {
                     | Page::Permissions(_)
                     | Page::Remotes
                     | Page::System
+                    | Page::Firmware
+                    | Page::FirmwareDevice(_)
             );
         let more = div()
             .id("tab-more")
@@ -668,26 +681,48 @@ impl Emporio {
         )
     }
 
-    /// "The update is installed, restart to use it", until it is put off or done.
+    /// "The update is installed, restart to use it", until it is put off or done: the
+    /// operating system first, else firmware that waits for a restart.
     fn restart_banner(&self, pad: f32, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        /// What "Later" puts away.
+        #[derive(Clone)]
+        enum Later {
+            Os(String),
+            Firmware(String),
+        }
         let store = self.store.read(cx);
-        let version = store
+        let os = store
             .system
             .state
             .as_ref()
             .and_then(|s| match &s.status.state {
                 emporio_core::sysupdate::State::RestartNeeded(v) => Some(v.clone()),
                 _ => None,
-            })?;
-        if store.system.restart_later.as_deref() == Some(version.as_str()) {
-            return None;
-        }
-        let os_name = store.os_name();
-        let lead = emporio_core::fl!(
-            "os-restart-lead",
-            name = os_name.as_str(),
-            version = version.as_str()
-        );
+            })
+            .filter(|v| store.system.restart_later.as_deref() != Some(v.as_str()));
+        let (lead, body, later) = if let Some(version) = os {
+            let os_name = store.os_name();
+            (
+                emporio_core::fl!(
+                    "os-restart-lead",
+                    name = os_name.as_str(),
+                    version = version.as_str()
+                ),
+                emporio_core::fl!("os-restart-body"),
+                Later::Os(version),
+            )
+        } else {
+            let names = store.firmware_restart_pending();
+            let key = names.join(", ");
+            if names.is_empty() || store.firmware.restart_later.as_deref() == Some(key.as_str()) {
+                return None;
+            }
+            (
+                emporio_core::fl!("fw-restart-lead", names = key.as_str()),
+                emporio_core::fl!("fw-restart-body"),
+                Later::Firmware(key),
+            )
+        };
         let later = widgets::button(
             "restart-later",
             &emporio_core::fl!("os-restart-later"),
@@ -696,9 +731,12 @@ impl Emporio {
             t,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            let version = version.clone();
+            let later = later.clone();
             this.store.update(cx, |s, cx| {
-                s.system.restart_later = Some(version);
+                match later {
+                    Later::Os(v) => s.system.restart_later = Some(v),
+                    Later::Firmware(k) => s.firmware.restart_later = Some(k),
+                }
                 cx.notify();
             });
         }));
@@ -717,7 +755,7 @@ impl Emporio {
             widgets::banner(
                 Tone::Info,
                 &lead,
-                &emporio_core::fl!("os-restart-body"),
+                &body,
                 vec![later.into_any_element(), now.into_any_element()],
                 pad,
                 t,
@@ -745,7 +783,8 @@ impl Emporio {
             .child(self.top_bar(class, window, t, cx))
             .children(self.status_banner(class, t, cx))
             .child(page)
-            .children(self.restart_dialog(t, cx));
+            .children(self.restart_dialog(t, cx))
+            .children(self.firmware_dialogs(t, cx));
         match class {
             WidthClass::Expanded => div()
                 .flex()

@@ -73,6 +73,10 @@ pub enum Page {
     Queue,
     /// The operating system, as systemd-sysupdate manages it.
     System,
+    /// The firmware of the computer's devices, as fwupd manages it.
+    Firmware,
+    /// One device of the Firmware page, by fwupd's device id.
+    FirmwareDevice(String),
     /// The user's Flathub bookmarks.
     Bookmarks,
     /// Sign-in, or the signed-in Flathub account.
@@ -124,6 +128,8 @@ pub struct Emporio {
     pub more_open: bool,
     /// The System page's menus and the restart dialog.
     pub system_ui: crate::system::SystemUi,
+    /// The Firmware pages' tab, menus and confirmations.
+    pub firmware_ui: crate::firmware::FirmwareUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,6 +157,15 @@ impl Emporio {
                 // The OS has no update system any more.
                 // (Only once known: a page opened from a notification at startup waits for it.)
                 if store.read(cx).system.absent() && this.stack.contains(&Page::System) {
+                    this.stack = vec![Page::Explore];
+                }
+                // fwupd went away.
+                if store.read(cx).firmware.absent()
+                    && this
+                        .stack
+                        .iter()
+                        .any(|p| matches!(p, Page::Firmware | Page::FirmwareDevice(_)))
+                {
                     this.stack = vec![Page::Explore];
                 }
                 cx.notify();
@@ -204,6 +219,7 @@ impl Emporio {
             explore: Default::default(),
             more_open: false,
             system_ui: Default::default(),
+            firmware_ui: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -278,11 +294,23 @@ impl Emporio {
     pub fn open_reference(&mut self, reference: &str, cx: &mut Context<Self>) {
         match flatpakref::parse_target(reference) {
             Target::App(id) => self.open_external(&id, cx),
-            Target::Ref(source) => self.open_flatpakref(source, cx),
+            Target::Ref(source) => self.open_file(source, cx),
         }
     }
 
-    /// Asks for a `.flatpakref` or `.flatpak` bundle and opens its app page.
+    /// Opens a file: a firmware `.cab` asks what to install it on, anything else is a
+    /// flatpakref or bundle and shows its app page.
+    fn open_file(&mut self, source: Source, cx: &mut Context<Self>) {
+        match source {
+            Source::Path(path) if crate::firmware::is_firmware_file(&path) => {
+                self.store
+                    .update(cx, |s, cx| s.inspect_firmware_file(path, cx));
+            }
+            source => self.open_flatpakref(source, cx),
+        }
+    }
+
+    /// Asks for a `.flatpakref`, `.flatpak` bundle or firmware `.cab` and opens it.
     pub fn choose_file_to_open(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -309,22 +337,23 @@ impl Emporio {
                 _ => None,
             };
             if let Some(path) = path {
-                this.update(cx, |this, cx| this.open_flatpakref(Source::Path(path), cx))
+                this.update(cx, |this, cx| this.open_file(Source::Path(path), cx))
                     .ok();
             }
         })
         .detach();
     }
 
-    /// Opens the first dropped `.flatpakref` or `.flatpak` file.
+    /// Opens the first dropped `.flatpakref`, `.flatpak` or firmware `.cab` file.
     fn open_dropped(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
         let file = dropped.paths().iter().find(|p| {
-            p.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("flatpakref") || e.eq_ignore_ascii_case("flatpak")
-            })
+            crate::firmware::is_firmware_file(p)
+                || p.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("flatpakref") || e.eq_ignore_ascii_case("flatpak")
+                })
         });
         match file {
-            Some(path) => self.open_flatpakref(Source::Path(path.clone()), cx),
+            Some(path) => self.open_file(Source::Path(path.clone()), cx),
             None => self.store.update(cx, |s, cx| {
                 s.notice = Some(emporio_core::fl!("shell-drop-file"));
                 cx.notify();
@@ -427,6 +456,8 @@ impl Render for Emporio {
             Page::Updates => self.render_updates(window, &t, cx),
             Page::Queue => self.render_queue(window, &t, cx),
             Page::System => self.render_system(window, &t, cx),
+            Page::Firmware => self.render_firmware(window, &t, cx),
+            Page::FirmwareDevice(id) => self.render_firmware_device(&id, window, &t, cx),
             Page::Bookmarks => self.render_bookmarks(window, &t, cx),
             Page::Account => self.render_account(window, &t, cx),
             Page::Permissions(target) => self.render_permissions(&target, window, &t, cx),

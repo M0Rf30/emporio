@@ -30,11 +30,15 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
   disk or on offer, optional features, system extensions and when the next automatic check
   runs. Updates download and install through the same queue as apps, then a banner offers
   the restart. Installing an older version and freeing up space ask for an administrator.
+- Firmware updates through fwupd, a GNOME Firmware equivalent: every device with its
+  versions, the releases on offer with their notes, host security (HSI) and the update
+  history, the firmware repositories (LVFS and others), and installing a `.cab` file. Updates
+  run in the same queue as apps, with the confirmations and messages fwupd asks for.
 
 ## Waybar
 
 `emporio --status` prints one JSON line with the number of pending updates, apps and OS
-together, for a Waybar `custom` module:
+together with firmware, for a Waybar `custom` module:
 
 ```jsonc
 "custom/updates": {
@@ -42,13 +46,14 @@ together, for a Waybar `custom` module:
   "return-type": "json",
   "interval": 3600,
   "format": "{icon} {}",
-  "format-icons": { "updates": "↑", "system": "⇪", "restart": "⟳", "none": "✓" },
+  "format-icons": { "updates": "↑", "system": "⇪", "firmware": "⌁", "restart": "⟳", "none": "✓" },
   "on-click": "emporio"
 }
 ```
 
-`class` and `alt` are `updates`, `system` (an OS update is waiting), `restart` (an installed
-OS update needs a restart) or `none`; the tooltip lists what is pending.
+`class` and `alt` are `updates`, `system` (an OS update is waiting), `firmware` (only device
+firmware is waiting), `restart` (an installed OS update needs a restart) or `none`; the
+tooltip lists what is pending.
 
 ## Install
 
