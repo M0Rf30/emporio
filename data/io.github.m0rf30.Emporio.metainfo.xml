@@ -60,6 +60,19 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.4.2" date="2026-12-10">
+      <description>
+        <p>Uninstall with data, and fixes.</p>
+        <ul>
+          <li>Uninstalling can also delete the app's settings and data</li>
+          <li>The uninstall, restart and firmware dialogs show again</li>
+          <li>Apps from OCI repositories no longer stay listed as updatable</li>
+          <li>Apps opened from the store keep your language, and failed launches are reported</li>
+          <li>The safety rating catches more sandbox escapes</li>
+          <li>Notifications for apps, the system and firmware no longer replace each other</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-10">
       <description>
         <p>Built on the official GPUI, with security and reliability fixes.</p>

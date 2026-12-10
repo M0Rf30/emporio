@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "emporio-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-io",
  "flate2",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "emporio-gpui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "emporio-core",
  "futures",
