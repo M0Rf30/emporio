@@ -5,6 +5,10 @@
 //! `flatpak` prints each new operation as `Installing 2/3…` and each progress tick as its own
 //! line ending in `NN%` (optionally followed by a speed), which we parse into [`Event`]s.
 //! Inside a Flatpak sandbox the command goes through `flatpak-spawn --host`.
+//!
+//! The operations on the OS itself ([`Op::SystemUpdate`], [`Op::SystemVacuum`],
+//! [`Op::SystemFeature`]) run through systemd-sysupdated instead (see [`crate::sysupdate`]) and
+//! report the same [`Event`]s.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -15,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::install::installations;
+use crate::sysupdate::{self, Client, Target};
 use crate::{Error, RefKind, Result, Scope, Update};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +86,25 @@ pub enum Op {
         scope: Scope,
         enable: bool,
     },
+    /// Updates the OS image of `target` through systemd-sysupdated. `download` fetches the
+    /// update (`Acquire`), `install` puts a downloaded one in place (`Install`): both for a
+    /// fresh update, `install` alone for one that is already downloaded. `version` names a
+    /// specific version (repairing an incomplete one, say), which needs administrator rights.
+    SystemUpdate {
+        target: Target,
+        version: Option<String>,
+        download: bool,
+        install: bool,
+    },
+    /// Deletes the old installed versions of `target` (`Vacuum`).
+    SystemVacuum { target: Target },
+    /// Enables or disables an optional feature of `target`; `None` resets it to the
+    /// distribution's default.
+    SystemFeature {
+        target: Target,
+        feature: String,
+        enabled: Option<bool>,
+    },
 }
 
 /// Flathub's repository file, for "Add Flathub".
@@ -121,13 +145,21 @@ pub enum Event {
     Finished(std::result::Result<(), String>),
 }
 
+/// What runs the operation.
+enum Backend {
+    /// A `flatpak` process, killed to cancel.
+    Process(Mutex<Child>),
+    /// A thread driving a sysupdated job; it sees `cancelled` and cancels the job.
+    SystemJob,
+}
+
 struct Shared {
-    child: Mutex<Child>,
+    backend: Backend,
     cancelled: AtomicBool,
 }
 
-/// A running `flatpak` process. Iterating blocks for the next event and ends after
-/// [`Event::Finished`].
+/// A running operation: a `flatpak` process or a systemd-sysupdate job. Iterating blocks for
+/// the next event and ends after [`Event::Finished`].
 pub struct Running {
     events: Receiver<Event>,
     shared: Arc<Shared>,
@@ -135,7 +167,7 @@ pub struct Running {
     finished: bool,
 }
 
-/// Kills the process from another thread.
+/// Cancels the operation from another thread: kills the process, or cancels the job.
 #[derive(Clone)]
 pub struct Canceller {
     shared: Arc<Shared>,
@@ -144,13 +176,10 @@ pub struct Canceller {
 impl Canceller {
     pub fn cancel(&self) {
         self.shared.cancelled.store(true, Ordering::SeqCst);
-        // Already exited is fine: there is nothing left to kill.
-        let _ = self
-            .shared
-            .child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .kill();
+        if let Backend::Process(child) = &self.shared.backend {
+            // Already exited is fine: there is nothing left to kill.
+            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        }
     }
 }
 
@@ -166,12 +195,14 @@ impl Running {
         if self.shared.cancelled.load(Ordering::SeqCst) {
             return Event::Finished(Err("Cancelled".to_string()));
         }
-        let status = self
-            .shared
-            .child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait();
+        let child = match &self.shared.backend {
+            Backend::Process(child) => child,
+            // The thread sends its own `Finished`; getting here means it died without one.
+            Backend::SystemJob => {
+                return Event::Finished(Err(crate::fl!("core-sysupdate-lost")));
+            }
+        };
+        let status = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
         Event::Finished(match status {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(self
@@ -204,10 +235,14 @@ impl Iterator for Running {
         // Both pipe readers hang up when the process closes its output.
         match self.events.recv() {
             Ok(event) => {
-                if let Event::Log(line) = &event
-                    && let Some(message) = error_message(line)
-                {
-                    self.last_error = Some(message.to_string());
+                match &event {
+                    Event::Log(line) => {
+                        if let Some(message) = error_message(line) {
+                            self.last_error = Some(message.to_string());
+                        }
+                    }
+                    Event::Finished(_) => self.finished = true,
+                    _ => {}
                 }
                 Some(event)
             }
@@ -365,6 +400,9 @@ fn argv(op: &Op) -> Vec<String> {
             "--".into(),
             name.clone(),
         ],
+        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
+            unreachable!("system operations do not run flatpak")
+        }
     }
 }
 
@@ -389,7 +427,41 @@ fn pump(reader: impl Read, events: Sender<Event>) {
     }
 }
 
+/// Starts `op`: a `flatpak` process, or for the system operations a thread talking to
+/// systemd-sysupdated.
 pub fn spawn(op: &Op) -> Result<Running> {
+    match op {
+        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
+            let client = Client::system()?
+                .ok_or_else(|| Error::SysUpdate(crate::fl!("core-sysupdate-unavailable")))?;
+            Ok(spawn_system(client, op))
+        }
+        _ => spawn_flatpak(op),
+    }
+}
+
+/// Runs a system operation on its own thread; its events arrive through the [`Running`].
+pub(crate) fn spawn_system(client: Client, op: &Op) -> Running {
+    let (tx, events) = channel();
+    let shared = Arc::new(Shared {
+        backend: Backend::SystemJob,
+        cancelled: AtomicBool::new(false),
+    });
+    let op = op.clone();
+    let worker = shared.clone();
+    thread::spawn(move || {
+        let result = sysupdate::run(&client, &op, &tx, &worker.cancelled);
+        let _ = tx.send(Event::Finished(result));
+    });
+    Running {
+        events,
+        shared,
+        last_error: None,
+        finished: false,
+    }
+}
+
+fn spawn_flatpak(op: &Op) -> Result<Running> {
     let mut child = flatpak_command(&argv(op), true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -407,7 +479,7 @@ pub fn spawn(op: &Op) -> Result<Running> {
     Ok(Running {
         events,
         shared: Arc::new(Shared {
-            child: Mutex::new(child),
+            backend: Backend::Process(Mutex::new(child)),
             cancelled: AtomicBool::new(false),
         }),
         last_error: None,
