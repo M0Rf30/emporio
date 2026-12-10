@@ -753,8 +753,9 @@ impl Builder {
     }
 }
 
-/// Flattens an HTML description (as served by the Flathub API) into blocks.
-pub(crate) fn description_blocks(html: &str) -> Vec<Block> {
+/// Flattens an HTML or AppStream description (`<p>`, `<ul>`, `<ol>`, `<li>`) into blocks; also
+/// the notes of a firmware release.
+pub fn description_blocks(html: &str) -> Vec<Block> {
     let xml = format!(
         "<components><component type=\"desktop-application\"><id>x</id>\
          <description>{html}</description></component></components>"
