@@ -8,7 +8,8 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use emporio_core::{
     App, Block, Icon,
-    appstream::BEST_MATCH,
+    appstream::{BEST_MATCH, Catalog},
+    config::Distribution,
     flathub::{Collection, Hit},
 };
 use gpui::{
@@ -223,6 +224,99 @@ pub struct ExploreState {
     active: bool,
     shelf: ScrollHandle,
     all_categories: bool,
+    /// What the catalog scans of the offline fallbacks found.
+    newest: Newest,
+    /// The search page's hits.
+    search: Option<SearchCache>,
+}
+
+impl ExploreState {
+    /// The window gained or lost the focus.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+}
+
+/// The search hits of one query against one catalog, blocklist and set of local apps; kept
+/// so that repainting (the caret blinks, jobs progress) does not search again.
+struct SearchCache {
+    query: String,
+    catalog: Arc<Catalog>,
+    dist: Arc<Distribution>,
+    local_rev: u64,
+    hits: Rc<Vec<(u32, Card)>>,
+}
+
+/// The newest releases of the catalog, found once per catalog, blocklist and day rather than
+/// on every paint.
+#[derive(Default)]
+struct Newest {
+    key: Option<(Arc<Catalog>, Arc<Distribution>, i64)>,
+    /// The rows of New and updated while Flathub is unreachable.
+    rows: Option<Vec<NewRow>>,
+    /// The newest release with screenshots: the hero when Flathub said nothing.
+    hero: Option<Option<String>>,
+}
+
+impl Newest {
+    fn fresh(&mut self, store: &Store, now: i64) {
+        let day = now.div_euclid(86_400);
+        let current = self.key.as_ref().is_some_and(|(catalog, dist, d)| {
+            Arc::ptr_eq(catalog, &store.catalog) && Arc::ptr_eq(dist, &store.dist) && *d == day
+        });
+        if !current {
+            *self = Newest {
+                key: Some((store.catalog.clone(), store.dist.clone(), day)),
+                ..Newest::default()
+            };
+        }
+    }
+
+    /// The catalog's newest releases: what New and updated shows while Flathub is
+    /// unreachable.
+    fn rows(&mut self, store: &Store, n: usize, now: i64) -> Vec<NewRow> {
+        self.fresh(store, now);
+        self.rows
+            .get_or_insert_with(|| {
+                let mut apps: Vec<(i64, &App)> = store
+                    .catalog
+                    .apps()
+                    .iter()
+                    .filter(|a| store.visible(&a.id))
+                    .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
+                    .collect();
+                apps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+                apps.into_iter()
+                    .take(n)
+                    .map(|(_, app)| {
+                        let (version, date) = latest_release(store, &app.id, now);
+                        NewRow {
+                            card: Card::from(app),
+                            version,
+                            date,
+                        }
+                    })
+                    .collect()
+            })
+            .clone()
+    }
+
+    /// The id of the newest release the catalog has screenshots of.
+    fn hero(&mut self, store: &Store, now: i64) -> Option<String> {
+        self.fresh(store, now);
+        self.hero
+            .get_or_insert_with(|| {
+                store
+                    .catalog
+                    .apps()
+                    .iter()
+                    .filter(|a| store.visible(&a.id) && !a.screenshots.is_empty())
+                    .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
+                    .max_by_key(|(ts, _)| *ts)
+                    .map(|(_, app)| app.id.clone())
+            })
+            .clone()
+    }
 }
 
 /// How a row of [`Emporio::app_row`] looks.
@@ -276,6 +370,7 @@ struct ShelfCard {
 }
 
 /// A New and updated row.
+#[derive(Clone)]
 struct NewRow {
     card: Card,
     version: Option<String>,
@@ -319,29 +414,6 @@ fn latest_release(store: &Store, id: &str, now: i64) -> (Option<String>, Option<
         Some(release.version.clone()).filter(|v| !v.is_empty()),
         release.timestamp.and_then(|t| short_date(t, now)),
     )
-}
-
-/// The catalog's newest releases: what New and updated shows while Flathub is unreachable.
-fn newest_in_catalog(store: &Store, n: usize, now: i64) -> Vec<NewRow> {
-    let mut apps: Vec<(i64, &App)> = store
-        .catalog
-        .apps()
-        .iter()
-        .filter(|a| store.visible(&a.id))
-        .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
-        .collect();
-    apps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    apps.into_iter()
-        .take(n)
-        .map(|(_, app)| {
-            let (version, date) = latest_release(store, &app.id, now);
-            NewRow {
-                card: Card::from(app),
-                version,
-                date,
-            }
-        })
-        .collect()
 }
 
 impl Emporio {
@@ -641,7 +713,6 @@ impl Emporio {
     ) -> AnyElement {
         let class = WidthClass::of(window);
         let pad = class.page_pad();
-        self.explore.active = window.is_window_active();
         let offline = self
             .store
             .read(cx)
@@ -768,15 +839,8 @@ impl Emporio {
                     .any(|s| matches!(s.hits, Load::Loading))
                 {
                     // Flathub said nothing: the newest release the catalog has screenshots of.
-                    let newest = store
-                        .catalog
-                        .apps()
-                        .iter()
-                        .filter(|a| store.visible(&a.id) && !a.screenshots.is_empty())
-                        .filter_map(|a| Some((a.releases.first()?.timestamp?, a)))
-                        .max_by_key(|(ts, _)| *ts);
-                    if let Some((_, app)) = newest {
-                        ids.push(app.id.clone());
+                    if let Some(id) = self.explore.newest.hero(store, now()) {
+                        ids.push(id);
                         kicker = Some(emporio_core::fl!("explore-latest-release"));
                     }
                 }
@@ -1416,7 +1480,7 @@ impl Emporio {
             let store = self.store.read(cx);
             match collection_cards(store, Collection::RecentlyUpdated) {
                 Load::Loading => (None, false),
-                Load::Failed(_) => (Some(newest_in_catalog(store, NEW_ROWS, now)), true),
+                Load::Failed(_) => (Some(self.explore.newest.rows(store, NEW_ROWS, now)), true),
                 Load::Ready(cards) => (
                     Some(
                         cards
@@ -1861,13 +1925,29 @@ impl Emporio {
         let query = self.query(cx);
         let (hits, loading) = {
             let store = self.store.read(cx);
-            let hits: Vec<(u32, Card)> = store
-                .search(&query, SEARCH_LIMIT)
-                .into_iter()
-                .filter(|(_, a)| store.visible(&a.id))
-                .map(|(score, a)| (score, Card::from(a)))
-                .collect();
-            (hits, store.catalog_loading)
+            let current = self.explore.search.as_ref().is_some_and(|c| {
+                c.query == query
+                    && Arc::ptr_eq(&c.catalog, &store.catalog)
+                    && Arc::ptr_eq(&c.dist, &store.dist)
+                    && c.local_rev == store.lists_rev
+            });
+            if !current {
+                let hits = store
+                    .search(&query, SEARCH_LIMIT)
+                    .into_iter()
+                    .filter(|(_, a)| store.visible(&a.id))
+                    .map(|(score, a)| (score, Card::from(a)))
+                    .collect();
+                self.explore.search = Some(SearchCache {
+                    query: query.clone(),
+                    catalog: store.catalog.clone(),
+                    dist: store.dist.clone(),
+                    local_rev: store.lists_rev,
+                    hits: Rc::new(hits),
+                });
+            }
+            let cached = self.explore.search.as_ref().expect("filled just above");
+            (cached.hits.clone(), store.catalog_loading)
         };
         let title = emporio_core::fl!("explore-results-for", query = query.clone());
         if hits.is_empty() {
@@ -1903,14 +1983,14 @@ impl Emporio {
         let mut items: Vec<Item> = Vec::with_capacity(total + 2);
         // The groups only mean something when both exist.
         let grouped = best > 0 && best < total;
-        for (i, (_, card)) in hits.into_iter().enumerate() {
+        for (i, (_, card)) in hits.iter().enumerate() {
             if grouped && i == 0 {
                 items.push(Item::Heading(emporio_core::fl!("explore-best-match")));
             }
             if grouped && i == best {
                 items.push(Item::Heading(emporio_core::fl!("explore-apps")));
             }
-            items.push(Item::App(card, None));
+            items.push(Item::App(card.clone(), None));
         }
         let title = self.list_title(&title, Some(count), pad, t);
         let list = self.rows_list("search", items, pad, cx);

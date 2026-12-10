@@ -783,8 +783,28 @@ pub fn parse_feed(text: &str, base: &Path, env: &Environment) -> Result<Vec<Arti
 }
 
 /// Reads and parses a feed. Blocking.
+///
+/// A feed fetched from the network is not trusted: its articles and images may only be
+/// `http(s)` URLs, never local files (`file://`, absolute or `../` paths).
 pub fn load_feed(feed: &Location, base: &Path, env: &Environment) -> Result<Vec<Article>> {
-    parse_feed(&feed.read_text()?, base, env)
+    let mut articles = parse_feed(&feed.read_text()?, base, env)?;
+    if matches!(feed, Location::Url(_)) {
+        restrict_to_web(&mut articles);
+    }
+    Ok(articles)
+}
+
+fn restrict_to_web(articles: &mut [Article]) {
+    let web = |l: &mut Option<Location>| {
+        if !matches!(l, Some(Location::Url(u)) if u.starts_with("https://") || u.starts_with("http://"))
+        {
+            *l = None;
+        }
+    };
+    for a in articles {
+        web(&mut a.image);
+        web(&mut a.uri);
+    }
 }
 
 #[cfg(test)]
@@ -1214,5 +1234,25 @@ rows:
         assert_eq!(titles, ["A", "B"]);
         assert_eq!(curated.errors.len(), 2);
         assert_eq!(curated.local_files, [dir.join("pic.png")]);
+    }
+
+    #[test]
+    fn remote_feeds_cannot_reach_local_files() {
+        let feed = "- title: A\n  image: file:///etc/passwd\n  uri: ../../secret.md\n- title: B\n  image: https://e.org/i.png\n  uri: ftp://e.org/x\n- title: C\n  uri: http://e.org/c.md\n";
+        let mut articles = parse_feed(feed, Path::new("/feeds"), &env()).unwrap();
+        restrict_to_web(&mut articles);
+        assert_eq!(
+            (articles[0].image.clone(), articles[0].uri.clone()),
+            (None, None)
+        );
+        assert_eq!(
+            articles[1].image,
+            Some(Location::Url("https://e.org/i.png".into()))
+        );
+        assert_eq!(articles[1].uri, None);
+        assert_eq!(
+            articles[2].uri,
+            Some(Location::Url("http://e.org/c.md".into()))
+        );
     }
 }

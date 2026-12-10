@@ -86,7 +86,15 @@ fn with_window(
                             .ok();
                     }
                 }
-                Err(e) => log::error!("could not open the window: {e}"),
+                Err(e) => {
+                    log::error!("could not open the window: {e}");
+                    if !stays_running(cx) {
+                        // Not a service: without a window there is nothing to run. Exiting
+                        // releases the D-Bus name instead of leaving a headless owner.
+                        eprintln!("emporio: could not open the window: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
         });
     })
@@ -106,21 +114,22 @@ pub fn dispatch(command: Command, cx: &mut App) {
     }
 }
 
-/// Quits when the last window closed, unless the process is meant to stay: it was started
-/// with `--no-window`, or the configuration says `run-in-background`.
-pub fn window_closed(cx: &mut App) {
-    if !cx.windows().is_empty() {
-        return;
-    }
-    let background = cx.global::<Background>().0
+/// Whether the process is meant to stay without a window: it was started with
+/// `--no-window`, or the configuration says `run-in-background`.
+fn stays_running(cx: &App) -> bool {
+    cx.global::<Background>().0
         || cx
             .global::<AppStore>()
             .0
             .read(cx)
             .dist
             .config
-            .run_in_background;
-    if !background {
+            .run_in_background
+}
+
+/// Quits when the last window closed, unless the process is meant to stay.
+pub fn window_closed(cx: &mut App) {
+    if cx.windows().is_empty() && !stays_running(cx) {
         cx.quit();
     }
 }

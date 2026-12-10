@@ -11,8 +11,9 @@ sdk: org.freedesktop.Sdk
 command: emporio
 
 finish-args:
-  # Window system: gpui renders through Vulkan on Wayland (its X11 backend is not built).
+  # Window system: gpui renders through Vulkan on Wayland, or on X11 (XWayland included).
   - --socket=wayland
+  - --socket=fallback-x11
   - --share=ipc
   - --device=dri
   # Flathub API, appstream icons and screenshots, .flatpakref downloads.
@@ -56,10 +57,10 @@ modules:
       - install -Dm644 LICENSE-MIT LICENSE-APACHE -t /app/share/licenses/io.github.m0rf30.Emporio
     sources:
       - type: archive
-        url: https://github.com/M0Rf30/emporio/releases/download/0.2.1/emporio-0.2.1-x86_64-unknown-linux-gnu.tar.gz
-        sha256: 6df7c58bc97a5fb7e62d4a7db3c5a6be4d605886a7037c51515da916efd60673
+        url: https://github.com/M0Rf30/emporio/releases/download/0.4.0/emporio-0.4.0-x86_64-unknown-linux-gnu.tar.gz
+        sha256: f5653193200390f157e6754d39538532decfaa913b63d4b4f79a98e3bff0832e
         only-arches: [x86_64]
       - type: archive
-        url: https://github.com/M0Rf30/emporio/releases/download/0.2.1/emporio-0.2.1-aarch64-unknown-linux-gnu.tar.gz
-        sha256: fed2925b2e615807fe44f53cf5f52bd847cadb0c24310273d8e9e2abfdc59912
+        url: https://github.com/M0Rf30/emporio/releases/download/0.4.0/emporio-0.4.0-aarch64-unknown-linux-gnu.tar.gz
+        sha256: bdccea66fe0af35088d33fc9e149069d649a732af3ea487e9e32908dfaf04931
         only-arches: [aarch64]

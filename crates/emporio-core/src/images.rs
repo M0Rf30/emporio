@@ -19,6 +19,14 @@ pub(crate) fn cache_dir() -> PathBuf {
     base.join("emporio")
 }
 
+/// One image at most: a hostile URL cannot fill the disk.
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+/// The cache is trimmed to [`CACHE_TARGET_BYTES`] when it grows past this.
+const CACHE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+const CACHE_TARGET_BYTES: u64 = 192 * 1024 * 1024;
+/// Downloads between two size checks of the cache directory.
+const TRIM_EVERY: u64 = 16;
+
 #[derive(Clone)]
 pub struct ImageCache {
     dir: PathBuf,
@@ -80,18 +88,54 @@ impl ImageCache {
         ));
         let download = || -> Result<()> {
             let mut body = self.agent.get(url).call().map_err(http_error)?.into_body();
-            io::copy(&mut body.as_reader(), &mut File::create(&tmp)?)?;
+            let mut reader = body.with_config().limit(MAX_IMAGE_BYTES).reader();
+            io::copy(&mut reader, &mut File::create(&tmp)?)?;
             Ok(fs::rename(&tmp, &path)?)
         };
         download().inspect_err(|_| {
             let _ = fs::remove_file(&tmp);
         })?;
+        static DOWNLOADS: AtomicU64 = AtomicU64::new(0);
+        if DOWNLOADS
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(TRIM_EVERY)
+        {
+            trim(&self.dir, CACHE_LIMIT_BYTES, CACHE_TARGET_BYTES);
+        }
         Ok(path)
     }
 
     /// The cached file for `url` if present; never touches the network.
     pub fn cached(&self, url: &str) -> Option<PathBuf> {
         Some(self.dir.join(file_name(url))).filter(|path| path.is_file())
+    }
+}
+
+/// Deletes the oldest files of `dir` until it holds at most `target` bytes, if it holds more
+/// than `limit`. Best effort: unreadable entries are skipped.
+fn trim(dir: &std::path::Path, limit: u64, target: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((meta.modified().ok()?, meta.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= limit {
+        return;
+    }
+    files.sort();
+    for (_, len, path) in files {
+        if total <= target {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
     }
 }
 
@@ -125,5 +169,27 @@ mod tests {
             ..ImageCache::new()
         };
         assert_eq!(cache.cached("https://example.org/a.png"), None);
+    }
+
+    #[test]
+    fn trim_removes_the_oldest_files_first() {
+        let dir = std::env::temp_dir().join(format!("emporio-trim-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let t0 = std::time::SystemTime::now() - Duration::from_secs(100);
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            let f = File::create(dir.join(name)).unwrap();
+            f.set_len(10).unwrap();
+            f.set_modified(t0 + Duration::from_secs(i as u64)).unwrap();
+        }
+        trim(&dir, 100, 0); // under the limit: untouched
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        trim(&dir, 20, 10);
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, ["c"]);
     }
 }

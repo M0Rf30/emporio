@@ -284,8 +284,8 @@ impl Canceller {
         self.shared.cancel()
     }
 
-    /// Whether [`Canceller::cancel`] still works. Only a firmware job loses that, when it starts
-    /// writing to the device: ask again after each [`Event`], and hide Cancel when it says no.
+    /// Whether [`Canceller::cancel`] still works. A firmware job loses that when it starts
+    /// writing to the device, and system vacuum and feature jobs never have it: ask again after each [`Event`], and hide Cancel when it says no.
     pub fn cancellable(&self) -> bool {
         self.shared.phase.load(Ordering::SeqCst) != COMMITTED
     }
@@ -306,6 +306,10 @@ impl Running {
     fn finish(&mut self) -> Event {
         self.finished = true;
         if self.shared.cancelled.load(Ordering::SeqCst) {
+            // The process was killed by `cancel`; reap it (returns at once) so no zombie stays.
+            if let Backend::Process(child) = &self.shared.backend {
+                let _ = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
+            }
             return Event::Finished(Err("Cancelled".to_string()));
         }
         let child = match &self.shared.backend {
@@ -420,6 +424,7 @@ fn argv(op: &Op) -> Vec<String> {
                 "install".into(),
                 "-y".into(),
                 scope_flag(*scope).into(),
+                "--".into(),
                 remote.clone(),
                 format!("{id}//{branch}"),
             ]
@@ -435,13 +440,17 @@ fn argv(op: &Op) -> Vec<String> {
                 "install".into(),
                 "-y".into(),
                 scope_flag(*scope).into(),
+                "--".into(),
                 remote.clone(),
                 format!("runtime/{id}/{arch}/{branch}"),
             ]
         }
         Op::Update { ids, scope } => {
             let mut args = vec!["update".to_string(), "-y".into(), scope_flag(*scope).into()];
-            args.extend(ids.iter().cloned());
+            if !ids.is_empty() {
+                args.push("--".into());
+                args.extend(ids.iter().cloned());
+            }
             args
         }
         Op::InstallRef { file, scope, .. } => {
@@ -473,6 +482,7 @@ fn argv(op: &Op) -> Vec<String> {
                 "-y".into(),
                 "--reinstall".into(),
                 scope_flag(*scope).into(),
+                "--".into(),
                 remote.clone(),
                 format!("{id}//{branch}"),
             ]
@@ -482,6 +492,7 @@ fn argv(op: &Op) -> Vec<String> {
                 "uninstall".into(),
                 "-y".into(),
                 scope_flag(*scope).into(),
+                "--".into(),
                 format!("{id}//{branch}"),
             ]
         }
@@ -590,6 +601,10 @@ pub(crate) fn spawn_firmware(client: fwupd::Client, op: &Op) -> Running {
 pub(crate) fn spawn_system(client: Client, op: &Op) -> Running {
     let (tx, events) = channel();
     let shared = Arc::new(Shared::new(Backend::SystemJob));
+    // Vacuum and feature changes are single D-Bus calls with no cancel path.
+    if !matches!(op, Op::SystemUpdate { .. }) {
+        shared.phase.store(COMMITTED, Ordering::SeqCst);
+    }
     let op = op.clone();
     let worker = shared.clone();
     thread::spawn(move || {
@@ -816,6 +831,7 @@ pub fn launch(id: &str, scope: Scope) -> Result<()> {
     let args = [
         "run".to_string(),
         scope_flag(scope).to_string(),
+        "--".to_string(),
         id.to_string(),
     ];
     let mut child = flatpak_command(&args, false)
@@ -1057,6 +1073,7 @@ mod tests {
                 "install",
                 "-y",
                 "--user",
+                "--",
                 "flathub",
                 "org.gimp.GIMP//stable"
             ]
@@ -1092,6 +1109,7 @@ mod tests {
                 "-y",
                 "--reinstall",
                 "--system",
+                "--",
                 "flathub",
                 "io.github.m0rf30.Orf//stable"
             ]
@@ -1109,6 +1127,7 @@ mod tests {
                 "install",
                 "-y",
                 "--system",
+                "--",
                 "flathub",
                 "runtime/org.gimp.GIMP.Plugin.X/x86_64/3"
             ]
@@ -1125,7 +1144,7 @@ mod tests {
                 ids: vec!["a".into(), "b".into()],
                 scope: Scope::User
             }),
-            ["update", "-y", "--user", "a", "b"]
+            ["update", "-y", "--user", "--", "a", "b"]
         );
         let uninstall = Op::Uninstall {
             id: "org.x.App".into(),
@@ -1134,7 +1153,7 @@ mod tests {
         };
         assert_eq!(
             argv(&uninstall),
-            ["uninstall", "-y", "--system", "org.x.App//beta"]
+            ["uninstall", "-y", "--system", "--", "org.x.App//beta"]
         );
     }
 

@@ -2,7 +2,10 @@
 //! update [`State`], the other targets (system extensions, ...), and the queue jobs that
 //! change them. Every D-Bus read runs on the background executor.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use emporio_core::{
     sysupdate::{
@@ -64,7 +67,7 @@ pub enum SystemAction {
 /// Everything the store keeps about the operating system.
 #[derive(Default)]
 pub struct SystemSlot {
-    pub state: Option<SystemState>,
+    pub state: Option<Arc<SystemState>>,
     /// sysupdated is there and has a host target: the sidebar entry and the page exist.
     pub available: bool,
     pub loading: bool,
@@ -279,7 +282,7 @@ impl Store {
         self.system
             .state
             .as_ref()
-            .map(crate::system::OsMark::of)
+            .map(|s| crate::system::OsMark::of(s))
             .unwrap_or_default()
     }
 
@@ -592,7 +595,7 @@ impl Store {
                 self.system.error = None;
                 self.notify_system(&state);
                 let targets: Vec<Target> = state.others.iter().map(|c| c.target.clone()).collect();
-                self.system.state = Some(*state);
+                self.system.state = Some(Arc::from(state));
                 if !targets.is_empty() {
                     cx.spawn(async move |this, cx| {
                         let others = cx
@@ -603,7 +606,7 @@ impl Store {
                             if s.system.generation == generation
                                 && let Some(state) = &mut s.system.state
                             {
-                                state.others = others;
+                                Arc::make_mut(state).others = others;
                                 cx.notify();
                             }
                         })

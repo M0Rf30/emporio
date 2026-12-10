@@ -52,6 +52,11 @@ fn busy(this: &Emporio, name: &str, scope: Scope, cx: &Context<Emporio>) -> bool
     })
 }
 
+/// Whether `url` is Flathub's repository, whatever the remote is called.
+pub fn is_flathub_url(url: &str) -> bool {
+    url.contains("dl.flathub.org")
+}
+
 impl Emporio {
     pub fn render_remotes(
         &mut self,
@@ -62,7 +67,11 @@ impl Emporio {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
         let remotes: Vec<Remote> = store.remotes.clone();
-        let has_flathub = remotes.iter().any(|r| r.url.contains("dl.flathub.org"));
+        // A remote named "flathub" that points elsewhere would make `remote-add
+        // --if-not-exists` do nothing, so it hides the button as well.
+        let has_flathub = remotes
+            .iter()
+            .any(|r| is_flathub_url(&r.url) || r.name == "flathub");
         let ready = store.ready;
 
         let mut actions = Vec::new();
@@ -416,7 +425,8 @@ impl Emporio {
         let submit = move |this: &mut Emporio, cx: &mut Context<Emporio>| {
             let source = source_state.read(cx).as_str().trim().to_string();
             let typed = name_state.read(cx).as_str().trim().to_string();
-            if source.is_empty() {
+            // Enter reaches here with the button disabled too.
+            if source.is_empty() || this.blocked(cx).is_some() {
                 return;
             }
             let name = if typed.is_empty() {

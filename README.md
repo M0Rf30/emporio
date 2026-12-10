@@ -19,8 +19,7 @@ modelled on [Bazaar](https://github.com/bazaar-org/bazaar).
   remotes off and on, remove them.
 - Install, update and remove through a queue with progress; Activity keeps the session's
   history, with Retry for failed jobs; launch installed apps.
-- Follows the system's light or dark preference; keyboard shortcuts for every page
-  (`Ctrl+1`…`Ctrl+9`), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
+- Follows the system's light or dark preference; keyboard shortcuts (`Ctrl+1`…`Ctrl+9` open the first nine sidebar entries in order), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
 - Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
   handling, and update notifications.
@@ -82,6 +81,13 @@ sudo just install
 
 ```sh
 cargo run --release -p emporio-gpui        # needs the flatpak CLI on the host
+```
+
+Needs a Wayland or X11 session (gpui renders through Vulkan). The Flatpak manifest in
+`packaging/` repackages the **latest published release**, not your working tree, so it is not
+a way to test local changes; it is for building that release's Flatpak:
+
+```sh
 flatpak-builder --user --install --force-clean build packaging/io.github.m0rf30.Emporio.yml
 ```
 

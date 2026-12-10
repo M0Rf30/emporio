@@ -458,10 +458,14 @@ impl Vault {
                     let _ = fs::remove_file(&self.file);
                     return Ok(());
                 }
-                Err(e) => log::warn!(
-                    "no keyring for the Flathub session, using {}: {e}",
-                    self.file.display()
-                ),
+                Err(e) => {
+                    log::warn!(
+                        "no keyring for the Flathub session, using {}: {e}",
+                        self.file.display()
+                    );
+                    // An older keyring item must not shadow the newer file on the next load.
+                    let _ = Self::keyring_delete();
+                }
             }
         }
         write_private(&self.file, &data)
@@ -582,6 +586,12 @@ impl Account {
                 Ok(None)
             }
             Ok(reply) => {
+                if !reply.ok() {
+                    return Err(Error::Http(crate::fl!(
+                        "core-http-flathub",
+                        detail = reply.message()
+                    )));
+                }
                 let user = parse_user(&reply.body)?;
                 self.update(|saved| saved.user = Some(user.clone()));
                 Ok(Some(user))

@@ -50,6 +50,8 @@ pub struct FirmwareState {
 pub struct DeviceDetail {
     /// Every release the metadata has for the device, newest first.
     pub releases: Vec<Release>,
+    /// The notes of each release, parsed once, in the order of `releases`.
+    pub notes: Vec<Vec<emporio_core::Block>>,
     /// The device with the result of its last update (`GetResults`), when it has one.
     pub results: Option<Device>,
 }
@@ -107,10 +109,26 @@ pub fn install_kind(device: &Device, release: &Release) -> InstallKind {
     }
 }
 
+/// An install that needs no question: a plain update, with no message and nothing that
+/// touches what encrypts the disk.
+pub fn is_plain_install(device: &Device, release: &Release) -> bool {
+    install_kind(device, release) == InstallKind::Update
+        && release.update_message.is_empty()
+        && device.update_message.is_empty()
+        && release.update_image.is_empty()
+        && !device.flags.affects_fde()
+        && !release.flags.is_community()
+}
+
 /// Everything the store keeps about firmware.
 #[derive(Default)]
 pub struct FirmwareSlot {
-    pub state: Option<FirmwareState>,
+    pub state: Option<Arc<FirmwareState>>,
+    /// Every device that has an update, with the release to install, by name. Derived from
+    /// `state` when it is set, so drawing never rebuilds it.
+    updates: Vec<(Device, Release)>,
+    /// Updates waiting for one confirmation: they carry a message, a warning, or go back.
+    pub confirm_all: Vec<(Device, Release)>,
     /// fwupd is there: the sidebar entry and the page exist.
     pub available: bool,
     pub loading: bool,
@@ -278,37 +296,44 @@ pub fn device_tree<'a>(
     rows
 }
 
+/// The release to offer for `device`: the newest one that is not blocked.
+fn offered<'a>(state: &'a FirmwareState, device: &Device) -> Option<&'a Release> {
+    if !device.flags.updatable() || device.flags.end_of_life() {
+        return None;
+    }
+    state
+        .upgrades
+        .get(&device.id)?
+        .iter()
+        .find(|r| !r.flags.blocked())
+}
+
 impl Store {
     /// The release to offer for `device`: the newest one that is not blocked.
     pub fn firmware_offer(&self, device_id: &str) -> Option<&Release> {
         let state = self.firmware.state.as_ref()?;
         let device = state.devices.iter().find(|d| d.id == device_id)?;
-        if !device.flags.updatable() || device.flags.end_of_life() {
-            return None;
-        }
-        state
-            .upgrades
-            .get(device_id)?
-            .iter()
-            .find(|r| !r.flags.blocked())
+        offered(state, device)
     }
 
     /// Every device that has an update, with the release to install, by name.
-    pub fn firmware_updates(&self) -> Vec<(Device, Release)> {
-        let Some(state) = &self.firmware.state else {
-            return Vec::new();
-        };
-        let mut list: Vec<(Device, Release)> = state
-            .devices
-            .iter()
-            .filter_map(|d| Some((d.clone(), self.firmware_offer(&d.id)?.clone())))
-            .collect();
-        list.sort_by_key(|(d, _)| d.name.to_lowercase());
-        list
+    pub fn firmware_updates(&self) -> &[(Device, Release)] {
+        &self.firmware.updates
     }
 
     pub fn firmware_update_count(&self) -> usize {
-        self.firmware_updates().len()
+        self.firmware.updates.len()
+    }
+
+    /// Rebuilds the list of updates from the state that was just read.
+    fn collect_firmware_updates(state: &FirmwareState) -> Vec<(Device, Release)> {
+        let mut list: Vec<(Device, Release)> = state
+            .devices
+            .iter()
+            .filter_map(|d| Some((d.clone(), offered(state, d)?.clone())))
+            .collect();
+        list.sort_by_key(|(d, _)| d.name.to_lowercase());
+        list
     }
 
     /// The names of the devices that need a restart to finish updating.
@@ -416,12 +441,32 @@ impl Store {
     }
 
     /// Queues every update that can be installed now: devices with a problem (a closed lid,
-    /// too little power) are left out, they would refuse.
+    /// too little power) are left out, they would refuse. Plain updates are queued at once;
+    /// those that a single install would ask about (a downgrade, a message, a community
+    /// release, a disk-encryption warning) wait in `firmware.confirm_all` for one
+    /// confirmation that lists them.
     pub fn install_all_firmware(&mut self, cx: &mut Context<Self>) {
-        for (device, release) in self.firmware_updates() {
-            if device.problems.bits() == 0 {
-                self.install_firmware(&device, &release, cx);
+        let mut ask = Vec::new();
+        for (device, release) in self.firmware.updates.clone() {
+            if device.problems.bits() != 0 {
+                continue;
             }
+            if is_plain_install(&device, &release) {
+                self.install_firmware(&device, &release, cx);
+            } else {
+                ask.push((device, release));
+            }
+        }
+        if !ask.is_empty() {
+            self.firmware.confirm_all = ask;
+            cx.notify();
+        }
+    }
+
+    /// Queues what the user confirmed in `firmware.confirm_all`.
+    pub fn confirm_install_all_firmware(&mut self, cx: &mut Context<Self>) {
+        for (device, release) in std::mem::take(&mut self.firmware.confirm_all) {
+            self.install_firmware(&device, &release, cx);
         }
     }
 
@@ -591,6 +636,7 @@ impl Store {
         match read {
             FirmwareRead::Absent => {
                 self.firmware.state = None;
+                self.firmware.updates.clear();
                 self.firmware.available = false;
                 self.firmware.error = None;
             }
@@ -608,7 +654,8 @@ impl Store {
                     None => {}
                 }
                 self.notify_firmware(&state);
-                self.firmware.state = Some(*state);
+                self.firmware.updates = Self::collect_firmware_updates(&state);
+                self.firmware.state = Some(Arc::from(state));
                 self.watch_firmware(cx);
                 let open: Vec<String> = self.firmware.details.keys().cloned().collect();
                 for id in open {
@@ -693,7 +740,15 @@ impl Store {
                         log::debug!("results of {id}: {e}");
                         None
                     });
-                    Ok::<_, String>(DeviceDetail { releases, results })
+                    let notes = releases
+                        .iter()
+                        .map(|r| emporio_core::appstream::description_blocks(&r.description))
+                        .collect();
+                    Ok::<_, String>(DeviceDetail {
+                        releases,
+                        notes,
+                        results,
+                    })
                 })
                 .await;
             this.update(cx, |s, cx| {
@@ -870,6 +925,67 @@ mod tests {
                 ("Self".to_string(), 0)
             ]
         );
+    }
+
+    #[test]
+    fn only_a_plain_update_installs_without_asking() {
+        let dev = device("d", "", "D", DeviceFlags::NONE);
+        let up = |flags| Release {
+            version: "2".into(),
+            flags,
+            ..Release::default()
+        };
+        assert!(is_plain_install(&dev, &up(ReleaseFlags::IS_UPGRADE)));
+        assert!(!is_plain_install(
+            &dev,
+            &up(ReleaseFlags::IS_UPGRADE | ReleaseFlags::IS_COMMUNITY)
+        ));
+        let fde = device("d", "", "D", DeviceFlags::AFFECTS_FDE);
+        assert!(!is_plain_install(&fde, &up(ReleaseFlags::IS_UPGRADE)));
+        let mut message = up(ReleaseFlags::IS_UPGRADE);
+        message.update_message = "Unplug the dock".into();
+        assert!(!is_plain_install(&dev, &message));
+        let downgrade = up(ReleaseFlags::IS_DOWNGRADE);
+        assert!(!is_plain_install(&dev, &downgrade));
+    }
+
+    #[test]
+    fn updates_list_skips_blocked_and_end_of_life_and_sorts_by_name() {
+        let updatable = DeviceFlags::UPDATABLE;
+        let state = FirmwareState {
+            devices: vec![
+                device("z", "", "zeta", updatable),
+                device("a", "", "Alpha", updatable),
+                device("e", "", "Old", updatable | DeviceFlags::END_OF_LIFE),
+                device("n", "", "Fixed", DeviceFlags::NONE),
+            ],
+            upgrades: ["z", "a", "e", "n"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id.to_string(),
+                        vec![
+                            Release {
+                                version: "blocked".into(),
+                                flags: ReleaseFlags::BLOCKED_VERSION,
+                                ..Release::default()
+                            },
+                            Release {
+                                version: "2".into(),
+                                ..Release::default()
+                            },
+                        ],
+                    )
+                })
+                .collect(),
+            ..FirmwareState::default()
+        };
+        let list = Store::collect_firmware_updates(&state);
+        let names: Vec<_> = list
+            .iter()
+            .map(|(d, r)| (d.name.as_str(), r.version.as_str()))
+            .collect();
+        assert_eq!(names, [("Alpha", "2"), ("zeta", "2")]);
     }
 
     #[test]

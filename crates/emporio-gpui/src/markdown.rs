@@ -1,6 +1,11 @@
 //! Renders `emporio_core::config::markdown` blocks: article pages and section subtitles.
 
-use emporio_core::config::markdown::{Block, Span, Tile};
+use std::path::Path;
+
+use emporio_core::config::{
+    curated::Location,
+    markdown::{Block, Span, Tile},
+};
 use gpui::{
     AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement,
     ObjectFit, ParentElement, SharedString, StrikethroughStyle, Styled, StyledImage, StyledText,
@@ -18,12 +23,14 @@ use crate::{
 const TILE_W: f32 = 300.0;
 
 impl Emporio {
-    /// Opens a link from curated content: `appstream://<id>` shows the app, anything else
-    /// goes to the desktop's URL handler.
+    /// Opens a link from curated content: `appstream://<id>` shows the app, `http(s)` and
+    /// `mailto` links go to the desktop's URL handler, anything else is ignored: the text can
+    /// come from a remote document.
     pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         match url.strip_prefix("appstream://") {
             Some(id) => self.open_app(id.trim_end_matches('/'), cx),
-            None => cx.open_url(url),
+            None if is_external_link(url) => cx.open_url(url),
+            None => log::warn!("ignoring a link that is not http, https or mailto: {url}"),
         }
     }
 
@@ -173,11 +180,13 @@ impl Emporio {
         }
     }
 
-    /// Lays out `blocks`. `next` must be shared by all markdown shown on one page so element
+    /// Lays out `blocks`; relative image paths are relative to the document `doc`, when it is
+    /// known. `next` must be shared by all markdown shown on one page so element
     /// ids stay unique.
     pub fn markdown(
         &mut self,
         blocks: &[Block],
+        doc: Option<&Location>,
         next: &mut usize,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -190,7 +199,7 @@ impl Emporio {
             .line_height(gpui::relative(1.6))
             .text_color(t.fg_2);
         for block in blocks {
-            column = column.child(self.markdown_block(block, next, t, cx));
+            column = column.child(self.markdown_block(block, doc, next, t, cx));
         }
         column.into_any_element()
     }
@@ -198,6 +207,7 @@ impl Emporio {
     fn markdown_block(
         &mut self,
         block: &Block,
+        doc: Option<&Location>,
         next: &mut usize,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -228,7 +238,7 @@ impl Emporio {
                 .border_l_2()
                 .border_color(t.border_strong)
                 .text_color(t.muted)
-                .child(self.markdown(inner, next, t, cx))
+                .child(self.markdown(inner, doc, next, t, cx))
                 .into_any_element(),
             Block::List { first, items } => {
                 let mut list = div().flex().flex_col().gap_1().pl_2();
@@ -246,7 +256,7 @@ impl Emporio {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(self.markdown(item, next, t, cx)),
+                                    .child(self.markdown(item, doc, next, t, cx)),
                             ),
                     );
                 }
@@ -301,8 +311,7 @@ impl Emporio {
                 table.into_any_element()
             }
             Block::Image { alt, uri } => {
-                let location =
-                    emporio_core::config::curated::Location::parse(uri, std::path::Path::new(""));
+                let location = resolve_image(uri, doc);
                 match self
                     .store
                     .update(cx, |s, cx| s.location_image(&location, cx))
@@ -340,5 +349,82 @@ impl Emporio {
                     .into_any_element()
             }
         }
+    }
+}
+
+/// Whether the desktop may open `url`: `http`, `https` or `mailto`.
+fn is_external_link(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+    })
+}
+
+/// Where the image `uri` of the document `doc` is: a relative path is next to the document,
+/// whether that is a file or a URL.
+fn resolve_image(uri: &str, doc: Option<&Location>) -> Location {
+    match doc {
+        Some(Location::Path(file)) => Location::parse(uri, file.parent().unwrap_or(Path::new(""))),
+        Some(Location::Url(base)) if !uri.contains("://") => {
+            let base = base.split(['?', '#']).next().unwrap_or(base);
+            let origin_end = base.find("://").map_or(0, |at| {
+                base[at + 3..]
+                    .find('/')
+                    .map_or(base.len(), |slash| at + 3 + slash)
+            });
+            if let Some(absolute) = uri.strip_prefix('/') {
+                Location::Url(format!("{}/{absolute}", &base[..origin_end]))
+            } else {
+                let dir = base[origin_end..]
+                    .rfind('/')
+                    .map_or(origin_end, |slash| origin_end + slash);
+                Location::Url(format!("{}/{uri}", &base[..dir]))
+            }
+        }
+        _ => Location::parse(uri, Path::new("")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_web_and_mail_links_are_opened() {
+        assert!(is_external_link("https://flathub.org/"));
+        assert!(is_external_link("HTTP://example.org"));
+        assert!(is_external_link("mailto:a@b.c"));
+        assert!(!is_external_link("file:///etc/passwd"));
+        assert!(!is_external_link("smb://host/share"));
+        assert!(!is_external_link("javascript:alert(1)"));
+        assert!(!is_external_link("relative/path"));
+    }
+
+    #[test]
+    fn images_are_relative_to_their_document() {
+        let file = Location::Path(PathBuf::from("/etc/emporio/curated/article.md"));
+        assert!(matches!(
+            resolve_image("img/a.png", Some(&file)),
+            Location::Path(p) if p == Path::new("/etc/emporio/curated/img/a.png")
+        ));
+        assert!(matches!(
+            resolve_image("/srv/a.png", Some(&file)),
+            Location::Path(p) if p == Path::new("/srv/a.png")
+        ));
+        let url = Location::Url("https://example.org/news/post.md?v=2".into());
+        assert!(matches!(
+            resolve_image("img/a.png", Some(&url)),
+            Location::Url(u) if u == "https://example.org/news/img/a.png"
+        ));
+        assert!(matches!(
+            resolve_image("/a.png", Some(&url)),
+            Location::Url(u) if u == "https://example.org/a.png"
+        ));
+        assert!(matches!(
+            resolve_image("https://cdn.example/a.png", Some(&url)),
+            Location::Url(u) if u == "https://cdn.example/a.png"
+        ));
     }
 }

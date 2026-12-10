@@ -10,9 +10,8 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 emporio-core = { path = "crates/emporio-core" }
 gpui = "0.3.0"
-# Without a windowing feature gpui_platform runs headless. Not "x11": gpui_platform_linux
-# 0.3.0 pins zed-xim =0.3.0, which crates.io does not offer.
-gpui_platform = { version = "0.3.0", features = ["wayland"] }
+# Without a windowing feature gpui_platform runs headless.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"

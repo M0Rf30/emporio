@@ -242,7 +242,7 @@ pub fn local_app(installation: &Installation, r: &InstalledRef) -> Option<App> {
             .and_then(|d| d.icon.as_deref())
             .unwrap_or(&r.id);
         let local = flatpak_icon(&active, &r.id)
-            .or_else(|| exported_icon(&active.join("export/share"), theme_name));
+            .or_else(|| exported_icon(&active, &active.join("export/share"), theme_name));
         app.icon = local.map(Icon::Local).or(app.icon);
     }
     app.bundle = Some(r.flatpak_ref());
@@ -360,10 +360,17 @@ fn flatpak_icon(active: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// An icon flatpak exported into `export/share/icons/hicolor`, by theme name (or absolute path).
-fn exported_icon(export: &Path, icon: &str) -> Option<PathBuf> {
+///
+/// The result stays inside `deploy` (the app's deployment): an `Icon=` pointing elsewhere is
+/// not followed.
+fn exported_icon(deploy: &Path, export: &Path, icon: &str) -> Option<PathBuf> {
     let direct = Path::new(icon);
     if direct.is_absolute() {
-        return direct.is_file().then(|| direct.to_path_buf());
+        let real = direct.canonicalize().ok()?;
+        return (real.is_file() && real.starts_with(deploy.canonicalize().ok()?)).then_some(real);
+    }
+    if icon.contains('/') || icon.contains("..") {
+        return None;
     }
     let hicolor = export.join("icons/hicolor");
     ICON_DIRS
@@ -443,6 +450,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn exported_icons_stay_inside_the_deployment() {
+        let root = scratch("icons");
+        let deploy = root.join("active");
+        let apps = deploy.join("export/share/icons/hicolor/128x128/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("org.x.App.png"), b"png").unwrap();
+        fs::write(root.join("secret.png"), b"x").unwrap();
+        let export = deploy.join("export/share");
+        assert_eq!(
+            exported_icon(&deploy, &export, "org.x.App"),
+            Some(apps.join("org.x.App.png"))
+        );
+        assert_eq!(
+            exported_icon(&deploy, &export, "../../../../../../secret"),
+            None
+        );
+        let outside = root.join("secret.png");
+        assert_eq!(
+            exported_icon(&deploy, &export, outside.to_str().unwrap()),
+            None
+        );
+        let inside = apps.join("org.x.App.png");
+        assert_eq!(
+            exported_icon(&deploy, &export, inside.to_str().unwrap()),
+            Some(inside.canonicalize().unwrap())
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

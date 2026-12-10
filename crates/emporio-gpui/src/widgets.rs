@@ -1080,7 +1080,8 @@ pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["B", "kB", "MB", "GB"];
     let mut v = n as f64;
     let mut unit = 0;
-    while v >= 1000.0 && unit < UNITS.len() - 1 {
+    // Divide until the value, as it will be shown (one decimal), is below 1000.
+    while unit < UNITS.len() - 1 && (v * 10.0).round() / 10.0 >= 1000.0 {
         v /= 1000.0;
         unit += 1;
     }
@@ -1110,6 +1111,15 @@ pub fn date(unix: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_pick_the_unit_after_rounding() {
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(1_000), "1.0 kB");
+        assert_eq!(bytes(999_949), "999.9 kB");
+        assert_eq!(bytes(999_960), "1.0 MB");
+        assert_eq!(bytes(999_960_000), "1.0 GB");
+    }
 
     #[test]
     fn queue_position_shows_on_the_largest_tag_only() {
