@@ -8,16 +8,18 @@
 //!
 //! The operations on the OS itself ([`Op::SystemUpdate`], [`Op::SystemVacuum`],
 //! [`Op::SystemFeature`]) run through systemd-sysupdated instead (see [`crate::sysupdate`]) and
-//! report the same [`Event`]s.
+//! report the same [`Event`]s. So do the firmware operations ([`Op::FirmwareInstall`] and
+//! friends), which run through fwupd (see [`crate::fwupd`]).
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::fwupd::{self, FirmwareRelease};
 use crate::install::installations;
 use crate::sysupdate::{self, Client, Target};
 use crate::{Error, RefKind, Result, Scope, Update};
@@ -105,6 +107,49 @@ pub enum Op {
         feature: String,
         enabled: Option<bool>,
     },
+    /// Installs firmware on a device through fwupd: downloads `release`'s payload (checked
+    /// against its checksums) or takes the local `.cab` in `file` (which wins when both are
+    /// given). `device_name` is for display. `allow_older` lets it downgrade, `allow_reinstall`
+    /// write the version that is installed. Refused when the device needs AC power and the
+    /// battery is low. Cancellable until the write starts ([`Canceller::cancellable`]).
+    FirmwareInstall {
+        device_id: String,
+        device_name: String,
+        release: Option<FirmwareRelease>,
+        file: Option<PathBuf>,
+        allow_older: bool,
+        allow_reinstall: bool,
+    },
+    /// Checks the firmware of a device against the metadata (`Verify`); `store` records the
+    /// checksum of what is installed instead (`VerifyUpdate`).
+    FirmwareVerify { device_id: String, store: bool },
+    /// Activates firmware that is installed but not running yet.
+    FirmwareActivate { device_id: String },
+    /// Unlocks a locked device so it can be updated.
+    FirmwareUnlock { device_id: String },
+    /// Enables or disables a firmware remote (`ModifyRemote`).
+    FirmwareRemoteEnable { remote_id: String, enabled: bool },
+    /// Refreshes the metadata of every enabled firmware remote; without `force` the ones
+    /// younger than their refresh interval are skipped.
+    FirmwareRefresh { force: bool },
+    /// Forgets the outcome of the last update of a device.
+    FirmwareClearResults { device_id: String },
+}
+
+impl Op {
+    /// Runs through fwupd.
+    pub fn is_firmware(&self) -> bool {
+        matches!(
+            self,
+            Op::FirmwareInstall { .. }
+                | Op::FirmwareVerify { .. }
+                | Op::FirmwareActivate { .. }
+                | Op::FirmwareUnlock { .. }
+                | Op::FirmwareRemoteEnable { .. }
+                | Op::FirmwareRefresh { .. }
+                | Op::FirmwareClearResults { .. }
+        )
+    }
 }
 
 /// Flathub's repository file, for "Add Flathub".
@@ -141,6 +186,15 @@ pub enum Event {
     },
     /// Any other output line.
     Log(String),
+    /// fwupd asks the user to do something with a device during an update (unplug it, press a
+    /// button, do not power off). `id` is the request's appstream id
+    /// (`org.freedesktop.fwupd.request.do-not-power-off`), `message` its text and `image` an
+    /// optional picture (a path or URL).
+    Request {
+        id: String,
+        message: String,
+        image: Option<String>,
+    },
     /// Process exited; `Err` carries flatpak's `error:` line.
     Finished(std::result::Result<(), String>),
 }
@@ -151,11 +205,61 @@ enum Backend {
     Process(Mutex<Child>),
     /// A thread driving a sysupdated job; it sees `cancelled` and cancels the job.
     SystemJob,
+    /// A thread driving fwupd. It cancels while nothing was written (before the download ends
+    /// and until it commits), and not after: fwupd cannot stop a write.
+    FirmwareJob,
 }
+
+/// Before a firmware job commits to the device: [`Shared::cancel`] still works.
+const OPEN: u8 = 0;
+/// Cancelled before it committed.
+const ABORTED: u8 = 1;
+/// The device is being written to; there is no cancelling.
+const COMMITTED: u8 = 2;
 
 struct Shared {
     backend: Backend,
     cancelled: AtomicBool,
+    /// [`OPEN`], [`ABORTED`] or [`COMMITTED`]; only firmware jobs leave [`OPEN`] by committing.
+    phase: AtomicU8,
+}
+
+impl Shared {
+    fn new(backend: Backend) -> Shared {
+        Shared {
+            backend,
+            cancelled: AtomicBool::new(false),
+            phase: AtomicU8::new(OPEN),
+        }
+    }
+
+    /// The job is about to change a device: from now on it cannot be cancelled. `false` when
+    /// it was cancelled first, which the job must then honor.
+    fn commit(&self) -> bool {
+        match self
+            .phase
+            .compare_exchange(OPEN, COMMITTED, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) | Err(COMMITTED) => true,
+            Err(_) => false,
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        match self
+            .phase
+            .compare_exchange(OPEN, ABORTED, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) | Err(ABORTED) => {}
+            Err(_) => return false,
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Backend::Process(child) = &self.backend {
+            // Already exited is fine: there is nothing left to kill.
+            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        }
+        true
+    }
 }
 
 /// A running operation: a `flatpak` process or a systemd-sysupdate job. Iterating blocks for
@@ -174,12 +278,16 @@ pub struct Canceller {
 }
 
 impl Canceller {
-    pub fn cancel(&self) {
-        self.shared.cancelled.store(true, Ordering::SeqCst);
-        if let Backend::Process(child) = &self.shared.backend {
-            // Already exited is fine: there is nothing left to kill.
-            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
-        }
+    /// Cancels the operation; `false` when it can no longer be (see [`Canceller::cancellable`]),
+    /// in which case nothing happens and the operation runs on.
+    pub fn cancel(&self) -> bool {
+        self.shared.cancel()
+    }
+
+    /// Whether [`Canceller::cancel`] still works. Only a firmware job loses that, when it starts
+    /// writing to the device: ask again after each [`Event`], and hide Cancel when it says no.
+    pub fn cancellable(&self) -> bool {
+        self.shared.phase.load(Ordering::SeqCst) != COMMITTED
     }
 }
 
@@ -188,6 +296,11 @@ impl Running {
         Canceller {
             shared: self.shared.clone(),
         }
+    }
+
+    /// See [`Canceller::cancellable`].
+    pub fn cancellable(&self) -> bool {
+        self.canceller().cancellable()
     }
 
     fn finish(&mut self) -> Event {
@@ -200,6 +313,9 @@ impl Running {
             // The thread sends its own `Finished`; getting here means it died without one.
             Backend::SystemJob => {
                 return Event::Finished(Err(crate::fl!("core-sysupdate-lost")));
+            }
+            Backend::FirmwareJob => {
+                return Event::Finished(Err(crate::fl!("core-firmware-lost")));
             }
         };
         let status = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
@@ -403,6 +519,13 @@ fn argv(op: &Op) -> Vec<String> {
         Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
             unreachable!("system operations do not run flatpak")
         }
+        Op::FirmwareInstall { .. }
+        | Op::FirmwareVerify { .. }
+        | Op::FirmwareActivate { .. }
+        | Op::FirmwareUnlock { .. }
+        | Op::FirmwareRemoteEnable { .. }
+        | Op::FirmwareRefresh { .. }
+        | Op::FirmwareClearResults { .. } => unreachable!("firmware operations do not run flatpak"),
     }
 }
 
@@ -436,17 +559,37 @@ pub fn spawn(op: &Op) -> Result<Running> {
                 .ok_or_else(|| Error::SysUpdate(crate::fl!("core-sysupdate-unavailable")))?;
             Ok(spawn_system(client, op))
         }
+        _ if op.is_firmware() => {
+            let client = fwupd::Client::system()?
+                .ok_or_else(|| Error::Firmware(crate::fl!("core-firmware-unavailable")))?;
+            Ok(spawn_firmware(client, op))
+        }
         _ => spawn_flatpak(op),
+    }
+}
+
+/// Runs a firmware operation on its own thread; its events arrive through the [`Running`].
+pub(crate) fn spawn_firmware(client: fwupd::Client, op: &Op) -> Running {
+    let (tx, events) = channel();
+    let shared = Arc::new(Shared::new(Backend::FirmwareJob));
+    let op = op.clone();
+    let worker = shared.clone();
+    thread::spawn(move || {
+        let result = fwupd::run(&client, &op, &tx, &worker.cancelled, &|| worker.commit());
+        let _ = tx.send(Event::Finished(result));
+    });
+    Running {
+        events,
+        shared,
+        last_error: None,
+        finished: false,
     }
 }
 
 /// Runs a system operation on its own thread; its events arrive through the [`Running`].
 pub(crate) fn spawn_system(client: Client, op: &Op) -> Running {
     let (tx, events) = channel();
-    let shared = Arc::new(Shared {
-        backend: Backend::SystemJob,
-        cancelled: AtomicBool::new(false),
-    });
+    let shared = Arc::new(Shared::new(Backend::SystemJob));
     let op = op.clone();
     let worker = shared.clone();
     thread::spawn(move || {
@@ -478,10 +621,7 @@ fn spawn_flatpak(op: &Op) -> Result<Running> {
     }
     Ok(Running {
         events,
-        shared: Arc::new(Shared {
-            backend: Backend::Process(Mutex::new(child)),
-            cancelled: AtomicBool::new(false),
-        }),
+        shared: Arc::new(Shared::new(Backend::Process(Mutex::new(child)))),
         last_error: None,
         finished: false,
     })

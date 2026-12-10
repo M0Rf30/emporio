@@ -20,6 +20,8 @@
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`sysupdate`]: OS updates through systemd-sysupdate's D-Bus API (`org.freedesktop.sysupdate1`),
 //!   plus the `os-release` identity of the running system.
+//! - [`fwupd`]: firmware updates through fwupd's D-Bus API (`org.freedesktop.fwupd`): devices,
+//!   releases, remotes, history and the host security (HSI) attributes.
 //! - [`images`]: a disk cache for remote icons and screenshots.
 //!
 //! Every call here blocks; the frontend runs them on a background executor.
@@ -31,6 +33,7 @@ pub mod bundle;
 pub mod config;
 pub mod flathub;
 pub mod flatpakref;
+pub mod fwupd;
 pub mod i18n;
 pub mod images;
 pub mod install;
@@ -68,6 +71,8 @@ pub enum Error {
     /// The system bus, systemd-sysupdated, logind or systemd failed a request; carries a
     /// message for the user.
     SysUpdate(String),
+    /// The system bus or fwupd failed a request; carries a message for the user.
+    Firmware(String),
 }
 
 impl std::fmt::Display for Error {
@@ -91,6 +96,11 @@ impl std::fmt::Display for Error {
                 f,
                 "{}",
                 crate::fl!("core-error-sysupdate", detail = e.as_str())
+            ),
+            Error::Firmware(e) => write!(
+                f,
+                "{}",
+                crate::fl!("core-error-firmware", detail = e.as_str())
             ),
         }
     }

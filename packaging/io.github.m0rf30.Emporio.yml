@@ -36,6 +36,8 @@ finish-args:
   - --filesystem=host-etc:ro
   # OS updates: systemd-sysupdated, on the system bus.
   - --system-talk-name=org.freedesktop.sysupdate1
+  # Firmware updates: fwupd, on the system bus.
+  - --system-talk-name=org.freedesktop.fwupd
   # Restart into a downloaded OS update.
   - --system-talk-name=org.freedesktop.login1
   # When the automatic update runs: the sysupdate timer unit.
