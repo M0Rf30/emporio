@@ -76,6 +76,18 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.7.0" date="2026-12-12">
+      <description>
+        <p>Operating system updates are more reliable:</p>
+        <ul>
+          <li>A downloaded update is offered for installation instead of a restart that would not apply it.</li>
+          <li>An interrupted download can be retried with one click.</li>
+          <li>An update already running in the background is followed instead of failing as busy.</li>
+          <li>Emporio stays open until a running update finishes, and installation can no longer be cancelled halfway.</li>
+          <li>Checking for updates downloads much less.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-11">
       <description>
         <p>Checking for firmware updates no longer fails when the firmware information has not changed since the last check.</p>
