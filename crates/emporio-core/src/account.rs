@@ -392,7 +392,7 @@ impl Vault {
     }
 
     const ATTRIBUTES: [(&'static str, &'static str); 2] = [
-        ("application", "io.github.m0rf30.Emporio"),
+        ("application", "io.github.m0rf30.emporio"),
         ("service", "flathub-session"),
     ];
 

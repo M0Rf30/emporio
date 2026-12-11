@@ -46,7 +46,7 @@ together with firmware, for a Waybar `custom` module:
 
 ```jsonc
 "custom/updates": {
-  "exec": "emporio --status",          // flatpak: "flatpak run io.github.m0rf30.Emporio --status"
+  "exec": "emporio --status",          // flatpak: "flatpak run io.github.m0rf30.emporio --status"
   "return-type": "json",
   "interval": 3600,
   "format": "{icon} {}",
@@ -62,14 +62,14 @@ tooltip lists what is pending.
 ## Install
 
 ```sh
-flatpak install --user https://m0rf30.github.io/flatpak/io.github.m0rf30.Emporio.flatpakref
+flatpak install --user https://m0rf30.github.io/flatpak/io.github.m0rf30.emporio.flatpakref
 ```
 
 or add the [M0Rf30 repository](https://github.com/M0Rf30/flatpak) once:
 
 ```sh
 flatpak remote-add --user --if-not-exists m0rf30 https://m0rf30.github.io/flatpak/m0rf30.flatpakrepo
-flatpak install --user m0rf30 io.github.m0rf30.Emporio
+flatpak install --user m0rf30 io.github.m0rf30.emporio
 ```
 
 Each [release](https://github.com/M0Rf30/emporio/releases) also carries single-file
@@ -93,7 +93,7 @@ Needs a Wayland or X11 session (gpui renders through Vulkan). The Flatpak manife
 a way to test local changes; it is for building that release's Flatpak:
 
 ```sh
-flatpak-builder --user --install --force-clean build packaging/io.github.m0rf30.Emporio.yml
+flatpak-builder --user --install --force-clean build packaging/io.github.m0rf30.emporio.yml
 ```
 
 See [DESIGN.md](DESIGN.md) for the architecture and the distributor configuration.

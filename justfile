@@ -1,7 +1,7 @@
 # Name of the application's binary.
 name := 'emporio'
 # The unique ID of the application.
-appid := 'io.github.m0rf30.Emporio'
+appid := 'io.github.m0rf30.emporio'
 
 # Path to root file system, which defaults to `/`.
 rootdir := ''

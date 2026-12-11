@@ -1,10 +1,10 @@
 # Repackages the released Linux binaries (the same tarballs as the GitHub Release).
-# Build: flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.Emporio.yml
+# Build: flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.emporio.yml
 # Needs the org.freedesktop.Platform and Sdk 25.08 flatpaks.
 # To pick up a new release, update the version in both URLs and the two sha256 values (from the
 # release's .sha256 files). The release workflow builds its bundles from the tarballs it has just
 # built and swaps these two sources for them, so it needs no edit.
-app-id: io.github.m0rf30.Emporio
+app-id: io.github.m0rf30.emporio
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
@@ -23,7 +23,7 @@ finish-args:
   # Update notifications.
   - --talk-name=org.freedesktop.Notifications
   # Single instance and the GNOME Shell search provider.
-  - --own-name=io.github.m0rf30.Emporio
+  - --own-name=io.github.m0rf30.emporio
   # Host installations and appstream data, read directly: the user one
   # (~/.local/share/flatpak, or $XDG_DATA_HOME/flatpak) and /var/lib/flatpak.
   - --filesystem=xdg-data/flatpak:ro
@@ -48,13 +48,13 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 emporio -t /app/bin
-      - install -Dm644 data/io.github.m0rf30.Emporio.desktop -t /app/share/applications
-      - install -Dm644 data/io.github.m0rf30.Emporio.metainfo.xml -t /app/share/metainfo
-      - install -Dm644 data/io.github.m0rf30.Emporio.search-provider.ini -t /app/share/gnome-shell/search-providers
-      - install -Dm644 data/io.github.m0rf30.Emporio.service -t /app/share/dbus-1/services
-      - sed -i 's|^Exec=.*|Exec=/app/bin/emporio --no-window|' /app/share/dbus-1/services/io.github.m0rf30.Emporio.service
-      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.m0rf30.Emporio.svg -t /app/share/icons/hicolor/scalable/apps
-      - install -Dm644 LICENSE-MIT LICENSE-APACHE -t /app/share/licenses/io.github.m0rf30.Emporio
+      - install -Dm644 data/io.github.m0rf30.emporio.desktop -t /app/share/applications
+      - install -Dm644 data/io.github.m0rf30.emporio.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 data/io.github.m0rf30.emporio.search-provider.ini -t /app/share/gnome-shell/search-providers
+      - install -Dm644 data/io.github.m0rf30.emporio.service -t /app/share/dbus-1/services
+      - sed -i 's|^Exec=.*|Exec=/app/bin/emporio --no-window|' /app/share/dbus-1/services/io.github.m0rf30.emporio.service
+      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.m0rf30.emporio.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 LICENSE-MIT LICENSE-APACHE -t /app/share/licenses/io.github.m0rf30.emporio
     sources:
       - type: archive
         url: https://github.com/M0Rf30/emporio/releases/download/0.4.0/emporio-0.4.0-x86_64-unknown-linux-gnu.tar.gz
