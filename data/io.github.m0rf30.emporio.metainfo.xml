@@ -51,8 +51,12 @@
   </screenshots>
   <url type="homepage">https://github.com/M0Rf30/emporio</url>
   <url type="bugtracker">https://github.com/M0Rf30/emporio/issues</url>
+  <url type="vcs-browser">https://github.com/M0Rf30/emporio</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#dfe2fb</color>
+    <color type="primary" scheme_preference="dark">#4a54b8</color>
+  </branding>
   <provides>
-    <id>io.github.m0rf30.emporio.desktop</id>
     <mediatype>application/vnd.flatpak.ref</mediatype>
     <mediatype>application/vnd.ms-cab-compressed</mediatype>
     <mediatype>x-scheme-handler/flatpak+https</mediatype>
