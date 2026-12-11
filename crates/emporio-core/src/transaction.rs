@@ -1170,7 +1170,7 @@ mod tests {
         );
         let bundle = Op::InstallBundle {
             file: "/tmp/orf.flatpak".into(),
-            id: "io.github.m0rf30.Orf".into(),
+            id: "io.github.m0rf30.orf".into(),
             scope: Scope::System,
         };
         assert_eq!(
@@ -1179,7 +1179,7 @@ mod tests {
         );
         let reinstall = Op::Reinstall {
             remote: "flathub".into(),
-            id: "io.github.m0rf30.Orf".into(),
+            id: "io.github.m0rf30.orf".into(),
             branch: "stable".into(),
             scope: Scope::System,
         };
@@ -1192,7 +1192,7 @@ mod tests {
                 "--system",
                 "--",
                 "flathub",
-                "io.github.m0rf30.Orf//stable"
+                "io.github.m0rf30.orf//stable"
             ]
         );
         let addon = Op::InstallRuntime {
