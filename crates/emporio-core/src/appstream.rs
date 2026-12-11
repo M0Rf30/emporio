@@ -1578,7 +1578,7 @@ mod tests {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <component type="desktop-application">
-  <id>io.github.m0rf30.Orf</id>
+  <id>io.github.m0rf30.orf</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>orf</name>
@@ -1587,7 +1587,7 @@ mod tests {
   <description>
     <p>Searches, downloads and shares music.</p>
   </description>
-  <launchable type="desktop-id">io.github.m0rf30.Orf.desktop</launchable>
+  <launchable type="desktop-id">io.github.m0rf30.orf.desktop</launchable>
   <categories><category>Network</category></categories>
   <url type="homepage">https://github.com/M0Rf30/orf</url>
   <content_rating type="oars-1.1" />
@@ -1603,7 +1603,7 @@ mod tests {
         };
         assert_eq!(
             (app.id.as_str(), app.name.as_str(), app.summary.as_str()),
-            ("io.github.m0rf30.Orf", "orf", "A Soulseek client")
+            ("io.github.m0rf30.orf", "orf", "A Soulseek client")
         );
         assert_eq!(app.license.as_deref(), Some("GPL-3.0-or-later"));
         assert_eq!(app.developer.as_deref(), Some("Gianluca Boiano"));

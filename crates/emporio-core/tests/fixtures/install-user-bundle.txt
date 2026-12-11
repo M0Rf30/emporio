@@ -1,5 +1,5 @@
 
-io.github.m0rf30.Orf permissions:
+io.github.m0rf30.orf permissions:
     ipc	network	fallback-x11	wayland
     x11	dri	file access [1]	dbus access [2]
     bus ownership [3]
@@ -7,10 +7,10 @@ io.github.m0rf30.Orf permissions:
     [1] xdg-download, xdg-music:ro
     [2] org.freedesktop.Notifications, org.freedesktop.secrets,
         org.kde.StatusNotifierWatcher
-    [3] io.github.m0rf30.Orf, org.kde.*
+    [3] io.github.m0rf30.orf, org.kde.*
 
 
- 1.	   	io.github.m0rf30.Orf	stable	i	orf-origin	0 bytes
+ 1.	   	io.github.m0rf30.orf	stable	i	orf-origin	0 bytes
 
 
 Installing…
