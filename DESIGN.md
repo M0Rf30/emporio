@@ -251,7 +251,9 @@ so existing configs work unchanged (the file is `emporio/config.yaml` instead of
 `bazaar/config.yaml`).
 
 **Main config.** The first of: `$EMPORIO_CONFIG` (used even if missing), `$XDG_CONFIG_HOME/emporio/config.yaml`,
-`/etc/emporio/config.yaml`, `/run/host/etc/emporio/config.yaml` (Flatpak with `host-etc`).
+`/etc/emporio/config.yaml`, `/run/host/etc/emporio/config.yaml` (Flatpak with `host-etc`), then
+vendor defaults for image-based systems: `/usr/share/emporio/config.yaml`,
+`/run/host/usr/share/emporio/config.yaml` (Flatpak with `host-os`).
 Relative paths inside it, and inside the curated files, are relative to the file's directory.
 
 | Key | Effect |
@@ -351,7 +353,8 @@ flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0r
 Permissions: Wayland and fallback X11 (gpui uses either), IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
 `own-name=io.github.m0rf30.emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
-`host-etc` (distributor config in `/run/host/etc/emporio/`), writable
+`host-etc` and `host-os` (distributor config in `/run/host/etc/emporio/` or
+`/run/host/usr/share/emporio/`), writable
 `xdg-data/flatpak/overrides` and `talk-name=org.freedesktop.impl.portal.PermissionStore` (the
 Permissions page), and `system-talk-name` for `org.freedesktop.sysupdate1` (OS updates),
 `org.freedesktop.fwupd` (firmware), `org.freedesktop.login1` (restart) and
