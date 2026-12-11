@@ -111,7 +111,7 @@ pub(crate) fn blocks(blocks: &[Block], t: &Theme) -> impl IntoElement {
         .flex_col()
         .gap_3()
         .max_w(px(metric::MEASURE))
-        .text_size(px(text::BASE))
+        .text_size(text::BASE)
         .line_height(relative(1.6))
         .text_color(t.fg_2)
         .children(blocks.iter().map(|b| {
@@ -147,7 +147,7 @@ fn kv(label: String, value: impl IntoElement, first: bool, t: &Theme) -> impl In
         .gap_4()
         .min_h(px(36.))
         .py(px(6.))
-        .text_size(px(text::SM))
+        .text_size(text::SM)
         .child(div().flex_none().text_color(t.muted).child(label))
         .child(
             div()
@@ -178,7 +178,7 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
         .min_w_0()
         .child(
             div()
-                .text_size(px(text::MICRO))
+                .text_size(text::MICRO)
                 .font_weight(weight::STRONG)
                 .text_color(t.muted)
                 .child(label.to_string()),
@@ -187,7 +187,7 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
         .children(sub.map(|s| {
             div()
                 .truncate()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(t.muted)
                 .child(s)
         }))
@@ -196,7 +196,7 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
 pub(crate) fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     div()
         .truncate()
-        .text_size(px(text::LG))
+        .text_size(text::LG)
         .font_weight(weight::STRONG)
         .text_color(color)
         .num()
@@ -220,7 +220,7 @@ pub(crate) fn menu_item(
             .h(px(metric::H_CONTROL))
             .px_3()
             .rounded(px(metric::RADIUS_SM))
-            .text_size(px(text::SM))
+            .text_size(text::SM)
             .font_weight(weight::MEDIUM)
             .text_color(color)
             .cursor_pointer()
@@ -636,7 +636,7 @@ impl Emporio {
             div()
                 .min_w_0()
                 .line_clamp(2)
-                .text_size(px(if compact { text::XL } else { text::XXL }))
+                .text_size(if compact { text::XL } else { text::XXL })
                 .line_height(relative(1.15))
                 .font_weight(weight::STRONG)
                 .text_color(t.fg)
@@ -656,7 +656,7 @@ impl Emporio {
             .items_center()
             .gap_1()
             .min_w_0()
-            .text_size(px(text::BASE));
+            .text_size(text::BASE);
         if let Some(dev) = &app.developer {
             meta = meta.child(
                 div()
@@ -696,13 +696,13 @@ impl Emporio {
             text_col = text_col.child(
                 div()
                     .line_clamp(2)
-                    .text_size(px(text::MD))
+                    .text_size(text::MD)
                     .text_color(t.fg_2)
                     .child(app.summary.clone()),
             );
         }
         text_col = text_col.child(div().pt_2().child(actions));
-        let location_line = |l: String| div().text_size(px(text::XS)).text_color(t.meta).child(l);
+        let location_line = |l: String| div().text_size(text::XS).text_color(t.meta).child(l);
         let side = if compact {
             text_col = text_col.children(location.map(location_line));
             None
@@ -721,7 +721,7 @@ impl Emporio {
                 .max_w(px(280.))
                 .pt_2()
                 .text_right()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(t.meta)
                 .child(l)
         }));
@@ -957,7 +957,7 @@ impl Emporio {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(text::XS))
+                        .text_size(text::XS)
                         .text_color(t.muted)
                         .child(status),
                 )
@@ -980,7 +980,7 @@ impl Emporio {
                     .items_center()
                     .gap_1()
                     .min_w_0()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.danger)
                     .child(widgets::icon("warning", 12., t.danger))
                     .child(div().min_w_0().truncate().child(why)),
@@ -1194,7 +1194,7 @@ impl Emporio {
                 .rounded(px(metric::RADIUS_SM))
                 .bg(solid)
                 .text_color(solid_on)
-                .text_size(px(text::SM))
+                .text_size(text::SM)
                 .font_weight(weight::STRONG)
                 .cursor_pointer()
                 .hover(move |s| s.opacity(0.9))
@@ -1228,7 +1228,7 @@ impl Emporio {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .text_size(px(text::LG))
+                    .text_size(text::LG)
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
                     .child(emporio_core::fl!(
@@ -1238,7 +1238,7 @@ impl Emporio {
             )
             .child(
                 div()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.fg_2)
                     .child(if delete_data {
                         emporio_core::fl!("page-uninstall-body-data", id = app.id.as_str())
@@ -1251,7 +1251,7 @@ impl Emporio {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.fg)
                     .child(
                         widgets::switch("uninstall-data", delete_data, t).on_click(cx.listener(
@@ -1631,7 +1631,7 @@ impl Emporio {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.muted)
                     .child(div().flex_1().min_w_0().truncate().children(caption))
                     .child(div().flex_none().mono().child(format!("{} / {n}", cur + 1))),
@@ -1692,7 +1692,7 @@ impl Emporio {
                         .h(px(metric::H_CONTROL_SM))
                         .px_2()
                         .rounded(px(metric::RADIUS_SM))
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .font_weight(weight::MEDIUM)
                         .text_color(t.fg_2)
                         .cursor_pointer()
@@ -1722,7 +1722,7 @@ impl Emporio {
                     let mut head = div().flex().items_baseline().gap_3().child(
                         div()
                             .mono()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(r.version.clone()),
@@ -1731,7 +1731,7 @@ impl Emporio {
                         head = head.child(
                             div()
                                 .num()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .text_color(t.muted)
                                 .child(date_long(ts)),
                         );
@@ -1804,7 +1804,7 @@ impl Emporio {
                 .min_w_0()
                 .truncate()
                 .mono()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .child(s)
                 .into_any_element()
         };
@@ -1916,7 +1916,7 @@ impl Emporio {
                         .h(px(38.))
                         .px_3()
                         .rounded(px(metric::RADIUS_SM))
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .text_color(t.fg)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))

@@ -1,10 +1,16 @@
 //! The design system's tokens: colour roles for bottega (dark) and carta (light), metrics,
 //! spacing, type scale and motion, plus the width class that drives the shell.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use gpui::{
-    App, BoxShadow, FontFeatures, Global, Pixels, Rgba, Styled, Window, WindowAppearance, px, rgb,
+    App, BoxShadow, FontFeatures, Global, Pixels, Rgba, SharedString, Styled, Window,
+    WindowAppearance, px, rgb,
+};
+
+use crate::{
+    colour::{self, mix, opaque, readable, with_alpha},
+    system_look::{Scheme, SystemLook, SystemPalette},
 };
 
 /// `rgba(r, g, b, alpha)` with the channels as one `0xRRGGBB`.
@@ -21,7 +27,7 @@ pub fn clear() -> Rgba {
 
 /// Every colour role of one theme; the names are the custom properties of `tokens.css`.
 /// No component branches on `dark` except the logo variant.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub dark: bool,
     // surface: raised is lighter in both themes
@@ -96,6 +102,33 @@ fn edge(color: Rgba) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(1.))
 }
 
+/// The shadows of a popover and of a dialog, in a theme whose lines are `line`.
+fn elevation(dark: bool, line: Rgba) -> ([BoxShadow; 2], [BoxShadow; 2]) {
+    if dark {
+        (
+            [
+                shadow(12., 32., rgba(0x000000, 0.55)),
+                edge(with_alpha(line, 0.08)),
+            ],
+            [
+                shadow(24., 64., rgba(0x000000, 0.62)),
+                edge(with_alpha(line, 0.10)),
+            ],
+        )
+    } else {
+        (
+            [
+                shadow(10., 28., with_alpha(line, 0.22)),
+                edge(with_alpha(line, 0.12)),
+            ],
+            [
+                shadow(24., 56., with_alpha(line, 0.30)),
+                edge(with_alpha(line, 0.14)),
+            ],
+        )
+    }
+}
+
 fn ring(gap: Rgba, accent_fg: Rgba) -> [BoxShadow; 2] {
     [
         BoxShadow::new(px(0.), px(0.), accent_fg.into()).spread_radius(px(4.)),
@@ -144,14 +177,8 @@ impl Theme {
             skeleton_hi: rgb(0x2f2f28),
             media_ctrl: rgba(0x10100d, 0.78),
             media_ctrl_fg: rgb(0xf1efe6),
-            shadow_pop: [
-                shadow(12., 32., rgba(0x000000, 0.55)),
-                edge(rgba(line, 0.08)),
-            ],
-            shadow_dialog: [
-                shadow(24., 64., rgba(0x000000, 0.62)),
-                edge(rgba(line, 0.10)),
-            ],
+            shadow_pop: elevation(true, rgb(line)).0,
+            shadow_dialog: elevation(true, rgb(line)).1,
             focus_ring: ring(rgb(0x10100d), accent_fg),
         }
     }
@@ -196,29 +223,140 @@ impl Theme {
             skeleton_hi: rgb(0xecebe0),
             media_ctrl: rgba(0x10100d, 0.78),
             media_ctrl_fg: rgb(0xf1efe6),
-            shadow_pop: [shadow(10., 28., rgba(line, 0.22)), edge(rgba(line, 0.12))],
-            shadow_dialog: [shadow(24., 56., rgba(line, 0.30)), edge(rgba(line, 0.14))],
+            shadow_pop: elevation(false, rgb(line)).0,
+            shadow_dialog: elevation(false, rgb(line)).1,
             focus_ring: ring(rgb(0xf3f2ea), accent_fg),
         }
     }
 
-    /// `EMPORIO_THEME=light|dark` when set, otherwise the system's light or dark preference.
-    pub fn pick(appearance: WindowAppearance) -> Self {
-        match std::env::var("EMPORIO_THEME").as_deref() {
-            Ok("light") => Self::light(),
-            Ok("dark") => Self::dark(),
-            _ => match appearance {
-                WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            },
+    /// The theme for `appearance`: `EMPORIO_THEME=light|dark` when set, otherwise the system's
+    /// look (see [`Theme::resolve`]).
+    pub fn pick(appearance: WindowAppearance, look: &SystemLook) -> Self {
+        let forced = match std::env::var("EMPORIO_THEME").as_deref() {
+            Ok("light") => Some(false),
+            Ok("dark") => Some(true),
+            _ => None,
+        };
+        let system_dark = matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        Self::resolve(forced, system_dark, look)
+    }
+
+    /// `forced` is an explicit choice of dark (`true`) or light, which keeps the built-in
+    /// colours. Otherwise the system's: its palette, else its accent on the built-in theme
+    /// of its light or dark scheme (`system_dark` when it names none).
+    pub fn resolve(forced: Option<bool>, system_dark: bool, look: &SystemLook) -> Self {
+        if let Some(dark) = forced {
+            return if dark { Self::dark() } else { Self::light() };
         }
+        if let Some(palette) = &look.palette {
+            let mut theme = if colour::is_dark(palette.bg) {
+                Self::dark()
+            } else {
+                Self::light()
+            };
+            theme.apply_palette(palette);
+            return theme;
+        }
+        let dark = look.scheme.map_or(system_dark, |s| s == Scheme::Dark);
+        let mut theme = if dark { Self::dark() } else { Self::light() };
+        if let Some(accent) = look.accent {
+            theme.apply_accent(accent, None);
+        }
+        theme
+    }
+
+    /// Re-derives the accent roles from `accent`, with `on` for the text on its fill.
+    fn apply_accent(&mut self, accent: Rgba, on: Option<Rgba>) {
+        let accent = opaque(accent);
+        let behind = [self.bg, self.panel, self.surface];
+        self.accent = accent;
+        self.accent_on = on
+            .map(opaque)
+            .filter(|on| colour::contrast(*on, accent) >= 3.)
+            .unwrap_or_else(|| colour::on(accent));
+        self.accent_fg = readable(accent, self.fg, &behind, 4.5);
+        self.accent_hover = mix(accent, self.fg, 0.12);
+        let (tint, tint_2) = if self.dark {
+            (0.13, 0.24)
+        } else {
+            (0.11, 0.20)
+        };
+        self.accent_tint = with_alpha(accent, tint);
+        self.accent_tint_2 = with_alpha(accent, tint_2);
+        let gap = if self.dark { self.bg } else { self.panel };
+        self.focus_ring = ring(gap, self.accent_fg);
+    }
+
+    /// Paints every role from the system palette: the given colours as they are, the rest
+    /// derived from them; the built-in theme keeps what a palette has no say in.
+    fn apply_palette(&mut self, p: &SystemPalette) {
+        let (bg, fg) = (opaque(p.bg), opaque(p.fg));
+        self.dark = colour::is_dark(bg);
+        let panel = p.panel.map_or_else(|| mix(bg, fg, 0.03), opaque);
+        let surface = p.surface.map_or_else(|| mix(panel, fg, 0.04), opaque);
+        let surface_2 = p
+            .surface_raised
+            .map_or_else(|| mix(surface, fg, 0.04), opaque);
+        let surface_3 = mix(surface_2, fg, 0.05);
+        self.bg = bg;
+        self.panel = panel;
+        self.surface = surface;
+        self.surface_2 = surface_2;
+        self.surface_3 = surface_3;
+        self.overlay = with_alpha(mix(bg, rgb(0x000000), 0.7), self.overlay.a);
+
+        // Text steps down from `fg` towards the background, never below AA.
+        let behind = [bg, panel, surface];
+        let step = |t: f32| readable(mix(fg, bg, t), fg, &behind, 4.5);
+        self.fg = fg;
+        self.fg_2 = step(0.2);
+        self.muted = step(0.36);
+        self.meta = step(0.42);
+
+        let border = p.border.unwrap_or_else(|| with_alpha(fg, 0.1));
+        let strong_alpha = (border.a * 2.).min(1.);
+        self.border = border;
+        self.border_soft = with_alpha(border, border.a * 0.55);
+        self.border_strong = with_alpha(mix(border, fg, 0.3), strong_alpha);
+        // 3:1 against everything an input sits on.
+        self.control_edge = readable(mix(bg, fg, 0.4), fg, &behind, 3.);
+
+        let state = |given: Option<Rgba>, own: Rgba, tint: Rgba| {
+            let c = readable(given.map_or(own, opaque), fg, &behind, 4.5);
+            (c, with_alpha(c, tint.a))
+        };
+        (self.success, self.success_tint) = state(p.success, self.success, self.success_tint);
+        (self.warn, self.warn_tint) = state(p.warning, self.warn, self.warn_tint);
+        (self.danger, self.danger_tint) = state(p.error, self.danger, self.danger_tint);
+        (self.info, self.info_tint) = state(None, self.info, self.info_tint);
+
+        self.art = surface_3;
+        self.art_fg = mix(surface_3, fg, 0.35);
+        self.skeleton = mix(surface, fg, 0.06);
+        self.skeleton_hi = mix(surface, fg, if self.dark { 0.09 } else { 0.03 });
+
+        (self.shadow_pop, self.shadow_dialog) = elevation(self.dark, fg);
+        self.apply_accent(p.accent.unwrap_or(self.accent), p.accent_fg);
+    }
+
+    /// Switches to the theme for `appearance` and the system look, and says whether it
+    /// changed; the caller redraws.
+    pub fn refresh(appearance: WindowAppearance, cx: &mut App) -> bool {
+        let look = cx.try_global::<SystemLook>().cloned().unwrap_or_default();
+        let theme = Self::pick(appearance, &look);
+        if cx.try_global::<Theme>() == Some(&theme) {
+            return false;
+        }
+        cx.set_global(theme);
+        true
     }
 
     /// Switches to the theme for `window`'s appearance, redrawing only on a change.
     pub fn sync(window: &Window, cx: &mut App) {
-        let theme = Self::pick(window.appearance());
-        if cx.global::<Theme>().dark != theme.dark {
-            cx.set_global(theme);
+        if Self::refresh(window.appearance(), cx) {
             cx.refresh_windows();
         }
     }
@@ -270,8 +408,8 @@ pub mod metric {
     pub const RADIUS_XS: f32 = 4.;
     pub const RADIUS_SM: f32 = 6.;
     pub const RADIUS_TAG: f32 = 8.;
-    pub const RADIUS_MD: f32 = 10.;
-    pub const RADIUS_LG: f32 = 16.;
+    pub const RADIUS_MD: f32 = 8.;
+    pub const RADIUS_LG: f32 = 12.;
     /// App icon corner = size × this (gpui has no squircle).
     pub const RADIUS_ICON: f32 = 0.22;
     // app icons
@@ -292,17 +430,27 @@ pub mod space {
     pub const S6: f32 = 32.;
 }
 
-/// The type scale (px).
+/// The type scale. In rems of [`REM`] px, so that the window's rem size scales it with the
+/// system's text scale.
 pub mod text {
-    pub const MICRO: f32 = 11.;
-    pub const XS: f32 = 12.;
-    pub const SM: f32 = 13.;
-    pub const BASE: f32 = 14.;
-    pub const MD: f32 = 16.;
-    pub const LG: f32 = 20.;
-    pub const XL: f32 = 24.;
-    pub const XXL: f32 = 32.;
-    pub const XXXL: f32 = 44.;
+    use gpui::{Rems, rems};
+
+    /// What a rem is at a text scale of 1.
+    pub const REM: f32 = 16.;
+
+    const fn px(size: f32) -> Rems {
+        rems(size / REM)
+    }
+
+    pub const MICRO: Rems = px(11.);
+    pub const XS: Rems = px(12.);
+    pub const SM: Rems = px(13.);
+    pub const BASE: Rems = px(14.);
+    pub const MD: Rems = px(16.);
+    pub const LG: Rems = px(20.);
+    pub const XL: Rems = px(24.);
+    pub const XXL: Rems = px(32.);
+    pub const XXXL: Rems = px(44.);
 }
 
 pub mod weight {
@@ -314,19 +462,40 @@ pub mod weight {
     pub const BOLD: FontWeight = FontWeight::BOLD;
 }
 
-/// Font families, registered in `fonts.rs`.
-pub const FONT: &str = "Geist";
-pub const FONT_MONO: &str = "Geist Mono";
+/// The bundled families, registered in `fonts.rs`.
+const BUNDLED_FONT: &str = "Geist";
+const BUNDLED_MONO: &str = "Geist Mono";
+
+/// The families in use: the system's when it names an installed one, else the bundled.
+static FAMILIES: RwLock<(Option<SharedString>, Option<SharedString>)> = RwLock::new((None, None));
+
+/// Takes the system's UI and monospace families, `None` for the bundled one.
+pub fn set_families(ui: Option<&str>, mono: Option<&str>) {
+    *FAMILIES.write().unwrap_or_else(|e| e.into_inner()) =
+        (ui.map(SharedString::from), mono.map(SharedString::from));
+}
+
+/// The family of text.
+pub fn ui_font() -> SharedString {
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    families.0.clone().unwrap_or_else(|| BUNDLED_FONT.into())
+}
+
+/// The family of figures and identifiers.
+pub fn mono_font() -> SharedString {
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    families.1.clone().unwrap_or_else(|| BUNDLED_MONO.into())
+}
 
 /// Figures and identifiers: `num` is tabular figures of the UI font (counts, percentages,
-/// sizes, dates), `mono` is Geist Mono with the slashed zero (versions, app IDs, shortcuts).
+/// sizes, dates), `mono` is the monospace font (Geist Mono) with the slashed zero (versions, app IDs, shortcuts).
 pub trait FiguresExt: Styled + Sized {
     fn num(self) -> Self {
         self.font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
     }
 
     fn mono(self) -> Self {
-        self.font_family(FONT_MONO)
+        self.font_family(mono_font())
             .font_features(FontFeatures(Arc::new(vec![("zero".to_owned(), 1)])))
     }
 }
@@ -382,6 +551,124 @@ impl WidthClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex(text: &str) -> Rgba {
+        colour::parse_hex(text).unwrap()
+    }
+
+    fn palette() -> SystemPalette {
+        SystemPalette {
+            bg: hex("#1a1b26"),
+            fg: hex("#c0caf5"),
+            panel: Some(hex("#16161e")),
+            surface: Some(hex("#24283b")),
+            surface_raised: Some(hex("#2f334d")),
+            titlebar: None,
+            border: Some(hex("#ffffff1a")),
+            accent: Some(hex("#7aa2f7")),
+            accent_fg: Some(hex("#10131f")),
+            success: Some(hex("#9ece6a")),
+            warning: Some(hex("#e0af68")),
+            error: Some(hex("#f7768e")),
+        }
+    }
+
+    fn look(palette: Option<SystemPalette>) -> SystemLook {
+        SystemLook {
+            palette,
+            ..SystemLook::default()
+        }
+    }
+
+    #[test]
+    fn the_system_palette_fills_the_roles_it_names() {
+        let p = palette();
+        let t = Theme::resolve(None, false, &look(Some(p.clone())));
+        assert!(t.dark);
+        assert_eq!(t.bg, p.bg);
+        assert_eq!(t.panel, p.panel.unwrap());
+        assert_eq!(t.surface, p.surface.unwrap());
+        assert_eq!(t.surface_2, p.surface_raised.unwrap());
+        assert_eq!(t.fg, p.fg);
+        assert_eq!(t.border, p.border.unwrap());
+        assert_eq!(t.accent, p.accent.unwrap());
+        assert_eq!(t.accent_on, p.accent_fg.unwrap());
+        assert_eq!(t.success, p.success.unwrap());
+        assert_eq!(t.warn, p.warning.unwrap());
+        assert_eq!(t.danger, p.error.unwrap());
+    }
+
+    #[test]
+    fn derived_roles_stay_legible_on_the_palette() {
+        let t = Theme::resolve(None, true, &look(Some(palette())));
+        for (name, text) in [
+            ("fg_2", t.fg_2),
+            ("muted", t.muted),
+            ("meta", t.meta),
+            ("accent_fg", t.accent_fg),
+        ] {
+            for behind in [t.bg, t.panel, t.surface] {
+                assert!(colour::contrast(text, behind) >= 4.5, "{name}");
+            }
+        }
+        for behind in [t.bg, t.panel, t.surface] {
+            assert!(colour::contrast(t.control_edge, behind) >= 3.);
+        }
+        assert!(colour::contrast(t.accent_on, t.accent) >= 3.);
+    }
+
+    #[test]
+    fn a_palette_with_only_background_and_text_still_themes() {
+        let bare = SystemPalette {
+            bg: hex("#f6f5f4"),
+            fg: hex("#2e3436"),
+            panel: None,
+            surface: None,
+            surface_raised: None,
+            titlebar: None,
+            border: None,
+            accent: None,
+            accent_fg: None,
+            success: None,
+            warning: None,
+            error: None,
+        };
+        let t = Theme::resolve(None, true, &look(Some(bare.clone())));
+        // The palette decides light or dark, not the scheme or the window.
+        assert!(!t.dark);
+        assert_eq!(t.bg, bare.bg);
+        assert_eq!(t.accent, Theme::light().accent);
+        assert!(colour::contrast(t.muted, t.surface) >= 4.5);
+    }
+
+    #[test]
+    fn an_explicit_theme_ignores_the_system_look() {
+        let system = SystemLook {
+            scheme: Some(Scheme::Light),
+            accent: Some(hex("#ff00ff")),
+            palette: Some(palette()),
+            ..SystemLook::default()
+        };
+        assert_eq!(Theme::resolve(Some(true), false, &system), Theme::dark());
+        assert_eq!(Theme::resolve(Some(false), true, &system), Theme::light());
+    }
+
+    #[test]
+    fn the_scheme_beats_the_window_and_the_accent_is_all_that_changes_without_a_palette() {
+        let mut system = SystemLook::default();
+        assert_eq!(Theme::resolve(None, true, &system), Theme::dark());
+        assert_eq!(Theme::resolve(None, false, &system), Theme::light());
+        system.scheme = Some(Scheme::Dark);
+        assert_eq!(Theme::resolve(None, false, &system), Theme::dark());
+
+        system.accent = Some(hex("#d9480f"));
+        let t = Theme::resolve(None, false, &system);
+        let plain = Theme::dark();
+        assert_eq!(t.accent, hex("#d9480f"));
+        assert_ne!(t.accent_tint, plain.accent_tint);
+        assert!(colour::contrast(t.accent_fg, t.bg) >= 4.5);
+        assert_eq!((t.bg, t.surface, t.fg), (plain.bg, plain.surface, plain.fg));
+    }
 
     #[test]
     fn width_classes_split_at_the_breakpoints() {

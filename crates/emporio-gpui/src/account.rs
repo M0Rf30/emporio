@@ -493,14 +493,14 @@ impl Emporio {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .font_weight(weight::MEDIUM)
                                 .child(label),
                         )
                         .children(sub.map(|s| {
                             div()
                                 .truncate()
-                                .text_size(px(text::XS))
+                                .text_size(text::XS)
                                 .text_color(t.muted)
                                 .child(s)
                         })),
@@ -574,7 +574,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::MD))
+                            .text_size(text::MD)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(user.name.clone()),
@@ -582,7 +582,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::SM))
+                            .text_size(text::SM)
                             .text_color(t.muted)
                             .child(match &user.login {
                                 Some(login) => emporio_core::fl!(
@@ -837,7 +837,7 @@ impl Emporio {
                         .size(px(20.0))
                         .rounded_full()
                         .bg(t.surface_3)
-                        .text_size(px(text::XS))
+                        .text_size(text::XS)
                         .text_color(t.fg_2)
                         .num()
                         .child(n.to_string()),
@@ -845,7 +845,7 @@ impl Emporio {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(text::BASE))
+                        .text_size(text::BASE)
                         .text_color(t.fg_2)
                         .child(text),
                 )
@@ -984,7 +984,7 @@ impl Emporio {
                 };
                 actions.push(
                     div()
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .text_color(t.muted)
                         .num()
                         .child(emporio_core::fl!(
@@ -1125,7 +1125,7 @@ impl Emporio {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(text::BASE))
+                                .text_size(text::BASE)
                                 .font_weight(weight::STRONG)
                                 .text_color(t.fg)
                                 .child(name),
@@ -1133,7 +1133,7 @@ impl Emporio {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .text_color(t.muted)
                                 .child(summary),
                         ),

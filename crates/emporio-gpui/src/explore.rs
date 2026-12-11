@@ -500,7 +500,7 @@ impl Emporio {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(text::BASE))
+                .text_size(text::BASE)
                 .font_weight(if style.summary {
                     weight::STRONG
                 } else {
@@ -524,7 +524,7 @@ impl Emporio {
             text_col = text_col.child(
                 div()
                     .truncate()
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(t.muted)
                     .child(c.summary.clone()),
             );
@@ -548,7 +548,7 @@ impl Emporio {
                 div()
                     .flex_none()
                     .w(px(24.))
-                    .text_size(px(text::MD))
+                    .text_size(text::MD)
                     .font_weight(weight::STRONG)
                     .text_color(t.meta)
                     .mono()
@@ -564,7 +564,7 @@ impl Emporio {
                     .flex_none()
                     .max_w(px(96.))
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.muted)
                     .mono()
                     .child(version),
@@ -574,7 +574,7 @@ impl Emporio {
             row = row.child(
                 div()
                     .flex_none()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.meta)
                     .num()
                     .child(date),
@@ -612,7 +612,7 @@ impl Emporio {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(text::BASE))
+                .text_size(text::BASE)
                 .font_weight(weight::STRONG)
                 .text_color(t.fg)
                 .child(c.name.clone()),
@@ -659,7 +659,7 @@ impl Emporio {
                 .child(title)
                 .child(
                     div()
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .text_ellipsis()
                         .line_clamp(2)
                         .text_color(t.muted)
@@ -940,7 +940,7 @@ impl Emporio {
             .min_w_0()
             .child(
                 div()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .font_weight(weight::MEDIUM)
                     .text_color(t.muted)
                     .child(overline),
@@ -949,7 +949,7 @@ impl Emporio {
                 div()
                     .text_ellipsis()
                     .line_clamp(2)
-                    .text_size(px(if compact { text::XL } else { name_size }))
+                    .text_size(if compact { text::XL } else { name_size })
                     .font_weight(weight::BOLD)
                     .text_color(t.fg)
                     .child(app.name.clone()),
@@ -959,7 +959,7 @@ impl Emporio {
                 div()
                     .text_ellipsis()
                     .line_clamp(2)
-                    .text_size(px(text::MD))
+                    .text_size(text::MD)
                     .font_weight(weight::MEDIUM)
                     .text_color(t.fg)
                     .child(app.summary.clone()),
@@ -976,14 +976,14 @@ impl Emporio {
                     .w_full()
                     .text_ellipsis()
                     .line_clamp(3)
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.fg_2)
                     .child(blurb),
             );
         }
 
         let tag = self.id_tag("hero-tag", &app.id, TagSize::Lg, t.surface, true, t, cx);
-        let mut info = div().flex().flex_col().min_w_0().text_size(px(text::XS));
+        let mut info = div().flex().flex_col().min_w_0().text_size(text::XS);
         if !facts.is_empty() {
             info = info.child(div().truncate().text_color(t.muted).child(facts));
         }
@@ -1383,7 +1383,7 @@ impl Emporio {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(text::BASE))
+                .text_size(text::BASE)
                 .font_weight(weight::STRONG)
                 .text_color(t.fg)
                 .child(c.card.name.clone()),
@@ -1396,7 +1396,7 @@ impl Emporio {
             names = names.child(
                 div()
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.muted)
                     .child(category),
             );
@@ -1411,7 +1411,7 @@ impl Emporio {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.meta)
                     .num()
                     .child(
@@ -1688,7 +1688,7 @@ impl Emporio {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(text::XL))
+                    .text_size(text::XL)
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
                     .child(title.to_string()),
@@ -1696,7 +1696,7 @@ impl Emporio {
             .children(count.map(|count| {
                 div()
                     .flex_none()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.muted)
                     .num()
                     .child(count)
@@ -2008,7 +2008,7 @@ fn heading(label: String, t: &Theme) -> impl IntoElement {
         .h(px(metric::H_ROW_APP))
         .px_2()
         .pb(px(space::S2))
-        .text_size(px(text::XS))
+        .text_size(text::XS)
         .font_weight(weight::STRONG)
         .text_color(t.muted)
         .child(label)
@@ -2026,7 +2026,7 @@ fn tile(
     let mut names = div().flex().flex_col().flex_1().min_w_0().child(
         div()
             .truncate()
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .font_weight(weight::STRONG)
             .text_color(t.fg)
             .child(title),
@@ -2035,7 +2035,7 @@ fn tile(
         names = names.child(
             div()
                 .truncate()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(t.muted)
                 .num()
                 .child(sub),

@@ -21,7 +21,7 @@ use crate::{
     app::{CARD_H, Emporio, GAP, PAGE_PAD, Page},
     explore::Card,
     store::Load,
-    theme::{Theme, metric},
+    theme::{Theme, metric, text},
     widgets::{self, Kind, TagSize, TagState, Tone},
 };
 
@@ -529,7 +529,7 @@ impl Emporio {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(26.0))
+                            .text_size(gpui::rems(26.0 / text::REM))
                             .font_weight(FontWeight::BOLD)
                             .text_color(t.fg)
                             .truncate()

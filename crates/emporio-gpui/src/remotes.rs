@@ -335,7 +335,7 @@ impl Emporio {
             facts = facts.child(
                 div()
                     .flex_none()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .text_color(t.muted)
                     .num()
                     .child(emporio_core::fl!(
@@ -349,7 +349,7 @@ impl Emporio {
                 .min_w_0()
                 .truncate()
                 .mono()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(t.muted)
                 .child(remote.url.clone()),
         );
@@ -367,7 +367,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::MEDIUM)
                             .text_color(if remote.disabled { t.muted } else { t.fg })
                             .child(title),
@@ -465,7 +465,7 @@ impl Emporio {
         .on_click(cx.listener(move |this, _, _, cx| submit(this, cx)));
         let label = |text: String| {
             div()
-                .text_size(px(text::SM))
+                .text_size(text::SM)
                 .font_weight(weight::MEDIUM)
                 .text_color(t.fg_2)
                 .child(text)
@@ -534,7 +534,7 @@ fn group(scope: Scope, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
             div()
                 .px_4()
                 .py_4()
-                .text_size(px(text::BASE))
+                .text_size(text::BASE)
                 .text_color(t.muted)
                 .child(match scope {
                     Scope::User => emporio_core::fl!("system-remotes-none-user"),

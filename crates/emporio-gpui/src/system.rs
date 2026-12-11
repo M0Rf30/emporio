@@ -195,7 +195,7 @@ pub(crate) fn strip_row(cells: Vec<gpui::Div>, class: WidthClass, t: &Theme) -> 
 pub(crate) fn mono_value(value: impl Into<gpui::SharedString>, t: &Theme) -> gpui::Div {
     div()
         .truncate()
-        .text_size(px(text::LG))
+        .text_size(text::LG)
         .font_weight(weight::STRONG)
         .text_color(t.fg)
         .mono()
@@ -422,7 +422,7 @@ impl Emporio {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(if compact { text::XL } else { text::XXL }))
+                    .text_size(if compact { text::XL } else { text::XXL })
                     .line_height(relative(1.15))
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
@@ -431,7 +431,7 @@ impl Emporio {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.fg_2)
                     .mono()
                     .child(parts.join(" · ")),
@@ -674,7 +674,7 @@ impl Emporio {
                 div()
                     .flex_none()
                     .min_w(px(132.))
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .font_weight(if booted {
                         weight::STRONG
                     } else {
@@ -789,7 +789,7 @@ impl Emporio {
             let mut name = div().flex().items_center().gap_2().min_w_0().child(
                 div()
                     .truncate()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .font_weight(weight::MEDIUM)
                     .text_color(t.fg)
                     .child(title),
@@ -813,7 +813,7 @@ impl Emporio {
                 info = info.child(
                     div()
                         .truncate()
-                        .text_size(px(text::XS))
+                        .text_size(text::XS)
                         .text_color(t.muted)
                         .mono()
                         .child(f.id.clone()),
@@ -1007,7 +1007,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::MEDIUM)
                             .text_color(t.fg)
                             .child(c.target.name.clone()),
@@ -1015,19 +1015,13 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::XS))
+                            .text_size(text::XS)
                             .text_color(t.muted)
                             .mono()
                             .child(c.target.location.clone()),
                     ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(text::SM))
-                    .mono()
-                    .child(version),
-            )
+            .child(div().flex_none().text_size(text::SM).mono().child(version))
             .child(
                 div()
                     .flex()
@@ -1085,14 +1079,14 @@ impl Emporio {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .text_size(px(text::LG))
+                    .text_size(text::LG)
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
                     .child(emporio_core::fl!("os-restart-confirm-title")),
             )
             .child(
                 div()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .text_color(t.fg_2)
                     .child(emporio_core::fl!("os-restart-confirm-body")),
             )

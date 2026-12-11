@@ -6,12 +6,12 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Div, ElementId, HighlightStyle,
-    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Render, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img,
-    linear_color_stop, linear_gradient, px, relative, svg,
+    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Rems, Render, Rgba,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
+    div, img, linear_color_stop, linear_gradient, px, relative, svg,
 };
 
-use crate::theme::{FONT, FiguresExt, Theme, clear, metric, text, weight};
+use crate::theme::{FiguresExt, Theme, clear, metric, text, ui_font, weight};
 
 /// Shown on every action while the `flatpak` binary is missing.
 pub fn no_flatpak() -> String {
@@ -41,9 +41,9 @@ impl Render for Tip {
             .rounded(px(metric::RADIUS_SM))
             .bg(t.surface_2)
             .shadow(t.shadow_pop.to_vec())
-            .font_family(FONT)
+            .font_family(ui_font())
             .text_color(t.fg)
-            .text_size(px(text::XS))
+            .text_size(text::XS)
             .child(self.text.clone())
             .children(self.keys.clone().map(|k| kbd(k, &t)))
     }
@@ -183,7 +183,7 @@ impl TagSize {
         }
     }
 
-    fn font(self) -> f32 {
+    fn font(self) -> Rems {
         match self {
             Self::Sm => text::XS,
             _ => text::BASE,
@@ -336,7 +336,7 @@ pub fn tag(
                 .pl(px(lead))
                 .pr(px(8.))
                 .text_color(color)
-                .text_size(px(size.font()))
+                .text_size(size.font())
                 .font_weight(weight::STRONG)
                 .whitespace_nowrap()
                 .num()
@@ -465,7 +465,7 @@ pub fn tag(
         .border_color(edge)
         .bg(fill)
         .text_color(fg)
-        .text_size(px(size.font()))
+        .text_size(size.font())
         .font_weight(wt)
         .whitespace_nowrap()
         .num();
@@ -539,7 +539,7 @@ pub fn button(
         .rounded(px(metric::RADIUS_SM))
         .border_1()
         .whitespace_nowrap()
-        .text_size(px(text::SM))
+        .text_size(text::SM)
         .font_weight(weight::STRONG)
         .child(label.to_string());
     match disabled {
@@ -609,7 +609,7 @@ pub fn kbd(label: impl Into<SharedString>, t: &Theme) -> impl IntoElement {
         .border_1()
         .border_color(t.control_edge)
         .text_color(t.muted)
-        .text_size(px(text::MICRO))
+        .text_size(text::MICRO)
         .mono()
         .font_weight(weight::MEDIUM)
         .child(label.into())
@@ -628,7 +628,7 @@ pub fn badge(n: usize, t: &Theme) -> impl IntoElement {
         .rounded_full()
         .bg(t.surface_3)
         .text_color(t.fg_2)
-        .text_size(px(text::MICRO))
+        .text_size(text::MICRO)
         .mono()
         .font_weight(weight::MEDIUM)
         .child(n.to_string())
@@ -652,7 +652,7 @@ pub fn status_badge(
         .rounded(px(metric::RADIUS_XS))
         .bg(tone.tint(t))
         .text_color(color)
-        .text_size(px(text::MICRO))
+        .text_size(text::MICRO)
         .font_weight(weight::MEDIUM)
         .whitespace_nowrap()
         .children(icon_name.map(|n| icon(n, 11., color)))
@@ -680,7 +680,7 @@ pub fn chip(
         .border_1()
         .border_color(if selected { t.accent } else { t.control_edge })
         .bg(if selected { t.accent_tint } else { t.surface })
-        .text_size(px(text::SM))
+        .text_size(text::SM)
         .font_weight(weight::MEDIUM)
         .text_color(if selected { t.accent_fg } else { t.fg_2 })
         .whitespace_nowrap()
@@ -694,7 +694,7 @@ pub fn chip(
     if let Some(n) = count {
         el = el.child(
             div()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(if selected { t.accent_fg } else { t.muted })
                 .num()
                 .child(n.to_string()),
@@ -734,7 +734,7 @@ pub fn segmented(
                 .h_full()
                 .px_3()
                 .rounded(px(metric::RADIUS_XS))
-                .text_size(px(text::SM))
+                .text_size(text::SM)
                 .cursor_pointer()
                 .whitespace_nowrap()
                 .on_click(move |_, window, cx| on_select(ix, window, cx))
@@ -832,7 +832,7 @@ pub fn banner(
         .bg(tone.tint(t))
         .border_b_1()
         .border_color(t.border_soft)
-        .text_size(px(text::BASE))
+        .text_size(text::BASE)
         .text_color(t.fg_2)
         .child(icon(tone.icon(), 20., color))
         .child(
@@ -863,7 +863,7 @@ pub fn empty_state(
         .child(icon(icon_name, 64., t.meta))
         .child(
             div()
-                .text_size(px(text::LG))
+                .text_size(text::LG)
                 .font_weight(weight::STRONG)
                 .text_color(t.fg)
                 .child(title.to_string()),
@@ -871,7 +871,7 @@ pub fn empty_state(
         .children((!hint.is_empty()).then(|| {
             div()
                 .max_w(px(metric::MEASURE))
-                .text_size(px(text::BASE))
+                .text_size(text::BASE)
                 .text_color(t.muted)
                 .child(hint.to_string())
         }))
@@ -909,7 +909,7 @@ pub fn see_all(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
             .h(px(metric::H_CONTROL_SM))
             .px_2()
             .rounded(px(metric::RADIUS_SM))
-            .text_size(px(text::SM))
+            .text_size(text::SM)
             .font_weight(weight::MEDIUM)
             .text_color(t.fg_2)
             .cursor_pointer()
@@ -922,7 +922,7 @@ pub fn see_all(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
 
 pub fn section_title(title: &str, t: &Theme) -> impl IntoElement {
     div()
-        .text_size(px(text::LG))
+        .text_size(text::LG)
         .font_weight(weight::STRONG)
         .text_color(t.fg)
         .child(title.to_string())

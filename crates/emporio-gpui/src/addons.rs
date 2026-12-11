@@ -153,7 +153,7 @@ impl Emporio {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .font_weight(weight::MEDIUM)
                                 .text_color(t.success)
                                 .child(widgets::icon("check", 14., t.success))
@@ -238,7 +238,7 @@ impl Emporio {
             let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
                 div()
                     .truncate()
-                    .text_size(px(text::BASE))
+                    .text_size(text::BASE)
                     .font_weight(weight::MEDIUM)
                     .text_color(t.fg)
                     .child(addon.name.clone()),
@@ -247,7 +247,7 @@ impl Emporio {
                 text_col = text_col.child(
                     div()
                         .truncate()
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .text_color(t.muted)
                         .child(addon.summary.clone()),
                 );

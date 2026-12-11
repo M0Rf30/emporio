@@ -111,7 +111,7 @@ impl Emporio {
             .py_3()
             .rounded(px(metric::RADIUS_MD))
             .bg(t.surface)
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .text_color(t.muted)
             .child(widgets::icon(icon, 20., t.meta))
             .child(div().flex_1().min_w_0().child(message.to_string()))
@@ -149,14 +149,14 @@ impl Emporio {
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(text::MD))
+                                .text_size(text::MD)
                                 .font_weight(weight::STRONG)
                                 .text_color(color)
                                 .child(safety.rating.label()),
                         )
                         .child(
                             div()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .text_color(t.fg_2)
                                 .child(safety.summary()),
                         ),
@@ -167,7 +167,7 @@ impl Emporio {
                         .flex_none()
                         .items_center()
                         .gap_1()
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .font_weight(weight::MEDIUM)
                         .text_color(t.fg_2)
                         .child(if open {
@@ -219,14 +219,14 @@ fn finding_row(finding: &Finding, open: bool, t: &Theme) -> impl IntoElement {
     let (icon, color) = severity_style(finding.severity, t);
     let mut body = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
         div()
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .text_color(t.fg)
             .child(finding.title.clone()),
     );
     if open {
         body = body.child(
             div()
-                .text_size(px(text::SM))
+                .text_size(text::SM)
                 .text_color(t.muted)
                 .child(finding.description.clone()),
         );
@@ -235,7 +235,7 @@ fn finding_row(finding: &Finding, open: bool, t: &Theme) -> impl IntoElement {
                 div()
                     .flex()
                     .gap_2()
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(t.fg_2)
                     .child(div().text_color(t.meta).child("•"))
                     .child(div().flex_1().min_w_0().child(item.clone())),
@@ -262,7 +262,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
         .border_color(t.border_soft);
     list = list.child(
         div()
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .font_weight(weight::STRONG)
             .text_color(t.fg)
             .child(emporio_core::fl!("page-safety-all")),
@@ -273,7 +273,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .text_color(t.warn)
                 .child(widgets::icon("info", 12., t.warn))
                 .child(emporio_core::fl!("page-safety-overridden")),
@@ -290,7 +290,7 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(text::MICRO))
+                        .text_size(text::MICRO)
                         .font_weight(weight::STRONG)
                         .text_color(t.muted)
                         .child(group.title.clone()),
@@ -299,14 +299,14 @@ fn full_list(safety: &Safety, t: &Theme) -> impl IntoElement {
                     let mut row = div()
                         .flex()
                         .gap_3()
-                        .text_size(px(text::SM))
+                        .text_size(text::SM)
                         .text_color(t.fg_2)
                         .child(div().flex_1().min_w_0().child(e.label.clone()));
                     if let Some(note) = &e.note {
                         row = row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(text::XS))
+                                .text_size(text::XS)
                                 .text_color(t.meta)
                                 .child(note.clone()),
                         );
