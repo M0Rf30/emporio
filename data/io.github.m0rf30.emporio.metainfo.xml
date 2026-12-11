@@ -76,6 +76,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.6.1" date="2026-12-11">
+      <description>
+        <p>Checking for firmware updates no longer fails when the firmware information has not changed since the last check.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-11">
       <description>
         <p>The app now follows the Mandara palette, text scale and fonts.</p>
