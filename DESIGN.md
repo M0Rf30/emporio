@@ -62,7 +62,7 @@ emporio [--no-window] [--search QUERY] [PATH|URI]...
 emporio --status | --help | --version
 ```
 
-The first instance takes `io.github.m0rf30.Emporio` on the session bus (zbus, on its own
+The first instance takes `io.github.m0rf30.emporio` on the session bus (zbus, on its own
 executor thread). Any later invocation sends its arguments to it and exits: no arguments
 calls `Activate()` (window shown or raised), each `PATH|URI` calls `OpenRef(uri)`, `--search`
 calls `Search(query)`. Relative paths are made absolute first, since the owner runs elsewhere.
@@ -80,8 +80,8 @@ config. `Ctrl+Q` always quits.
 
 | Object | Interface | Calls |
 |---|---|---|
-| `/io/github/m0rf30/Emporio` | `io.github.m0rf30.Emporio` | `Activate()`, `OpenRef(s)`, `Search(s)` |
-| `/io/github/m0rf30/Emporio/SearchProvider` | `org.gnome.Shell.SearchProvider2` | `GetInitialResultSet`, `GetSubsearchResultSet`, `GetResultMetas`, `ActivateResult` (opens the app page), `LaunchSearch` (opens the window on the search) |
+| `/io/github/m0rf30/emporio` | `io.github.m0rf30.emporio` | `Activate()`, `OpenRef(s)`, `Search(s)` |
+| `/io/github/m0rf30/emporio/SearchProvider` | `org.gnome.Shell.SearchProvider2` | `GetInitialResultSet`, `GetSubsearchResultSet`, `GetResultMetas`, `ActivateResult` (opens the app page), `LaunchSearch` (opens the window on the search) |
 
 **Search provider.** Uses the same `Catalog::search` and blocklist `Policy` as the search
 field, up to 20 results; a request that arrives before the first catalog load waits for it.
@@ -131,12 +131,12 @@ and firmware updates each keep their own). The first check after startup only no
 
 | File | Destination |
 |---|---|
-| `io.github.m0rf30.Emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `application/vnd.flatpak`, firmware `application/vnd.ms-cab-compressed`, `x-scheme-handler/flatpak+https`, `appstream`) |
-| `io.github.m0rf30.Emporio.service` | `/usr/share/dbus-1/services/` (activates `emporio --no-window` for the first shell search; fix `Exec=` to the binary path) |
-| `io.github.m0rf30.Emporio.search-provider.ini` | `/usr/share/gnome-shell/search-providers/` |
-| `io.github.m0rf30.Emporio.autostart.desktop` | `/etc/xdg/autostart/` (optional: start in the background at login, for update checks) |
+| `io.github.m0rf30.emporio.desktop` | `/usr/share/applications/` (handles `application/vnd.flatpak.ref`, `application/vnd.flatpak`, firmware `application/vnd.ms-cab-compressed`, `x-scheme-handler/flatpak+https`, `appstream`) |
+| `io.github.m0rf30.emporio.service` | `/usr/share/dbus-1/services/` (activates `emporio --no-window` for the first shell search; fix `Exec=` to the binary path) |
+| `io.github.m0rf30.emporio.search-provider.ini` | `/usr/share/gnome-shell/search-providers/` |
+| `io.github.m0rf30.emporio.autostart.desktop` | `/etc/xdg/autostart/` (optional: start in the background at login, for update checks) |
 
-To make it the handler: `xdg-mime default io.github.m0rf30.Emporio.desktop application/vnd.flatpak.ref x-scheme-handler/flatpak+https`.
+To make it the handler: `xdg-mime default io.github.m0rf30.emporio.desktop application/vnd.flatpak.ref x-scheme-handler/flatpak+https`.
 
 ## Safety and add-ons
 
@@ -231,7 +231,7 @@ not flathub.org.
 request: every authenticated response carries a renewed cookie, which emporio stores again, and
 the running app verifies the session every 6 hours. After a day without use, or after
 `401 not_logged_in`, the session is dropped and a notice asks to sign in again. It is stored in
-the Secret Service keyring (`oo7`, pure Rust; attributes `application=io.github.m0rf30.Emporio`,
+the Secret Service keyring (`oo7`, pure Rust; attributes `application=io.github.m0rf30.emporio`,
 `service=flathub-session`; inside a Flatpak oo7 uses the Secret portal). Without a keyring it
 falls back to `$XDG_DATA_HOME/emporio/flathub-session.json`, written 0600 and atomically.
 Sign out calls `POST /auth/logout` and deletes the stored session.
@@ -339,18 +339,18 @@ enabling), and installing a `.cab` file (also reachable by opening one with empo
 
 ## Flatpak packaging
 
-`packaging/io.github.m0rf30.Emporio.yml` repackages the released Linux tarballs on
+`packaging/io.github.m0rf30.emporio.yml` repackages the released Linux tarballs on
 `org.freedesktop.Platform//25.08`; there is no source build. The manifest names the latest
 release: its two URLs and sha256 values are updated after each release. The release workflow
 swaps the tarballs for the ones it has just built, so it needs no edit.
 
 ```
-flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.Emporio.yml
+flatpak-builder --user --install --force-clean build-dir packaging/io.github.m0rf30.emporio.yml
 ```
 
 Permissions: Wayland and fallback X11 (gpui uses either), IPC, DRI, network, `talk-name=org.freedesktop.Flatpak` (every
 `flatpak` call runs as `flatpak-spawn --host`), `talk-name=org.freedesktop.Notifications`,
-`own-name=io.github.m0rf30.Emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
+`own-name=io.github.m0rf30.emporio`, no extra permission for the keyring (the Secret portal), read-only `xdg-data/flatpak`, `/var/lib/flatpak` and
 `host-etc` (distributor config in `/run/host/etc/emporio/`), writable
 `xdg-data/flatpak/overrides` and `talk-name=org.freedesktop.impl.portal.PermissionStore` (the
 Permissions page), and `system-talk-name` for `org.freedesktop.sysupdate1` (OS updates),

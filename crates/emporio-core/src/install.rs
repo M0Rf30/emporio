@@ -567,14 +567,14 @@ mod tests {
         let root = scratch("sandbox");
         fs::write(
             root.join(FLATPAK_INFO),
-            "[Application]\nname=io.github.m0rf30.Emporio\n",
+            "[Application]\nname=io.github.m0rf30.emporio\n",
         )
         .unwrap();
         assert!(sandboxed_in(&root));
         // XDG_DATA_HOME is the app's private dir; the installations are in the real home.
         let env = |key: &str| match key {
             "XDG_DATA_HOME" => Some(PathBuf::from(
-                "/home/u/.var/app/io.github.m0rf30.Emporio/data",
+                "/home/u/.var/app/io.github.m0rf30.emporio/data",
             )),
             "HOME" => Some(PathBuf::from("/home/u")),
             _ => None,

@@ -2,7 +2,7 @@
 //! and desktop notifications.
 //!
 //! The first instance owns [`NAME`] and serves two objects on it:
-//! - [`PATH`], `io.github.m0rf30.Emporio`: `Activate()`, `OpenRef(uri)`, `Search(query)`;
+//! - [`PATH`], `io.github.m0rf30.emporio`: `Activate()`, `OpenRef(uri)`, `Search(query)`;
 //! - [`PROVIDER_PATH`], `org.gnome.Shell.SearchProvider2`, answered from the same catalog and
 //!   blocklists as the in-app search.
 //!
@@ -31,9 +31,9 @@ use futures::channel::{mpsc, oneshot};
 use zbus::{Connection, Variant, connection::Builder, fdo};
 
 /// Well-known bus name, desktop id and window `app_id`.
-pub const NAME: &str = "io.github.m0rf30.Emporio";
-const PATH: &str = "/io/github/m0rf30/Emporio";
-pub const PROVIDER_PATH: &str = "/io/github/m0rf30/Emporio/SearchProvider";
+pub const NAME: &str = "io.github.m0rf30.emporio";
+const PATH: &str = "/io/github/m0rf30/emporio";
+pub const PROVIDER_PATH: &str = "/io/github/m0rf30/emporio/SearchProvider";
 
 /// Something the main thread must do.
 #[derive(Clone, Debug, PartialEq)]
@@ -242,7 +242,7 @@ impl Service {
     }
 }
 
-#[zbus::interface(name = "io.github.m0rf30.Emporio")]
+#[zbus::interface(name = "io.github.m0rf30.emporio")]
 impl Service {
     fn activate(&self) {
         self.send(Command::Activate);

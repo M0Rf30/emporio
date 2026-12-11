@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.m0rf30.Emporio</id>
+  <id>io.github.m0rf30.emporio</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <name>Emporio</name>
@@ -30,7 +30,7 @@
       <li>Distributor configuration with blocklists and a curated page, compatible with Bazaar</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.m0rf30.Emporio.desktop</launchable>
+  <launchable type="desktop-id">io.github.m0rf30.emporio.desktop</launchable>
   <screenshots>
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/M0Rf30/emporio/main/design/shots/01-explore.png</image>
@@ -52,7 +52,7 @@
   <url type="homepage">https://github.com/M0Rf30/emporio</url>
   <url type="bugtracker">https://github.com/M0Rf30/emporio/issues</url>
   <provides>
-    <id>io.github.m0rf30.Emporio.desktop</id>
+    <id>io.github.m0rf30.emporio.desktop</id>
     <mediatype>application/vnd.flatpak.ref</mediatype>
     <mediatype>application/vnd.ms-cab-compressed</mediatype>
     <mediatype>x-scheme-handler/flatpak+https</mediatype>
@@ -60,6 +60,7 @@
   </provides>
   <categories>
     <category>System</category>
+    <category>Settings</category>
     <category>PackageManager</category>
   </categories>
   <content_rating type="oars-1.1"/>
