@@ -399,9 +399,10 @@ fn op_scope(op: &Op) -> Scope {
         | Op::RemoteDelete { scope, .. }
         | Op::RemoteEnable { scope, .. } => *scope,
         // The OS belongs to the system, whatever the installation.
-        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
-            Scope::System
-        }
+        Op::SystemUpdate { .. }
+        | Op::SystemVacuum { .. }
+        | Op::SystemFollow
+        | Op::SystemFeature { .. } => Scope::System,
         // So is the firmware.
         Op::FirmwareInstall { .. }
         | Op::FirmwareVerify { .. }
@@ -416,7 +417,7 @@ fn op_scope(op: &Op) -> Scope {
 /// Past and progressive verb of an operation.
 fn op_verbs(op: &Op) -> (String, String) {
     match op {
-        Op::Update { .. } | Op::SystemUpdate { .. } => (
+        Op::Update { .. } | Op::SystemUpdate { .. } | Op::SystemFollow => (
             emporio_core::fl!("lists-verb-updated"),
             emporio_core::fl!("lists-verb-updating"),
         ),
@@ -1550,7 +1551,7 @@ impl Emporio {
             let st = s.system.state.as_ref()?;
             let tag = s.system_tag(false)?;
             let (from, to) = match &st.status.state {
-                State::Available(v) | State::Downloaded(v) => {
+                State::Available(v) | State::Downloaded(v) | State::Interrupted(v) => {
                     (st.status.current.clone(), Some(v.clone()))
                 }
                 State::RestartNeeded(v) => (st.os.image_version.clone(), Some(v.clone())),

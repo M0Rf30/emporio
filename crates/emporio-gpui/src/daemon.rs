@@ -438,6 +438,26 @@ impl Notifier {
     }
 }
 
+/// Asks the Background portal to let this process run without a window (`reason` is shown to
+/// the user). Does not wait for the answer: the portal keeps it, and the process runs on
+/// either way.
+pub async fn request_background(reason: String) -> zbus::Result<()> {
+    let connection = Connection::session().await?;
+    let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+    options.insert("reason", Variant::from(reason));
+    options.insert("autostart", Variant::from(false));
+    connection
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Background"),
+            "RequestBackground",
+            &("", options),
+        )
+        .await?;
+    Ok(())
+}
+
 // Status line
 
 /// What is pending: apps, the operating system and device firmware.
@@ -448,6 +468,8 @@ pub struct Pending {
     pub firmware: usize,
     /// The name of the OS and the version a download or install would bring.
     pub update: Option<(String, String)>,
+    /// `update` is a download that was interrupted and has to be started again.
+    pub interrupted: bool,
     /// The name of the OS and the installed version that a restart would start.
     pub restart: Option<(String, String)>,
 }
@@ -484,6 +506,10 @@ impl Pending {
         match client.status(&host, os.image_version.as_deref()) {
             Ok(status) => match status.state {
                 State::Available(v) | State::Downloaded(v) => pending.update = Some((name, v)),
+                State::Interrupted(v) => {
+                    pending.update = Some((name, v));
+                    pending.interrupted = true;
+                }
                 State::RestartNeeded(v) => pending.restart = Some((name, v)),
                 State::Incomplete(_) | State::UpToDate => {}
             },
@@ -516,11 +542,19 @@ impl Pending {
             lines.push(emporio_core::fl!("os-status-apps", count = self.apps));
         }
         if let Some((name, version)) = &self.update {
-            lines.push(emporio_core::fl!(
-                "os-status-available",
-                name = name.as_str(),
-                version = version.as_str()
-            ));
+            lines.push(if self.interrupted {
+                emporio_core::fl!(
+                    "os-status-interrupted",
+                    name = name.as_str(),
+                    version = version.as_str()
+                )
+            } else {
+                emporio_core::fl!(
+                    "os-status-available",
+                    name = name.as_str(),
+                    version = version.as_str()
+                )
+            });
         }
         if self.firmware > 0 {
             lines.push(emporio_core::fl!(
@@ -761,7 +795,7 @@ mod tests {
             apps: 3,
             firmware: 0,
             update: Some(("MorfeOS".into(), "2".into())),
-            restart: None,
+            ..Pending::default()
         }
         .json();
         assert_eq!(
@@ -780,15 +814,25 @@ mod tests {
         assert_eq!(firmware["text"], "2");
         assert_eq!(firmware["tooltip"], "2 firmware updates");
         let restart = Pending {
-            apps: 0,
-            firmware: 0,
-            update: None,
             restart: Some(("MorfeOS".into(), "1".into())),
+            ..Pending::default()
         }
         .json();
         let restart = parse(restart);
         assert_eq!(restart["alt"], "restart");
         assert_eq!(restart["text"], "1");
+        // An interrupted download is an update waiting to be started again.
+        let interrupted = parse(
+            Pending {
+                update: Some(("MorfeOS".into(), "3".into())),
+                interrupted: true,
+                ..Pending::default()
+            }
+            .json(),
+        );
+        assert_eq!(interrupted["alt"], "system");
+        assert_eq!(interrupted["text"], "1");
+        assert_eq!(interrupted["tooltip"], "MorfeOS 3: download interrupted");
     }
 
     #[test]

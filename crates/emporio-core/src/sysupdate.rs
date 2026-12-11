@@ -11,9 +11,10 @@
 //! Run them on a background executor.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_lite::StreamExt;
 use futures_lite::future::{block_on, or};
@@ -54,8 +55,8 @@ const OFFLINE: u64 = 1;
 /// How long to wait for the bus to say whether sysupdated exists.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How often a running job's progress is read.
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// How often a running job's `cancelled` flag is looked at.
+const CANCEL_INTERVAL: Duration = Duration::from_millis(250);
 
 const CANCELLED: &str = "Cancelled";
 
@@ -317,6 +318,9 @@ pub enum State {
     Available(String),
     /// A newer version is downloaded and waits to be installed.
     Downloaded(String),
+    /// A download of a newer version was interrupted: what is on disk cannot be continued, it
+    /// is vacuumed and fetched again.
+    Interrupted(String),
     /// The newest version is installed but the system still runs an older one.
     RestartNeeded(String),
     /// The current version is installed but incomplete: acquire and install it again.
@@ -325,30 +329,98 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
-    /// The newest installed version (`GetVersion`), not necessarily the one running.
+    /// The newest version that is installed for good (neither staged nor partial), not
+    /// necessarily the one running.
     pub current: Option<String>,
     /// The newest version the server offers, or the newest installed one when offline.
     pub newest: Option<VersionInfo>,
     pub state: State,
 }
 
-/// `current` and `newest` are the descriptions of the installed and the newest version;
-/// `booted` is the running version, known for the host only.
+/// [`Client::overview`]: the status of a target and its versions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overview {
+    pub status: Status,
+    /// Newest first.
+    pub versions: Vec<VersionInfo>,
+    /// The versions come from the disk: the server could not be asked.
+    pub offline: bool,
+}
+
+/// What a sysupdated job does to a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    /// Downloads a version (`Target.Acquire`).
+    Acquire,
+    /// Puts a downloaded version in place (`Target.Install`).
+    Install,
+    /// Deletes old versions (`Target.Vacuum`).
+    Vacuum,
+}
+
+impl JobKind {
+    fn method(self) -> &'static str {
+        match self {
+            JobKind::Acquire => "Acquire",
+            JobKind::Install => "Install",
+            JobKind::Vacuum => "Vacuum",
+        }
+    }
+
+    /// What the job is doing, for a step of the queue.
+    fn label(self) -> String {
+        match self {
+            JobKind::Acquire => crate::fl!("core-sysupdate-downloading"),
+            JobKind::Install => crate::fl!("core-sysupdate-installing"),
+            JobKind::Vacuum => crate::fl!("core-sysupdate-vacuuming"),
+        }
+    }
+
+    fn parse(kind: &str) -> Option<JobKind> {
+        match kind {
+            "acquire" => Some(JobKind::Acquire),
+            "install" => Some(JobKind::Install),
+            "vacuum" => Some(JobKind::Vacuum),
+            _ => None,
+        }
+    }
+}
+
+/// A job that sysupdated is running (`Manager.ListJobs`), whoever started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningJob {
+    pub id: u64,
+    pub kind: JobKind,
+    /// Percent.
+    pub progress: u32,
+    /// The D-Bus object path of the job.
+    pub path: String,
+}
+
+/// `current` and `newest` are the descriptions of the installed (neither staged nor partial)
+/// and the newest version; `booted` is the running version, known for the host only.
+///
+/// sysupdated reports a downloaded version that waits for `Install` as `installed` *and*
+/// `pending`, and an interrupted download as `installed` *and* `partial`, so those flags
+/// decide, not `installed`. A version with both is half downloaded: `partial` wins.
 fn derive_state(
     booted: Option<&str>,
     current: Option<&VersionInfo>,
     newest: Option<&VersionInfo>,
 ) -> State {
     if let Some(n) = newest
-        && !n.installed
         && !n.obsolete
         && current.is_none_or(|c| compare_versions(&n.version, &c.version) == Ordering::Greater)
     {
-        return if n.pending {
-            State::Downloaded(n.version.clone())
-        } else {
-            State::Available(n.version.clone())
-        };
+        if n.partial {
+            return State::Interrupted(n.version.clone());
+        }
+        if n.pending {
+            return State::Downloaded(n.version.clone());
+        }
+        if !n.installed {
+            return State::Available(n.version.clone());
+        }
     }
     if let Some(c) = current {
         if c.incomplete {
@@ -460,7 +532,7 @@ fn status_message(status: i32) -> String {
 #[derive(Clone, Debug)]
 pub struct Client {
     conn: Connection,
-    progress_interval: Duration,
+    cancel_interval: Duration,
 }
 
 async fn with_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> Option<T> {
@@ -549,13 +621,13 @@ impl Client {
     pub fn new(conn: Connection) -> Client {
         Client {
             conn,
-            progress_interval: PROGRESS_INTERVAL,
+            cancel_interval: CANCEL_INTERVAL,
         }
     }
 
     #[cfg(test)]
-    fn with_progress_interval(mut self, interval: Duration) -> Client {
-        self.progress_interval = interval;
+    fn with_cancel_interval(mut self, interval: Duration) -> Client {
+        self.cancel_interval = interval;
         self
     }
 
@@ -647,33 +719,84 @@ impl Client {
         })
     }
 
-    /// Where `target` stands. `booted` is the running version (see
-    /// [`OsRelease::image_version`]) and only means something for the host. Asks the network
-    /// for the newest version, falling back to what is installed when that fails.
+    /// Where `target` stands. See [`Client::overview`].
     pub fn status(&self, target: &Target, booted: Option<&str>) -> Result<Status> {
-        let current = self.version(target)?;
-        let (versions, offline) = match self.versions(target, false) {
-            Ok(versions) => (versions, false),
+        self.overview(target, booted, 0).map(|o| o.status)
+    }
+
+    /// Where `target` stands and the newest `limit` versions, described.
+    ///
+    /// `booted` is the running version (see [`OsRelease::image_version`]) and only means
+    /// something for the host. Asks the network once (`List`), falling back to what is
+    /// installed when that fails. The versions on disk are described offline, only the
+    /// others online, as each online call downloads the checksums again.
+    pub fn overview(
+        &self,
+        target: &Target,
+        booted: Option<&str>,
+        limit: usize,
+    ) -> Result<Overview> {
+        let installed = self.versions(target, true)?;
+        let (names, offline) = match self.versions(target, false) {
+            Ok(names) => (names, false),
             Err(e) => {
                 log::debug!("listing versions of {}: {e}", target.name);
-                (self.versions(target, true)?, true)
+                (installed.clone(), true)
             }
         };
-        let newest = match versions.first() {
-            Some(version) => Some(self.describe(target, version, offline)?),
+        let mut described: HashMap<String, VersionInfo> = HashMap::new();
+        let mut describe = |version: &str| -> Result<VersionInfo> {
+            if let Some(info) = described.get(version) {
+                return Ok(info.clone());
+            }
+            let local = offline || installed.iter().any(|v| v == version);
+            let info = match self.describe(target, version, local) {
+                Ok(info) => info,
+                Err(e) if !local => {
+                    log::debug!("describing {version}: {e}");
+                    self.describe(target, version, true)?
+                }
+                Err(e) => return Err(e),
+            };
+            described.insert(version.to_string(), info.clone());
+            Ok(info)
+        };
+        let newest = match names.first() {
+            Some(version) => Some(describe(version)?),
             None => None,
         };
-        let current_info = match &current {
-            Some(c) if newest.as_ref().is_some_and(|n| n.version == *c) => newest.clone(),
-            Some(c) => self.describe(target, c, true).ok(),
-            None => None,
-        };
-        let state = derive_state(booted, current_info.as_ref(), newest.as_ref());
-        Ok(Status {
-            current,
-            newest,
-            state,
+        // A staged or half downloaded version is "installed" for sysupdated but not in place.
+        let current = installed.iter().find_map(|version| {
+            describe(version)
+                .inspect_err(|e| log::debug!("describing {version}: {e}"))
+                .ok()
+                .filter(|info| info.installed && !info.pending && !info.partial)
+        });
+        let versions = names
+            .iter()
+            .take(limit)
+            .filter_map(|version| {
+                describe(version)
+                    .inspect_err(|e| log::debug!("describing {version}: {e}"))
+                    .ok()
+            })
+            .collect();
+        let state = derive_state(booted, current.as_ref(), newest.as_ref());
+        Ok(Overview {
+            status: Status {
+                current: current.map(|c| c.version),
+                newest,
+                state,
+            },
+            versions,
+            offline,
         })
+    }
+
+    /// The jobs sysupdated is running that change a target: downloads, installs and vacuums.
+    /// The jobs are not told apart by target.
+    pub fn running_jobs(&self) -> Result<Vec<RunningJob>> {
+        self.block(self.list_jobs())
     }
 
     /// Deletes old installed versions; returns how many instances were removed. Needs
@@ -743,13 +866,64 @@ impl Client {
 // ---------------------------------------------------------------------------------------------
 // Jobs
 
-/// Runs a [`Op::SystemUpdate`], [`Op::SystemVacuum`] or [`Op::SystemFeature`] to the end,
-/// reporting on `events`. `cancelled` is polled to cancel the running job.
+/// How many times a step looks for a job of somebody else to follow, or retries after the
+/// target turned out to be busy, before giving up.
+const MAX_ATTEMPTS: u32 = 8;
+
+/// How long a job may be unknown to the bus without its removal being announced.
+const LOST_GRACE: Duration = Duration::from_secs(2);
+
+const DBUS: &str = "org.freedesktop.DBus";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const NO_CANDIDATE: &str = "org.freedesktop.sysupdate1.NoCandidate";
+const EBUSY: &str = "System.Error.EBUSY";
+
+/// The target has nothing to do for this step: it is downloaded, installed or off already.
+fn is_no_candidate(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(name, ..) if name.as_str() == NO_CANDIDATE)
+}
+
+/// Another job of the target is running (sysupdated keeps one at a time per target).
+fn is_busy(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::MethodError(name, detail, _) => {
+            name.as_str() == EBUSY || detail.as_deref().is_some_and(|d| d.contains("busy"))
+        }
+        zbus::Error::FDO(f) => {
+            matches!(&**f, fdo::Error::Failed(detail) if detail.contains("busy"))
+        }
+        _ => false,
+    }
+}
+
+fn is_unknown_object(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::FDO(f) if matches!(**f, fdo::Error::UnknownObject(_)))
+}
+
+fn lost() -> zbus::Error {
+    zbus::Error::Failure(crate::fl!("core-sysupdate-lost"))
+}
+
+/// How a step ended without a failure.
+enum Done {
+    /// A job ran (ours or one that was already running) and succeeded.
+    Job,
+    /// There was nothing to do.
+    NoWork,
+    /// A vacuum ran and removed this many versions.
+    Vacuumed(u32),
+}
+
+/// Runs a [`Op::SystemUpdate`], [`Op::SystemVacuum`], [`Op::SystemFollow`] or
+/// [`Op::SystemFeature`] to the end,
+/// reporting on `events`. `cancelled` is polled to cancel the running job; `commit` is called
+/// before the step that cannot be cancelled and answers whether it may go on.
 pub(crate) fn run(
     client: &Client,
     op: &Op,
     events: &Sender<Event>,
     cancelled: &AtomicBool,
+    commit: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
     let say = |event: Event| {
         // Nobody listening anymore does not stop the job: it runs on in the daemon.
@@ -762,44 +936,81 @@ pub(crate) fn run(
             label,
         })
     };
+    let vacuumed = |done: Done| {
+        if let Done::Vacuumed(count) = done {
+            say(Event::Log(if count == 0 {
+                crate::fl!("core-sysupdate-vacuumed-none")
+            } else {
+                crate::fl!("core-sysupdate-vacuumed", count = count)
+            }));
+        }
+    };
     block_on(async {
         match op {
             Op::SystemUpdate {
                 target,
                 version,
+                vacuum_first,
                 download,
                 install,
             } => {
-                let total = u32::from(*download) + u32::from(*install);
-                let mut index = 0;
-                let t = proxy(&client.conn, SERVICE, &target.path, TARGET)
-                    .await
-                    .map_err(|e| describe(&e))?;
-                // Subscribe before the call that starts a job: it can end before we look.
-                let mut removed = client.job_removed().await.map_err(|e| describe(&e))?;
+                let steps: Vec<JobKind> = [
+                    (*vacuum_first, JobKind::Vacuum),
+                    (*download, JobKind::Acquire),
+                    (*install, JobKind::Install),
+                ]
+                .into_iter()
+                .filter(|(wanted, _)| *wanted)
+                .map(|(_, kind)| kind)
+                .collect();
+                let total = steps.len() as u32;
                 let requested = version.as_deref().unwrap_or("");
-                for (wanted, method, label) in [
-                    (
-                        *download,
-                        "Acquire",
-                        crate::fl!("core-sysupdate-downloading"),
-                    ),
-                    (*install, "Install", crate::fl!("core-sysupdate-installing")),
-                ] {
-                    if !wanted {
-                        continue;
-                    }
+                for (index, kind) in steps.into_iter().enumerate() {
                     if cancelled.load(AtomicOrdering::SeqCst) {
                         return Err(CANCELLED.to_string());
                     }
-                    index += 1;
-                    step(index, total, label);
-                    let (_version, id, path): (String, u64, OwnedObjectPath) =
-                        call_interactive(&t, method, &(requested, 0u64))
-                            .await
-                            .map_err(|e| describe(&e))?;
+                    // Past this point the update is being put in place, which cannot stop
+                    // half way.
+                    if kind == JobKind::Install && !commit() {
+                        return Err(CANCELLED.to_string());
+                    }
+                    step(index as u32 + 1, total, kind.label());
+                    let done = client
+                        .run_step(target, kind, requested, events, cancelled, commit)
+                        .await?;
+                    if cancelled.load(AtomicOrdering::SeqCst) {
+                        return Err(CANCELLED.to_string());
+                    }
+                    vacuumed(done);
+                }
+                Ok(())
+            }
+            Op::SystemVacuum { target } => {
+                step(1, 1, crate::fl!("core-sysupdate-vacuuming"));
+                let done = client
+                    .run_step(target, JobKind::Vacuum, "", events, cancelled, commit)
+                    .await?;
+                vacuumed(done);
+                Ok(())
+            }
+            Op::SystemFollow => {
+                let mut followed = 0;
+                loop {
+                    followed += 1;
+                    if followed > MAX_ATTEMPTS {
+                        return Err(crate::fl!("core-sysupdate-busy"));
+                    }
+                    let mut watch = client.watch_jobs().await.map_err(|e| describe(&e))?;
+                    let jobs = client.list_jobs().await.map_err(|e| describe(&e))?;
+                    let Some(job) = jobs.first() else {
+                        return Ok(());
+                    };
+                    if job.kind == JobKind::Install && !commit() {
+                        return Err(CANCELLED.to_string());
+                    }
+                    step(followed, followed, job.kind.label());
                     let status = client
-                        .wait_for_job(&mut removed, id, path.as_str(), events, cancelled)
+                        .wait_for_job(&mut watch, job.id, &job.path, events, cancelled)
                         .await
                         .map_err(|e| describe(&e))?;
                     if cancelled.load(AtomicOrdering::SeqCst) {
@@ -809,19 +1020,6 @@ pub(crate) fn run(
                         return Err(status_message(status));
                     }
                 }
-                Ok(())
-            }
-            Op::SystemVacuum { target } => {
-                step(1, 1, crate::fl!("core-sysupdate-vacuuming"));
-                let (removed, _disabled) = vacuum(&client.conn, target)
-                    .await
-                    .map_err(|e| describe(&e))?;
-                say(Event::Log(if removed == 0 {
-                    crate::fl!("core-sysupdate-vacuumed-none")
-                } else {
-                    crate::fl!("core-sysupdate-vacuumed", count = removed)
-                }));
-                Ok(())
             }
             Op::SystemFeature {
                 target,
@@ -838,77 +1036,274 @@ pub(crate) fn run(
     })
 }
 
+/// What tells that a job is over, or that its daemon is not there to end it.
+struct JobWatch {
+    /// `JobRemoved` of any sysupdated.
+    removed: MessageStream,
+    /// `NameOwnerChanged` of sysupdated's name.
+    owner: MessageStream,
+}
+
+/// Which of the three signals a wait woke up for.
+enum Tick {
+    Removed(Option<zbus::Result<zbus::Message>>),
+    Owner(Option<zbus::Result<zbus::Message>>),
+    Progress(Option<zbus::Result<zbus::Message>>),
+    /// Time to look at `cancelled`.
+    Poll,
+}
+
 impl Client {
-    /// The `JobRemoved` signals of sysupdated.
-    async fn job_removed(&self) -> zbus::Result<MessageStream> {
-        let mut rule = MatchRule::builder()
+    /// Subscribes to the signals that end a job. Do it before the call that starts one (or
+    /// the list that finds one): a job can end before the next line runs, and the signal
+    /// then waits in the stream.
+    ///
+    /// Nothing is pinned to the daemon that runs now: sysupdated exits when idle and a later
+    /// step is served by a new instance with another unique name. [`Client::wait_for_job`]
+    /// checks who sent what once it knows which instance owns the job.
+    async fn watch_jobs(&self) -> zbus::Result<JobWatch> {
+        let removed = MatchRule::builder()
             .msg_type(Type::Signal)
             .path(MANAGER_PATH)
             .interface(MANAGER)
-            .member("JobRemoved");
+            .member("JobRemoved")
+            .build()?;
+        let mut owner = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(DBUS)
+            .member("NameOwnerChanged")
+            .arg(0, SERVICE);
         if self.conn.is_bus() {
-            // Signals carry the sender's unique name: wake the service (it is activated on
-            // demand) and match that, so no other process can end our job.
-            let manager = proxy(&self.conn, SERVICE, MANAGER_PATH, MANAGER).await?;
-            let _: Vec<(u64, String, u32, OwnedObjectPath)> = manager.call("ListJobs", &()).await?;
-            let bus = fdo::DBusProxy::new(&self.conn).await?;
-            let owner = bus
-                .get_name_owner(zbus::names::BusName::try_from(SERVICE)?)
-                .await?;
-            rule = rule.sender(owner.to_string());
+            owner = owner.sender(DBUS);
         }
-        MessageStream::for_match_rule(rule.build()?, &self.conn, None).await
+        Ok(JobWatch {
+            removed: MessageStream::for_match_rule(removed, &self.conn, None).await?,
+            owner: MessageStream::for_match_rule(owner.build()?, &self.conn, None).await?,
+        })
+    }
+
+    /// The unique name of the sysupdated that runs now. `None` on a connection that is not a
+    /// bus: its one peer is the daemon.
+    async fn service_owner(&self) -> zbus::Result<Option<String>> {
+        if !self.conn.is_bus() {
+            return Ok(None);
+        }
+        let bus = fdo::DBusProxy::new(&self.conn).await?;
+        let owner = bus
+            .get_name_owner(zbus::names::BusName::try_from(SERVICE)?)
+            .await
+            .map_err(|_| lost())?;
+        Ok(Some(owner.to_string()))
+    }
+
+    async fn list_jobs(&self) -> zbus::Result<Vec<RunningJob>> {
+        let manager = proxy(&self.conn, SERVICE, MANAGER_PATH, MANAGER).await?;
+        let listed: Vec<(u64, String, u32, OwnedObjectPath)> =
+            manager.call("ListJobs", &()).await?;
+        Ok(listed
+            .into_iter()
+            .filter_map(|(id, kind, progress, path)| {
+                Some(RunningJob {
+                    id,
+                    kind: JobKind::parse(&kind)?,
+                    progress,
+                    path: path.to_string(),
+                })
+            })
+            .collect())
+    }
+
+    /// Runs one step to its end: follows the jobs of somebody else that are in the way, then
+    /// starts the step's own. A step that has nothing to do is done.
+    async fn run_step(
+        &self,
+        target: &Target,
+        kind: JobKind,
+        version: &str,
+        events: &Sender<Event>,
+        cancelled: &AtomicBool,
+        commit: &dyn Fn() -> bool,
+    ) -> std::result::Result<Done, String> {
+        for _ in 0..MAX_ATTEMPTS {
+            let mut watch = self.watch_jobs().await.map_err(|e| describe(&e))?;
+            // A running job would only make the call fail, after asking the user to
+            // authenticate. Its kind decides whether its end is our end.
+            let jobs = self.list_jobs().await.map_err(|e| describe(&e))?;
+            let other = jobs
+                .iter()
+                .find(|j| j.kind == kind)
+                .or_else(|| jobs.first());
+            if let Some(job) = other {
+                // An install that has started cannot be stopped, whoever started it.
+                if job.kind == JobKind::Install && !commit() {
+                    return Err(CANCELLED.to_string());
+                }
+                let status = self
+                    .wait_for_job(&mut watch, job.id, &job.path, events, cancelled)
+                    .await
+                    .map_err(|e| describe(&e))?;
+                if cancelled.load(AtomicOrdering::SeqCst) {
+                    return Err(CANCELLED.to_string());
+                }
+                if status != 0 && job.kind == kind {
+                    return Err(status_message(status));
+                }
+                // Asking again would vacuum again, after a new authentication.
+                if job.kind == JobKind::Vacuum && kind == JobKind::Vacuum {
+                    return Ok(Done::Job);
+                }
+                // Ask again: the step may be done now, which the target tells us.
+                continue;
+            }
+            let started = match kind {
+                JobKind::Vacuum => vacuum(&self.conn, target)
+                    .await
+                    .map(|(removed, _)| (None, removed)),
+                _ => {
+                    let t = proxy(&self.conn, SERVICE, &target.path, TARGET).await;
+                    match t {
+                        Ok(t) => call_interactive(&t, kind.method(), &(version, 0u64))
+                            .await
+                            .map(|(_, id, path): (String, u64, OwnedObjectPath)| {
+                                (Some((id, path)), 0)
+                            }),
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            match started {
+                Ok((None, removed)) => return Ok(Done::Vacuumed(removed)),
+                Ok((Some((id, path)), _)) => {
+                    let status = self
+                        .wait_for_job(&mut watch, id, path.as_str(), events, cancelled)
+                        .await
+                        .map_err(|e| describe(&e))?;
+                    if cancelled.load(AtomicOrdering::SeqCst) {
+                        return Err(CANCELLED.to_string());
+                    }
+                    return if status == 0 {
+                        Ok(Done::Job)
+                    } else {
+                        Err(status_message(status))
+                    };
+                }
+                // Already downloaded, installed, or switched off: nothing to wait for.
+                Err(e) if is_no_candidate(&e) => return Ok(Done::NoWork),
+                // Started by somebody between the list and the call: follow it.
+                Err(e) if is_busy(&e) => {}
+                Err(e) => return Err(describe(&e)),
+            }
+        }
+        Err(crate::fl!("core-sysupdate-busy"))
     }
 
     /// Waits for job `id` to be removed and returns its status, sending its progress as it
-    /// changes and cancelling the job when `cancelled` turns true.
+    /// changes and cancelling the job when `cancelled` turns true. Fails when the daemon that
+    /// serves the job goes away: nothing would announce the end then.
     async fn wait_for_job(
         &self,
-        removed: &mut MessageStream,
+        watch: &mut JobWatch,
         id: u64,
         path: &str,
         events: &Sender<Event>,
         cancelled: &AtomicBool,
     ) -> zbus::Result<i32> {
-        enum Tick {
-            Signal(Option<zbus::Result<zbus::Message>>),
-            Poll,
-        }
+        // The instance of sysupdated that runs the job: only its signals count.
+        let owner = self.service_owner().await?;
+        let from_owner = |message: &zbus::Message| match &owner {
+            Some(owner) => message
+                .header()
+                .sender()
+                .is_some_and(|sender| sender.as_str() == owner),
+            None => true,
+        };
         let job = proxy(&self.conn, SERVICE, path, JOB).await?;
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .path(path.to_owned())
+            .interface(PROPERTIES)
+            .member("PropertiesChanged")
+            .arg(0, JOB)
+            .build()?;
+        let mut changes = MessageStream::for_match_rule(rule, &self.conn, None).await?;
+
+        let report = |percent: u32| {
+            let _ = events.send(Event::Progress {
+                percent: percent.min(100) as u8,
+                speed: None,
+            });
+        };
+        // Where it is now; later changes come as signals.
+        let mut gone_since = None;
+        match job.get_property::<u32>("Progress").await {
+            Ok(percent) => report(percent),
+            // Removed already: its `JobRemoved` is on the way, or never comes.
+            Err(e) if is_unknown_object(&e) => gone_since = Some(Instant::now()),
+            Err(_) => {}
+        }
         let mut cancel_sent = false;
-        let mut last = None;
         loop {
             if !cancel_sent && cancelled.load(AtomicOrdering::SeqCst) {
                 cancel_sent = true;
                 // The job may be gone already; its removal is what we wait for.
                 let _ = job.call::<_, _, ()>("Cancel", &()).await;
             }
-            // Gone or not reporting: the signal tells how it ended.
-            if let Ok(percent) = job.get_property::<u32>("Progress").await
-                && last != Some(percent)
-            {
-                last = Some(percent);
-                let _ = events.send(Event::Progress {
-                    percent: percent.min(100) as u8,
-                    speed: None,
-                });
+            if gone_since.is_some_and(|since| since.elapsed() > LOST_GRACE) {
+                return Err(lost());
             }
-            let tick = or(async { Tick::Signal(removed.next().await) }, async {
-                async_io::Timer::after(self.progress_interval).await;
-                Tick::Poll
-            })
+            let tick = or(
+                or(async { Tick::Removed(watch.removed.next().await) }, async {
+                    Tick::Owner(watch.owner.next().await)
+                }),
+                or(async { Tick::Progress(changes.next().await) }, async {
+                    async_io::Timer::after(self.cancel_interval).await;
+                    Tick::Poll
+                }),
+            )
             .await;
             match tick {
                 Tick::Poll => {}
-                Tick::Signal(None) => {
-                    return Err(zbus::Error::Failure(crate::fl!("core-sysupdate-lost")));
+                Tick::Removed(None) | Tick::Owner(None) | Tick::Progress(None) => {
+                    return Err(lost());
                 }
-                Tick::Signal(Some(message)) => {
+                Tick::Removed(Some(message)) => {
                     let message = message?;
+                    if !from_owner(&message) {
+                        continue;
+                    }
                     let (job_id, _path, status): (u64, OwnedObjectPath, i32) =
                         message.body().deserialize()?;
                     if job_id == id {
                         return Ok(status);
+                    }
+                }
+                Tick::Owner(Some(message)) => {
+                    let message = message?;
+                    let (name, old, _new): (String, String, String) =
+                        message.body().deserialize()?;
+                    // Our instance left, whether or not another took the name.
+                    if name == SERVICE
+                        && !old.is_empty()
+                        && owner.as_ref().is_none_or(|owner| *owner == old)
+                    {
+                        return Err(lost());
+                    }
+                }
+                Tick::Progress(Some(message)) => {
+                    let message = message?;
+                    if !from_owner(&message) {
+                        continue;
+                    }
+                    let (interface, changed, _invalidated): (
+                        String,
+                        HashMap<String, zbus::OwnedVariant>,
+                        Vec<String>,
+                    ) = message.body().deserialize()?;
+                    if interface == JOB
+                        && let Some(percent) = changed.get("Progress")
+                        && let Ok(percent) = u32::try_from(percent)
+                    {
+                        report(percent);
                     }
                 }
             }
@@ -1143,6 +1538,28 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         assert_eq!(derive_state(None, None, None), State::UpToDate);
     }
 
+    /// A version downloaded and waiting for `Install`, as sysupdate 262 describes it.
+    fn staged(version: &str) -> VersionInfo {
+        VersionInfo {
+            installed: true,
+            pending: true,
+            available: true,
+            newest: true,
+            ..info(version)
+        }
+    }
+
+    /// A download that was interrupted, as sysupdate 262 describes it.
+    fn interrupted(version: &str) -> VersionInfo {
+        VersionInfo {
+            installed: true,
+            partial: true,
+            available: true,
+            newest: true,
+            ..info(version)
+        }
+    }
+
     #[test]
     fn state_available_and_downloaded() {
         let cur = installed("2");
@@ -1155,19 +1572,19 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             derive_state(Some("2"), Some(&cur), Some(&new)),
             State::Available("3".into())
         );
-        let staged = VersionInfo {
-            pending: true,
-            partial: true,
-            ..new.clone()
-        };
+        // `installed` does not tell a staged version from one in place: `pending` does.
         assert_eq!(
-            derive_state(Some("2"), Some(&cur), Some(&staged)),
+            derive_state(Some("2"), Some(&cur), Some(&staged("3"))),
             State::Downloaded("3".into())
         );
         // Nothing installed yet.
         assert_eq!(
             derive_state(None, None, Some(&new)),
             State::Available("3".into())
+        );
+        assert_eq!(
+            derive_state(None, None, Some(&staged("3"))),
+            State::Downloaded("3".into())
         );
         // An obsolete version may not be installed.
         let obsolete = VersionInfo {
@@ -1176,6 +1593,42 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         };
         assert_eq!(
             derive_state(Some("2"), Some(&cur), Some(&obsolete)),
+            State::UpToDate
+        );
+    }
+
+    #[test]
+    fn state_interrupted() {
+        let cur = installed("2");
+        assert_eq!(
+            derive_state(Some("2"), Some(&cur), Some(&interrupted("3"))),
+            State::Interrupted("3".into())
+        );
+        // Some transfers staged and another one half done: it starts over.
+        let both = VersionInfo {
+            pending: true,
+            ..interrupted("3")
+        };
+        assert_eq!(
+            derive_state(Some("2"), Some(&cur), Some(&both)),
+            State::Interrupted("3".into())
+        );
+        // Whatever `installed` says.
+        let not_installed = VersionInfo {
+            installed: false,
+            ..interrupted("3")
+        };
+        assert_eq!(
+            derive_state(Some("2"), Some(&cur), Some(&not_installed)),
+            State::Interrupted("3".into())
+        );
+        assert_eq!(
+            derive_state(None, None, Some(&interrupted("3"))),
+            State::Interrupted("3".into())
+        );
+        // Leftovers of a version that is not newer than the installed one are not news.
+        assert_eq!(
+            derive_state(Some("2"), Some(&cur), Some(&interrupted("1"))),
             State::UpToDate
         );
     }
@@ -1197,13 +1650,13 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             derive_state(Some("2"), Some(&cur), Some(&newer)),
             State::Available("4".into())
         );
-        let staged = VersionInfo {
-            pending: true,
-            ..newer
-        };
         assert_eq!(
-            derive_state(Some("2"), Some(&cur), Some(&staged)),
+            derive_state(Some("2"), Some(&cur), Some(&staged("4"))),
             State::Downloaded("4".into())
+        );
+        assert_eq!(
+            derive_state(Some("2"), Some(&cur), Some(&interrupted("4"))),
+            State::Interrupted("4".into())
         );
         // Booted into the current one: nothing to restart for.
         assert_eq!(
@@ -1256,10 +1709,28 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         Finish(i32),
     }
 
+    /// What the mock records and what a test may arrange.
     #[derive(Default)]
     struct Calls {
         /// `Method(arguments)` in the order they arrived.
         log: Mutex<Vec<String>>,
+        /// Jobs that run, as `ListJobs` tells: id, type and object path.
+        jobs: Mutex<Vec<(u64, String, String)>>,
+        /// The next this many `ListJobs` answer that nothing runs: a job that starts between
+        /// the list and the call.
+        hide_jobs: AtomicU32,
+        /// The version is downloaded: `Acquire` has no work. Set by a finished acquire job.
+        acquired: AtomicBool,
+        /// The version is installed: `Install` has no work. Set by a finished install job.
+        installed: AtomicBool,
+        /// `Describe` says the staged version is an interrupted download.
+        interrupted: AtomicBool,
+        /// The server offers a version newer than the staged one.
+        offers_newer: AtomicBool,
+        /// `List` without the offline flag.
+        online_lists: AtomicU32,
+        /// `Describe` of each version, with whether it was asked offline.
+        describes: Mutex<Vec<(String, bool)>>,
     }
 
     impl Calls {
@@ -1272,7 +1743,30 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         }
     }
 
-    struct MockManager;
+    /// An error reply with a given name, as sysupdated sends them.
+    #[derive(Debug)]
+    struct MockError {
+        name: &'static str,
+        detail: &'static str,
+    }
+
+    impl zbus::DBusError for MockError {
+        fn create_reply(&self, call: &zbus::message::Header<'_>) -> zbus::Result<zbus::Message> {
+            zbus::Message::error(call, self.name).build(&self.detail)
+        }
+
+        fn name(&self) -> zbus::names::ErrorName<'_> {
+            zbus::names::ErrorName::try_from(self.name).unwrap()
+        }
+
+        fn description(&self) -> Option<&str> {
+            Some(self.detail)
+        }
+    }
+
+    struct MockManager {
+        calls: Arc<Calls>,
+    }
 
     #[zbus::interface(name = "org.freedesktop.sysupdate1.Manager")]
     impl MockManager {
@@ -1285,7 +1779,30 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         }
 
         fn list_jobs(&self) -> Vec<(u64, String, u32, ObjectPath<'static>)> {
-            Vec::new()
+            let hidden = self
+                .calls
+                .hide_jobs
+                .try_update(AtomicOrdering::SeqCst, AtomicOrdering::SeqCst, |n| {
+                    n.checked_sub(1)
+                })
+                .is_ok();
+            if hidden {
+                return Vec::new();
+            }
+            self.calls
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, kind, path)| {
+                    (
+                        *id,
+                        kind.clone(),
+                        0,
+                        ObjectPath::try_from(path.clone()).unwrap(),
+                    )
+                })
+                .collect()
         }
 
         #[zbus(signal)]
@@ -1325,16 +1842,38 @@ ANSI_COLOR="38:2:252:186:3;1;49"
     }
 
     impl MockTarget {
-        /// Starts a job object that obeys the test's script until it finishes.
+        /// Starts a job object that obeys the test's script until it finishes. A target runs
+        /// one job at a time.
         async fn start_job(
             &self,
             conn: &Connection,
             method: &str,
             version: &str,
-        ) -> (String, u64, ObjectPath<'static>) {
+        ) -> Result<(String, u64, ObjectPath<'static>), MockError> {
             self.calls.push(format!("{method}({version})"));
+            let done = match method {
+                "Acquire" => &self.calls.acquired,
+                _ => &self.calls.installed,
+            };
+            if !self.calls.jobs.lock().unwrap().is_empty() {
+                return Err(MockError {
+                    name: "System.Error.EBUSY",
+                    detail: "Failed to start job: Device or resource busy",
+                });
+            }
+            if done.load(AtomicOrdering::SeqCst) {
+                return Err(MockError {
+                    name: "org.freedesktop.sysupdate1.NoCandidate",
+                    detail: "Job exited successfully with no work to do, assume already done",
+                });
+            }
             let id = u64::from(self.next_job.fetch_add(1, AtomicOrdering::SeqCst));
             let path = format!("/org/freedesktop/sysupdate1/job/_{id}");
+            self.calls
+                .jobs
+                .lock()
+                .unwrap()
+                .push((id, method.to_lowercase(), path.clone()));
             let progress = Arc::new(AtomicU32::new(0));
             conn.object_server()
                 .at(
@@ -1350,11 +1889,25 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             let commands = self.commands.clone();
             let conn = conn.clone();
             let job_path = path.clone();
+            let calls = self.calls.clone();
+            let method = method.to_string();
             thread::spawn(move || {
                 let commands = commands.lock().unwrap();
                 while let Ok(command) = commands.recv() {
                     match command {
-                        Script::Progress(p) => progress.store(p, AtomicOrdering::SeqCst),
+                        Script::Progress(p) => block_on(async {
+                            progress.store(p, AtomicOrdering::SeqCst);
+                            let job = conn
+                                .object_server()
+                                .interface::<_, MockJob>(job_path.as_str())
+                                .await
+                                .unwrap();
+                            job.get()
+                                .await
+                                .progress_changed(job.signal_emitter())
+                                .await
+                                .unwrap();
+                        }),
                         Script::Finish(status) => {
                             block_on(async {
                                 let path = ObjectPath::try_from(job_path.as_str()).unwrap();
@@ -1362,6 +1915,15 @@ ANSI_COLOR="38:2:252:186:3;1;49"
                                     .remove::<MockJob, _>(job_path.as_str())
                                     .await
                                     .unwrap();
+                                calls.jobs.lock().unwrap().clear();
+                                if status == 0 {
+                                    match method.as_str() {
+                                        "Acquire" => {
+                                            calls.acquired.store(true, AtomicOrdering::SeqCst)
+                                        }
+                                        _ => calls.installed.store(true, AtomicOrdering::SeqCst),
+                                    }
+                                }
                                 conn.emit_signal(
                                     None::<&str>,
                                     MANAGER_PATH,
@@ -1377,7 +1939,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
                     }
                 }
             });
-            (
+            Ok((
                 if version.is_empty() {
                     "20261211.1"
                 } else {
@@ -1386,7 +1948,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
                 .to_string(),
                 id,
                 ObjectPath::try_from(path).unwrap(),
-            )
+            ))
         }
     }
 
@@ -1397,7 +1959,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             version: String,
             flags: u64,
             #[zbus(connection)] conn: &Connection,
-        ) -> (String, u64, ObjectPath<'static>) {
+        ) -> Result<(String, u64, ObjectPath<'static>), MockError> {
             assert_eq!(flags, 0);
             self.start_job(conn, "Acquire", &version).await
         }
@@ -1407,7 +1969,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             version: String,
             flags: u64,
             #[zbus(connection)] conn: &Connection,
-        ) -> (String, u64, ObjectPath<'static>) {
+        ) -> Result<(String, u64, ObjectPath<'static>), MockError> {
             assert_eq!(flags, 0);
             self.start_job(conn, "Install", &version).await
         }
@@ -1424,33 +1986,56 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         }
 
         fn get_version(&self) -> String {
-            "20261210.1237".into()
+            // sysupdated counts the staged version as the newest one.
+            "20261211.1".into()
         }
 
         fn check_new(&self) -> String {
             String::new()
         }
 
+        /// The staged version is on disk, so offline lists it too.
         fn list(&self, flags: u64) -> Vec<String> {
             if flags & OFFLINE != 0 {
-                vec!["20261209.2342".into(), "20261210.1237".into()]
-            } else {
                 vec![
                     "20261209.2342".into(),
                     "20261211.1".into(),
                     "20261210.1237".into(),
                 ]
+            } else {
+                self.calls.online_lists.fetch_add(1, AtomicOrdering::SeqCst);
+                let mut versions = vec![
+                    "20261209.2342".into(),
+                    "20261211.1".into(),
+                    "20261210.1237".into(),
+                ];
+                if self.calls.offers_newer.load(AtomicOrdering::SeqCst) {
+                    versions.push("20261212.1".into());
+                }
+                versions
             }
         }
 
-        fn describe(&self, version: String, _flags: u64) -> String {
-            let (installed, pending) = match version.as_str() {
-                "20261211.1" => (false, true),
-                _ => (true, false),
+        fn describe(&self, version: String, flags: u64) -> String {
+            self.calls
+                .describes
+                .lock()
+                .unwrap()
+                .push((version.clone(), flags & OFFLINE != 0));
+            let partial = self.calls.interrupted.load(AtomicOrdering::SeqCst);
+            // What systemd 262 says: staged and half downloaded versions are installed too.
+            let (installed, pending, partial, newest) = match version.as_str() {
+                "20261212.1" => (false, false, false, true),
+                "20261211.1" => (
+                    true,
+                    !partial,
+                    partial,
+                    !self.calls.offers_newer.load(AtomicOrdering::SeqCst),
+                ),
+                _ => (true, false, false, false),
             };
             format!(
-                r#"{{"version":"{version}","newest":{n},"available":true,"installed":{installed},"partial":{pending},"pending":{pending},"obsolete":false,"protected":false,"incomplete":false,"changelogUrls":[],"contents":[]}}"#,
-                n = version == "20261211.1"
+                r#"{{"version":"{version}","newest":{newest},"available":true,"installed":{installed},"partial":{partial},"pending":{pending},"obsolete":false,"protected":false,"incomplete":false,"changelogUrls":[],"contents":[]}}"#
             )
         }
 
@@ -1475,8 +2060,8 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         calls: Arc<Calls>,
         script: Sender<Script>,
         target: Target,
-        // Keeps the serving side of the connection alive.
-        _server: Connection,
+        // Serves the mock: keeping it alive keeps the connection up.
+        server: Connection,
     }
 
     fn mock() -> Mock {
@@ -1490,13 +2075,16 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             commands: Arc::new(Mutex::new(commands)),
             next_job: Arc::new(AtomicU32::new(1)),
         };
+        let manager = MockManager {
+            calls: calls.clone(),
+        };
         let (server, client) = block_on(async {
             futures_lite::future::zip(
                 async {
                     Builder::unix_stream(server_end)
                         .server(guid)
                         .p2p()
-                        .serve_at(MANAGER_PATH, MockManager)
+                        .serve_at(MANAGER_PATH, manager)
                         .serve_at("/org/freedesktop/sysupdate1/target/host", target)
                         .build()
                         .await
@@ -1513,7 +2101,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
             .await
         });
         Mock {
-            client: Client::new(client).with_progress_interval(Duration::from_millis(10)),
+            client: Client::new(client).with_cancel_interval(Duration::from_millis(10)),
             calls,
             script,
             target: Target {
@@ -1522,7 +2110,49 @@ ANSI_COLOR="38:2:252:186:3;1;49"
                 path: "/org/freedesktop/sysupdate1/target/host".into(),
                 location: "host".into(),
             },
-            _server: server,
+            server,
+        }
+    }
+
+    impl Mock {
+        /// Another client starts a job on the target, which then is busy until the script
+        /// finishes the job.
+        fn start_elsewhere(&self, method: &'static str) {
+            let started: zbus::Result<(String, u64, OwnedObjectPath)> = block_on(async {
+                proxy(&self.client.conn, SERVICE, &self.target.path, TARGET)
+                    .await?
+                    .call(method, &("", 0u64))
+                    .await
+            });
+            started.unwrap();
+        }
+
+        /// Waits until the mock has seen `count` calls that start with `prefix`.
+        fn wait_for_calls(&self, prefix: &str, count: usize) {
+            for _ in 0..500 {
+                if self
+                    .calls
+                    .snapshot()
+                    .iter()
+                    .filter(|c| c.starts_with(prefix))
+                    .count()
+                    >= count
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{count} calls of {prefix}: {:?}", self.calls.snapshot());
+        }
+    }
+
+    fn update(mock: &Mock, vacuum_first: bool, download: bool, install: bool) -> Op {
+        Op::SystemUpdate {
+            target: mock.target.clone(),
+            version: None,
+            vacuum_first,
+            download,
+            install,
         }
     }
 
@@ -1543,6 +2173,16 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         move |e| matches!(e, Event::Progress { percent: p, .. } if *p == percent)
     }
 
+    fn step_event(index: u32, total: u32, label: String) -> impl Fn(&Event) -> bool {
+        move |e| {
+            *e == Event::Step {
+                index,
+                total,
+                label: label.clone(),
+            }
+        }
+    }
+
     #[test]
     fn the_mock_answers_reads() {
         let mock = mock();
@@ -1550,39 +2190,103 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         assert_eq!(client.targets().unwrap(), [mock.target.clone()][..]);
         assert_eq!(
             client.version(&mock.target).unwrap().as_deref(),
-            Some("20261210.1237")
+            Some("20261211.1")
         );
         assert_eq!(client.check_new(&mock.target).unwrap(), None);
         assert_eq!(
             client.versions(&mock.target, false).unwrap(),
             ["20261211.1", "20261210.1237", "20261209.2342"]
         );
-        assert_eq!(
-            client.versions(&mock.target, true).unwrap(),
-            ["20261210.1237", "20261209.2342"]
-        );
         let features = client.features(&mock.target).unwrap();
         assert_eq!(features.len(), 1);
         assert_eq!(features[0].id, "devel");
         assert_eq!(features[0].suggested, Some(false));
         assert_eq!(features[0].transfers, ["60-devel"]);
+    }
 
-        let status = client.status(&mock.target, Some("20261209.2342")).unwrap();
+    #[test]
+    fn a_downloaded_update_is_pending_and_the_installed_one_is_current() {
+        let mock = mock();
+        let status = mock
+            .client
+            .status(&mock.target, Some("20261209.2342"))
+            .unwrap();
+        // `GetVersion` says the staged version; the installed one is the one in place.
         assert_eq!(status.current.as_deref(), Some("20261210.1237"));
-        // The staged newer version wins over the restart the installed one needs.
         assert_eq!(status.state, State::Downloaded("20261211.1".into()));
-        assert_eq!(status.newest.unwrap().version, "20261211.1");
+        let newest = status.newest.unwrap();
+        assert_eq!(newest.version, "20261211.1");
+        assert!(newest.installed && newest.pending && !newest.partial);
+    }
+
+    #[test]
+    fn an_interrupted_download_is_not_a_downloaded_update() {
+        let mock = mock();
+        mock.calls.interrupted.store(true, AtomicOrdering::SeqCst);
+        let status = mock
+            .client
+            .status(&mock.target, Some("20261209.2342"))
+            .unwrap();
+        assert_eq!(status.current.as_deref(), Some("20261210.1237"));
+        assert_eq!(status.state, State::Interrupted("20261211.1".into()));
+    }
+
+    #[test]
+    fn a_read_asks_the_network_once_and_only_about_what_is_not_installed() {
+        let mock = mock();
+        mock.calls.offers_newer.store(true, AtomicOrdering::SeqCst);
+        let overview = mock
+            .client
+            .overview(&mock.target, Some("20261209.2342"), 24)
+            .unwrap();
+        assert_eq!(overview.status.state, State::Available("20261212.1".into()));
+        assert_eq!(overview.status.current.as_deref(), Some("20261210.1237"));
+        assert!(!overview.offline);
+        let names: Vec<&str> = overview
+            .versions
+            .iter()
+            .map(|v| v.version.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["20261212.1", "20261211.1", "20261210.1237", "20261209.2342"]
+        );
+        assert_eq!(mock.calls.online_lists.load(AtomicOrdering::SeqCst), 1);
+        // Every version was described once; only the one on the server alone online.
+        let mut describes = mock.calls.describes.lock().unwrap().clone();
+        describes.sort();
+        assert_eq!(
+            describes,
+            [
+                ("20261209.2342".to_string(), true),
+                ("20261210.1237".to_string(), true),
+                ("20261211.1".to_string(), true),
+                ("20261212.1".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_status_does_not_describe_more_than_it_needs() {
+        let mock = mock();
+        let status = mock.client.status(&mock.target, None).unwrap();
+        assert_eq!(status.state, State::Downloaded("20261211.1".into()));
+        assert_eq!(mock.calls.online_lists.load(AtomicOrdering::SeqCst), 1);
+        // The staged version, then the installed ones until one is in place.
+        let describes = mock.calls.describes.lock().unwrap().clone();
+        assert_eq!(
+            describes,
+            [
+                ("20261211.1".to_string(), true),
+                ("20261210.1237".to_string(), true)
+            ]
+        );
     }
 
     #[test]
     fn a_fresh_update_downloads_then_installs() {
         let mock = mock();
-        let op = Op::SystemUpdate {
-            target: mock.target.clone(),
-            version: None,
-            download: true,
-            install: true,
-        };
+        let op = update(&mock, false, true, true);
         let mut running = transaction::spawn_system(mock.client.clone(), &op);
 
         let seen = until(&mut running, progress(0));
@@ -1623,6 +2327,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         let op = Op::SystemUpdate {
             target: mock.target.clone(),
             version: Some("20261210.1237".into()),
+            vacuum_first: false,
             download: false,
             install: true,
         };
@@ -1642,14 +2347,230 @@ ANSI_COLOR="38:2:252:186:3;1;49"
     }
 
     #[test]
+    fn an_update_with_nothing_to_download_goes_on_to_install() {
+        let mock = mock();
+        mock.calls.acquired.store(true, AtomicOrdering::SeqCst);
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        let seen = until(&mut running, progress(0));
+        assert!(seen.contains(&Event::Step {
+            index: 2,
+            total: 2,
+            label: crate::fl!("core-sysupdate-installing")
+        }));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Acquire()", "Install()"]);
+    }
+
+    #[test]
+    fn an_update_with_nothing_to_do_succeeds() {
+        // Applying the features of a system that has them applied already.
+        let mock = mock();
+        mock.calls.acquired.store(true, AtomicOrdering::SeqCst);
+        mock.calls.installed.store(true, AtomicOrdering::SeqCst);
+        let op = update(&mock, false, true, true);
+        let events: Vec<Event> = transaction::spawn_system(mock.client.clone(), &op).collect();
+        assert_eq!(events.last(), Some(&Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Acquire()", "Install()"]);
+    }
+
+    #[test]
+    fn a_download_that_was_interrupted_is_cleared_and_started_again() {
+        let mock = mock();
+        let op = update(&mock, true, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+
+        // The vacuum is a single call: it ends before the download starts.
+        let seen = until(
+            &mut running,
+            step_event(2, 3, crate::fl!("core-sysupdate-downloading")),
+        );
+        assert!(seen.contains(&Event::Step {
+            index: 1,
+            total: 3,
+            label: crate::fl!("core-sysupdate-vacuuming")
+        }));
+        assert!(seen.contains(&Event::Log(crate::fl!(
+            "core-sysupdate-vacuumed",
+            count = 3
+        ))));
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(0)).unwrap();
+        until(
+            &mut running,
+            step_event(3, 3, crate::fl!("core-sysupdate-installing")),
+        );
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Vacuum", "Acquire()", "Install()"]);
+    }
+
+    #[test]
+    fn a_job_that_runs_already_is_followed_not_started() {
+        let mock = mock();
+        mock.start_elsewhere("Acquire");
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+
+        until(&mut running, progress(0));
+        mock.script.send(Script::Progress(35)).unwrap();
+        until(&mut running, progress(35));
+        // Nothing was started by us while the other job ran.
+        assert_eq!(mock.calls.snapshot(), ["Acquire()"]);
+        mock.script.send(Script::Finish(0)).unwrap();
+
+        // It downloaded what we wanted: the next step is the install.
+        let seen = until(&mut running, progress(0));
+        assert!(seen.contains(&Event::Step {
+            index: 2,
+            total: 2,
+            label: crate::fl!("core-sysupdate-installing")
+        }));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        // The second `Acquire` is ours: it found nothing to do.
+        assert_eq!(
+            mock.calls.snapshot(),
+            ["Acquire()", "Acquire()", "Install()"]
+        );
+    }
+
+    #[test]
+    fn a_job_that_starts_meanwhile_is_followed_after_the_target_is_busy() {
+        let mock = mock();
+        mock.start_elsewhere("Acquire");
+        // The list does not show it yet; the call finds the target busy.
+        mock.calls.hide_jobs.store(1, AtomicOrdering::SeqCst);
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        mock.wait_for_calls("Acquire", 2);
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(0)).unwrap();
+        until(
+            &mut running,
+            step_event(2, 2, crate::fl!("core-sysupdate-installing")),
+        );
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(
+            mock.calls.snapshot(),
+            ["Acquire()", "Acquire()", "Acquire()", "Install()"]
+        );
+    }
+
+    #[test]
+    fn following_waits_for_the_jobs_of_others_and_starts_none() {
+        let mock = mock();
+        mock.start_elsewhere("Acquire");
+        let mut running = transaction::spawn_system(mock.client.clone(), &Op::SystemFollow);
+        let seen = until(&mut running, progress(0));
+        assert!(seen.contains(&Event::Step {
+            index: 1,
+            total: 1,
+            label: crate::fl!("core-sysupdate-downloading")
+        }));
+        mock.script.send(Script::Progress(60)).unwrap();
+        until(&mut running, progress(60));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Acquire()"]);
+    }
+
+    #[test]
+    fn following_with_nothing_running_is_done() {
+        let mock = mock();
+        let events: Vec<Event> =
+            transaction::spawn_system(mock.client.clone(), &Op::SystemFollow).collect();
+        assert_eq!(events, [Event::Finished(Ok(()))]);
+        assert!(mock.calls.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_job_that_runs_already_and_fails_fails_the_step() {
+        let mock = mock();
+        mock.start_elsewhere("Acquire");
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(-5)).unwrap();
+        assert_eq!(
+            running.next(),
+            Some(Event::Finished(Err("Input/output error".into())))
+        );
+        assert_eq!(mock.calls.snapshot(), ["Acquire()"]);
+    }
+
+    #[test]
+    fn the_install_cannot_be_cancelled_but_the_download_can() {
+        let mock = mock();
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        let canceller = running.canceller();
+        until(&mut running, progress(0));
+        assert!(running.cancellable());
+        mock.script.send(Script::Finish(0)).unwrap();
+
+        until(
+            &mut running,
+            step_event(2, 2, crate::fl!("core-sysupdate-installing")),
+        );
+        // The step is announced after the point of no return.
+        assert!(!running.cancellable());
+        assert!(!canceller.cancel());
+        until(&mut running, progress(0));
+        mock.script.send(Script::Progress(50)).unwrap();
+        until(&mut running, progress(50));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Acquire()", "Install()"]);
+    }
+
+    #[test]
+    fn following_an_install_cannot_be_cancelled_either() {
+        let mock = mock();
+        mock.calls.acquired.store(true, AtomicOrdering::SeqCst);
+        mock.start_elsewhere("Install");
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        let canceller = running.canceller();
+        until(&mut running, progress(0));
+        assert!(!canceller.cancel());
+        mock.script.send(Script::Finish(0)).unwrap();
+        // The install is done, and so is what is left of the update.
+        let events: Vec<Event> = running.collect();
+        assert_eq!(events.last(), Some(&Event::Finished(Ok(()))));
+        assert!(!mock.calls.snapshot().contains(&"Job.Cancel".to_string()));
+    }
+
+    #[test]
+    fn a_daemon_that_goes_away_ends_the_job_with_an_error() {
+        let mock = mock();
+        let op = update(&mock, false, true, true);
+        let mut running = transaction::spawn_system(mock.client.clone(), &op);
+        until(&mut running, progress(0));
+        // The bus tells that the name lost its owner: nobody is left to remove the job.
+        block_on(mock.server.emit_signal(
+            None::<&str>,
+            "/org/freedesktop/DBus",
+            DBUS,
+            "NameOwnerChanged",
+            &(SERVICE, ":1.42", ""),
+        ))
+        .unwrap();
+        assert_eq!(
+            running.next(),
+            Some(Event::Finished(Err(crate::fl!("core-sysupdate-lost"))))
+        );
+        assert_eq!(running.next(), None);
+    }
+
+    #[test]
     fn a_failed_job_reports_its_errno() {
         let mock = mock();
-        let op = Op::SystemUpdate {
-            target: mock.target.clone(),
-            version: None,
-            download: true,
-            install: true,
-        };
+        let op = update(&mock, false, true, true);
         let mut running = transaction::spawn_system(mock.client.clone(), &op);
         until(&mut running, progress(0));
         mock.script.send(Script::Finish(-5)).unwrap();
@@ -1665,12 +2586,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
     #[test]
     fn a_job_that_exits_with_a_status_says_so() {
         let mock = mock();
-        let op = Op::SystemUpdate {
-            target: mock.target.clone(),
-            version: None,
-            download: true,
-            install: false,
-        };
+        let op = update(&mock, false, true, false);
         let mut running = transaction::spawn_system(mock.client.clone(), &op);
         until(&mut running, progress(0));
         mock.script.send(Script::Finish(1)).unwrap();
@@ -1686,17 +2602,12 @@ ANSI_COLOR="38:2:252:186:3;1;49"
     #[test]
     fn cancelling_cancels_the_job() {
         let mock = mock();
-        let op = Op::SystemUpdate {
-            target: mock.target.clone(),
-            version: None,
-            download: true,
-            install: true,
-        };
+        let op = update(&mock, false, true, true);
         let mut running = transaction::spawn_system(mock.client.clone(), &op);
         let canceller = running.canceller();
         mock.script.send(Script::Progress(20)).unwrap();
         until(&mut running, progress(20));
-        canceller.cancel();
+        assert!(canceller.cancel());
         assert_eq!(
             running.next(),
             Some(Event::Finished(Err("Cancelled".into())))
@@ -1704,12 +2615,7 @@ ANSI_COLOR="38:2:252:186:3;1;49"
         assert_eq!(running.next(), None);
 
         // The worker tells the daemon within a poll; it then does not start the install.
-        for _ in 0..500 {
-            if mock.calls.snapshot().iter().any(|c| c == "Job.Cancel") {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        mock.wait_for_calls("Job.Cancel", 1);
         thread::sleep(Duration::from_millis(100));
         assert_eq!(mock.calls.snapshot(), ["Acquire()", "Job.Cancel"]);
     }

@@ -605,13 +605,21 @@ impl Emporio {
                 Tone::Success,
             );
         }
-        if v.installed && !booted {
+        // sysupdated calls a downloaded version and an interrupted download installed, too.
+        let in_place = v.installed && !v.pending && !v.partial;
+        if in_place && !booted {
             badge(None, emporio_core::fl!("os-badge-installed"), Tone::Neutral);
         }
-        if v.pending && !v.installed {
+        if v.partial {
+            badge(
+                Some("warning"),
+                emporio_core::fl!("os-badge-interrupted"),
+                Tone::Warn,
+            );
+        } else if v.pending {
             badge(None, emporio_core::fl!("os-badge-downloaded"), Tone::Info);
         }
-        if v.available && !v.installed && !v.pending && !v.obsolete {
+        if v.available && !v.installed && !v.pending && !v.partial && !v.obsolete {
             badge(None, emporio_core::fl!("os-badge-available"), Tone::Info);
         }
         if v.protected {
@@ -967,6 +975,7 @@ impl Emporio {
                     Op::SystemUpdate {
                         target: target.clone(),
                         version: None,
+                        vacuum_first: false,
                         download: true,
                         install: true,
                     },
@@ -1150,6 +1159,10 @@ fn strip(st: &SystemState, class: WidthClass, t: &Theme) -> AnyElement {
             mono_value(v.clone(), t),
             Some(emporio_core::fl!("os-strip-downloaded")),
         ),
+        State::Interrupted(v) => (
+            mono_value(v.clone(), t),
+            Some(emporio_core::fl!("os-strip-interrupted")),
+        ),
         _ => (
             strip_value(emporio_core::fl!("os-strip-up-to-date"), t.fg),
             st.offline.then(|| emporio_core::fl!("os-strip-offline")),
@@ -1190,7 +1203,11 @@ fn strip(st: &SystemState, class: WidthClass, t: &Theme) -> AnyElement {
         t,
     ));
 
-    let installed = st.versions.iter().filter(|v| v.installed).count();
+    let installed = st
+        .versions
+        .iter()
+        .filter(|v| v.installed && !v.pending && !v.partial)
+        .count();
     let protected = st.versions.iter().filter(|v| v.protected).count();
     cells.push(cell(
         &emporio_core::fl!("os-strip-versions"),

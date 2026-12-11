@@ -113,6 +113,7 @@ fn main() {
             for command in commands {
                 shell::dispatch(command, cx);
             }
+            shell::started(cx);
             if let Some(mut service) = service {
                 // Calls from other processes and the shell, for as long as the app runs.
                 cx.spawn(async move |cx| {

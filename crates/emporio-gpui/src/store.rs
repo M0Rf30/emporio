@@ -159,6 +159,7 @@ pub fn op_touches(op: &Op, id: &str) -> bool {
         | Op::RemoteEnable { .. }
         | Op::SystemUpdate { .. }
         | Op::SystemVacuum { .. }
+        | Op::SystemFollow
         | Op::SystemFeature { .. }
         | Op::FirmwareInstall { .. }
         | Op::FirmwareVerify { .. }
@@ -1407,6 +1408,13 @@ impl Store {
             self.enqueue_system_action(cx);
         }
         self.install_all_firmware(cx);
+    }
+
+    /// Whether a job is running or will run: quitting would cut it short.
+    pub fn has_active_jobs(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| j.active() && (self.flatpak || is_system_op(&j.op) || j.op.is_firmware()))
     }
 
     pub fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {

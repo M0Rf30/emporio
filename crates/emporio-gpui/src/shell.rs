@@ -1,5 +1,7 @@
 //! Windows and the process lifetime: what the command line and D-Bus calls turn into.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{
     App, AppContext, Bounds, Entity, Global, TitlebarOptions, Window, WindowBounds, WindowOptions,
     px, size,
@@ -127,9 +129,70 @@ fn stays_running(cx: &App) -> bool {
             .run_in_background
 }
 
-/// Quits when the last window closed, unless the process is meant to stay.
+/// Whether the queue has a job that quitting would cut short.
+fn busy(cx: &App) -> bool {
+    cx.global::<AppStore>().0.read(cx).has_active_jobs()
+}
+
+/// Quits when the last window closed, unless the process is meant to stay or a job is running:
+/// then it stays until the queue is empty, and quits after that.
 pub fn window_closed(cx: &mut App) {
-    if cx.windows().is_empty() && !stays_running(cx) {
-        cx.quit();
+    if !cx.windows().is_empty() {
+        return;
     }
+    if busy(cx) {
+        request_background();
+        if !stays_running(cx) {
+            quit_when_idle(cx);
+        }
+    } else if !stays_running(cx) {
+        cx.quit();
+    } else {
+        request_background();
+    }
+}
+
+/// Called once at startup: a process without a window asks to be allowed to run on.
+pub fn started(cx: &mut App) {
+    if stays_running(cx) && cx.windows().is_empty() {
+        request_background();
+    }
+}
+
+/// Quits as soon as no window is open and the queue has no job left.
+fn quit_when_idle(cx: &mut App) {
+    if cx.try_global::<WaitingForJobs>().is_some() {
+        return;
+    }
+    let store = cx.global::<AppStore>().0.clone();
+    let watch = cx.observe(&store, |store, cx| {
+        if cx.windows().is_empty() && !store.read(cx).has_active_jobs() && !stays_running(cx) {
+            cx.quit();
+        }
+    });
+    cx.set_global(WaitingForJobs { _watch: watch });
+}
+
+/// Keeps the observer of [`quit_when_idle`] alive.
+struct WaitingForJobs {
+    _watch: gpui::Subscription,
+}
+
+impl Global for WaitingForJobs {}
+
+/// Asks the Background portal to let the process run without a window, once. A sandboxed
+/// app that has no window can be stopped by the desktop otherwise; the answer does not matter
+/// here, the portal remembers it.
+fn request_background() {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    if REQUESTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Err(e) = futures::executor::block_on(daemon::request_background(emporio_core::fl!(
+            "shell-background-reason"
+        ))) {
+            log::debug!("background portal: {e}");
+        }
+    });
 }

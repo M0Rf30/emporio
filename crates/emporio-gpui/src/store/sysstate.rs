@@ -9,7 +9,8 @@ use std::{
 
 use emporio_core::{
     sysupdate::{
-        self, Client, Feature, OsRelease, State, Status, Target, TargetClass, Timer, VersionInfo,
+        self, Client, Feature, JobKind, OsRelease, RunningJob, State, Status, Target, TargetClass,
+        Timer, VersionInfo,
     },
     transaction::Op,
 };
@@ -38,6 +39,8 @@ pub struct SystemState {
     pub others: Vec<Component>,
     /// The icon file named by `LOGO=` in os-release, when the theme has it.
     pub logo: Option<PathBuf>,
+    /// Downloads, installs and vacuums that sysupdated was running when this was read.
+    pub running: Vec<RunningJob>,
 }
 
 /// A target other than the host.
@@ -62,6 +65,8 @@ pub enum SystemAction {
     Restart(String),
     /// Download and install the current version again.
     Repair(String),
+    /// Clear an interrupted download, then download and install the version again.
+    Retry(String),
 }
 
 /// Everything the store keeps about the operating system.
@@ -147,31 +152,14 @@ pub fn read() -> Read {
     };
     let os = sysupdate::os_release().unwrap_or_default();
     let booted = os.image_version.clone();
-    let status = match client.status(&host, booted.as_deref()) {
-        Ok(status) => status,
+    let overview = match client.overview(&host, booted.as_deref(), MAX_VERSIONS) {
+        Ok(overview) => overview,
         Err(e) => return Read::Failed(e.to_string()),
     };
-    let (names, offline) = match client.versions(&host, false) {
-        Ok(names) => (names, false),
-        Err(e) => {
-            log::debug!("listing versions online: {e}");
-            match client.versions(&host, true) {
-                Ok(names) => (names, true),
-                Err(e) => return Read::Failed(e.to_string()),
-            }
-        }
-    };
-    let versions = names
-        .iter()
-        .take(MAX_VERSIONS)
-        .filter_map(|v| {
-            client
-                .describe(&host, v, offline)
-                .or_else(|_| client.describe(&host, v, true))
-                .inspect_err(|e| log::debug!("describing {v}: {e}"))
-                .ok()
-        })
-        .collect();
+    let running = client.running_jobs().unwrap_or_else(|e| {
+        log::debug!("running jobs: {e}");
+        Vec::new()
+    });
     let features = client.features(&host).unwrap_or_else(|e| {
         log::debug!("features: {e}");
         Vec::new()
@@ -194,13 +182,14 @@ pub fn read() -> Read {
     Read::Loaded(Box::new(SystemState {
         os,
         host,
-        status,
-        versions,
-        offline,
+        status: overview.status,
+        versions: overview.versions,
+        offline: overview.offline,
         features,
         timer,
         others,
         logo,
+        running,
     }))
 }
 
@@ -298,14 +287,16 @@ impl Store {
             State::Downloaded(v) => SystemAction::Install(v.clone()),
             State::RestartNeeded(v) => SystemAction::Restart(v.clone()),
             State::Incomplete(v) => SystemAction::Repair(v.clone()),
+            State::Interrupted(v) => SystemAction::Retry(v.clone()),
         })
     }
 
-    /// 1 while a newer version waits to be downloaded or installed.
+    /// 1 while a newer version waits to be downloaded or installed, or its download to be
+    /// started again.
     pub fn system_update_count(&self) -> usize {
         usize::from(matches!(
             self.system_state(),
-            Some(State::Available(_) | State::Downloaded(_))
+            Some(State::Available(_) | State::Downloaded(_) | State::Interrupted(_))
         ))
     }
 
@@ -336,7 +327,9 @@ impl Store {
                         percent: percent.unwrap_or(0),
                         updating: matches!(
                             job.op,
-                            Op::SystemUpdate { download: true, .. } | Op::SystemFeature { .. }
+                            Op::SystemUpdate { download: true, .. }
+                                | Op::SystemFollow
+                                | Op::SystemFeature { .. }
                         ),
                     },
                 },
@@ -369,6 +362,7 @@ impl Store {
             SystemAction::Install(_) => TagState::Install { solid },
             SystemAction::Restart(_) => TagState::Restart { solid },
             SystemAction::Repair(_) => TagState::Repair,
+            SystemAction::Retry(_) => TagState::Retry,
         })
     }
 
@@ -386,6 +380,12 @@ impl Store {
     /// failed update again, or the action's job. `false` when it is running already.
     pub fn press_system(&mut self, cx: &mut Context<Self>) -> bool {
         match self.system_tag(false) {
+            // A download that was interrupted fails again unless it is cleared first.
+            Some(TagState::Failed)
+                if matches!(self.system_action(), Some(SystemAction::Retry(_))) =>
+            {
+                self.enqueue_system_action(cx)
+            }
             Some(TagState::Failed) => {
                 let failed = self
                     .jobs
@@ -398,9 +398,12 @@ impl Store {
                 }
                 true
             }
-            Some(TagState::Update { .. } | TagState::Install { .. } | TagState::Repair) => {
-                self.enqueue_system_action(cx)
-            }
+            Some(
+                TagState::Update { .. }
+                | TagState::Install { .. }
+                | TagState::Repair
+                | TagState::Retry,
+            ) => self.enqueue_system_action(cx),
             _ => false,
         }
     }
@@ -411,9 +414,10 @@ impl Store {
             return false;
         };
         let (name, host) = (os_name(&state.os), state.host.clone());
-        let (version, download, install, title) = match self.system_action() {
+        let (version, vacuum_first, download, install, title) = match self.system_action() {
             Some(SystemAction::Update(v)) => (
                 None,
+                false,
                 true,
                 true,
                 emporio_core::fl!("os-job-updating", name = name, version = v),
@@ -421,14 +425,23 @@ impl Store {
             Some(SystemAction::Install(v)) => (
                 None,
                 false,
+                false,
                 true,
                 emporio_core::fl!("os-job-installing", name = name, version = v),
             ),
             Some(SystemAction::Repair(v)) => (
                 Some(v.clone()),
+                false,
                 true,
                 true,
                 emporio_core::fl!("os-job-repairing", name = name, version = v),
+            ),
+            Some(SystemAction::Retry(v)) => (
+                None,
+                true,
+                true,
+                true,
+                emporio_core::fl!("os-job-retrying", name = name, version = v),
             ),
             _ => return false,
         };
@@ -436,6 +449,7 @@ impl Store {
             Op::SystemUpdate {
                 target: host,
                 version,
+                vacuum_first,
                 download,
                 install,
             },
@@ -460,6 +474,7 @@ impl Store {
             Op::SystemUpdate {
                 target: host,
                 version: Some(version.to_string()),
+                vacuum_first: false,
                 download: true,
                 install: true,
             },
@@ -480,6 +495,7 @@ impl Store {
             Op::SystemUpdate {
                 target: host,
                 version,
+                vacuum_first: false,
                 download: true,
                 install: true,
             },
@@ -596,6 +612,7 @@ impl Store {
                 self.notify_system(&state);
                 let targets: Vec<Target> = state.others.iter().map(|c| c.target.clone()).collect();
                 self.system.state = Some(Arc::from(state));
+                self.adopt_running_jobs(cx);
                 if !targets.is_empty() {
                     cx.spawn(async move |this, cx| {
                         let others = cx
@@ -617,6 +634,39 @@ impl Store {
             }
         }
         cx.notify();
+    }
+
+    /// A download, install or vacuum that another program started is put in the queue as a job
+    /// of its own, so that it shows and the state is read again when it ends. Nothing when the
+    /// queue has a job of the OS already: sysupdated runs one at a time, so that is the one
+    /// the list shows, or the one that waits for it.
+    fn adopt_running_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &self.system.state else {
+            return;
+        };
+        let Some(job) = state.running.first() else {
+            return;
+        };
+        if self.jobs.iter().any(|j| j.active() && is_system_op(&j.op)) {
+            return;
+        }
+        // Following that failed would fail again and again, a read after each.
+        if self
+            .jobs
+            .iter()
+            .rev()
+            .find(|j| matches!(j.op, Op::SystemFollow))
+            .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
+        {
+            return;
+        }
+        let name = os_name(&state.os);
+        let title = match job.kind {
+            JobKind::Acquire => emporio_core::fl!("os-job-adopted-download", name = name),
+            JobKind::Install => emporio_core::fl!("os-job-adopted-install", name = name),
+            JobKind::Vacuum => emporio_core::fl!("os-job-vacuum", name = name),
+        };
+        self.enqueue(Op::SystemFollow, title, cx);
     }
 
     /// Tells the desktop about a new version once, and about a restart needed after an update
