@@ -34,6 +34,8 @@ finish-args:
   - --talk-name=org.freedesktop.impl.portal.PermissionStore
   # Distributor configuration: /run/host/etc/emporio/config.yaml and the files it names.
   - --filesystem=host-etc:ro
+  # Vendor defaults of image-based systems: /run/host/usr/share/emporio/config.yaml.
+  - --filesystem=host-os:ro
   # OS updates: systemd-sysupdated, on the system bus.
   - --system-talk-name=org.freedesktop.sysupdate1
   # Firmware updates: fwupd, on the system bus.

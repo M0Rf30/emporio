@@ -182,8 +182,10 @@ impl Default for Config {
 
 impl Config {
     /// `$EMPORIO_CONFIG` when set (even if the file is missing), else the first existing of
-    /// `$XDG_CONFIG_HOME/emporio/config.yaml`, `/etc/emporio/config.yaml` and, inside a
-    /// Flatpak with `host-etc`, `/run/host/etc/emporio/config.yaml`.
+    /// `$XDG_CONFIG_HOME/emporio/config.yaml`, `/etc/emporio/config.yaml`, inside a
+    /// Flatpak with `host-etc` `/run/host/etc/emporio/config.yaml`, then the vendor defaults
+    /// `/usr/share/emporio/config.yaml` and, inside a Flatpak with `host-os`,
+    /// `/run/host/usr/share/emporio/config.yaml` (image-based systems ship them in `/usr`).
     pub fn locate() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os(CONFIG_ENV).filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(path));
@@ -201,6 +203,8 @@ impl Config {
             .chain([
                 PathBuf::from("/etc/emporio/config.yaml"),
                 PathBuf::from("/run/host/etc/emporio/config.yaml"),
+                PathBuf::from("/usr/share/emporio/config.yaml"),
+                PathBuf::from("/run/host/usr/share/emporio/config.yaml"),
             ])
             .find(|p| p.is_file())
     }
