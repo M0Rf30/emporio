@@ -891,6 +891,8 @@ pub struct Remote {
     pub metadata_uri: String,
     /// Its detached signature: the daemon's, else `<metadata_uri>.jcat` as libfwupd derives it.
     pub metadata_uri_sig: String,
+    /// SHA-256 of the signature the daemon last accepted; empty when it has none.
+    pub checksum_sig: String,
     /// Where fwupd keeps the metadata.
     pub filename_cache: String,
     /// Unix seconds of the last refresh; `None` when never.
@@ -931,6 +933,11 @@ impl Remote {
                 .unwrap_or_else(|| flags.contains(RemoteFlags::ENABLED)),
             metadata_uri,
             metadata_uri_sig,
+            // The daemon sends it as `Checksum`; libfwupd's own serialization calls it
+            // `ChecksumSig`.
+            checksum_sig: p
+                .opt_string("ChecksumSig")
+                .unwrap_or_else(|| p.string("Checksum")),
             filename_cache: p.string("FilenameCache"),
             mtime,
             refresh_interval: p.number("RefreshInterval"),
@@ -1548,13 +1555,32 @@ impl Client {
         let data = dir.join(file_name(&remote.metadata_uri, "metadata"));
         let sig = dir.join(file_name(&remote.metadata_uri_sig, "metadata.jcat"));
         let result = (|| -> Result<bool> {
-            for (url, path) in [
-                (&remote.metadata_uri, &data),
-                (&remote.metadata_uri_sig, &sig),
-            ] {
-                if !download(url, path, cancelled, METADATA_LIMIT, None, |_, _| {})? {
-                    return Ok(false);
-                }
+            // The signature first: when it is the one the daemon already has, the metadata is
+            // unchanged and the daemon would refuse it as not newer, so stop here as libfwupd
+            // does.
+            if !download(
+                &remote.metadata_uri_sig,
+                &sig,
+                cancelled,
+                METADATA_LIMIT,
+                None,
+                |_, _| {},
+            )? {
+                return Ok(false);
+            }
+            if !remote.checksum_sig.is_empty() && sha256_file(&sig)? == remote.checksum_sig {
+                log::debug!("firmware remote {}: metadata unchanged", remote.id);
+                return Ok(false);
+            }
+            if !download(
+                &remote.metadata_uri,
+                &data,
+                cancelled,
+                METADATA_LIMIT,
+                None,
+                |_, _| {},
+            )? {
+                return Ok(false);
             }
             if !commit() {
                 return Ok(false);
@@ -1645,6 +1671,12 @@ impl Watch {
             false
         })
     }
+}
+
+/// The lowercase hex SHA-256 of a (small) file.
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::Digest;
+    Ok(format!("{:x}", sha2::Sha256::digest(std::fs::read(path)?)))
 }
 
 /// A file name for a cached download: the last component of the URL's path, or `fallback`.
@@ -3661,6 +3693,17 @@ mod tests {
             mock.calls.work(),
             ["UpdateMetadata(mock-remote,remote-data,remote-sig)"; 2]
         );
+        // The daemon already has this signature: the metadata is unchanged and is not
+        // handed over, even when forced (the daemon would refuse it as not newer).
+        let unchanged = Remote {
+            checksum_sig: format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(b"remote-sig")
+            ),
+            ..old.clone()
+        };
+        assert!(!mock.client.refresh_metadata(&unchanged, true).unwrap());
+        assert_eq!(mock.calls.work().len(), 2);
         // A remote that is not downloaded has nothing to refresh.
         let local = Remote {
             kind: RemoteKind::Local,
