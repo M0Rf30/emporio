@@ -7,7 +7,7 @@
 //! Inside a Flatpak sandbox the command goes through `flatpak-spawn --host`.
 //!
 //! The operations on the OS itself ([`Op::SystemUpdate`], [`Op::SystemVacuum`],
-//! [`Op::SystemFeature`]) run through systemd-sysupdated instead (see [`crate::sysupdate`]) and
+//! [`Op::SystemFollow`], [`Op::SystemFeature`]) run through systemd-sysupdated instead (see [`crate::sysupdate`]) and
 //! report the same [`Event`]s. So do the firmware operations ([`Op::FirmwareInstall`] and
 //! friends), which run through fwupd (see [`crate::fwupd`]).
 
@@ -95,14 +95,24 @@ pub enum Op {
     /// update (`Acquire`), `install` puts a downloaded one in place (`Install`): both for a
     /// fresh update, `install` alone for one that is already downloaded. `version` names a
     /// specific version (repairing an incomplete one, say), which needs administrator rights.
+    /// `vacuum_first` deletes the old versions before anything else (`Vacuum`), which is how
+    /// an interrupted download is cleared to be started again. A step with nothing to do (the
+    /// version is downloaded or installed already) counts as done, and a job that sysupdated
+    /// already runs for the target is followed instead of started. Cancellable until the
+    /// install starts.
     SystemUpdate {
         target: Target,
         version: Option<String>,
+        vacuum_first: bool,
         download: bool,
         install: bool,
     },
     /// Deletes the old installed versions of `target` (`Vacuum`).
     SystemVacuum { target: Target },
+    /// Follows the downloads, installs and vacuums that sysupdated runs already, started by
+    /// another program, until none is left. Starts nothing. An install that is followed
+    /// cannot be cancelled.
+    SystemFollow,
     /// Enables or disables an optional feature of `target`; `None` resets it to the
     /// distribution's default.
     SystemFeature {
@@ -288,7 +298,9 @@ impl Canceller {
     }
 
     /// Whether [`Canceller::cancel`] still works. A firmware job loses that when it starts
-    /// writing to the device, and system vacuum and feature jobs never have it: ask again after each [`Event`], and hide Cancel when it says no.
+    /// writing to the device, a system update when it starts installing, and system vacuum and
+    /// feature jobs never have it: ask again after each [`Event`], and hide Cancel when it
+    /// says no.
     pub fn cancellable(&self) -> bool {
         self.shared.phase.load(Ordering::SeqCst) != COMMITTED
     }
@@ -540,7 +552,10 @@ fn argv(op: &Op) -> Vec<String> {
             "--".into(),
             name.clone(),
         ],
-        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
+        Op::SystemUpdate { .. }
+        | Op::SystemVacuum { .. }
+        | Op::SystemFollow
+        | Op::SystemFeature { .. } => {
             unreachable!("system operations do not run flatpak")
         }
         Op::FirmwareInstall { .. }
@@ -578,7 +593,10 @@ fn pump(reader: impl Read, events: Sender<Event>) {
 /// systemd-sysupdated.
 pub fn spawn(op: &Op) -> Result<Running> {
     match op {
-        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. } => {
+        Op::SystemUpdate { .. }
+        | Op::SystemVacuum { .. }
+        | Op::SystemFollow
+        | Op::SystemFeature { .. } => {
             let client = Client::system()?
                 .ok_or_else(|| Error::SysUpdate(crate::fl!("core-sysupdate-unavailable")))?;
             Ok(spawn_system(client, op))
@@ -614,14 +632,15 @@ pub(crate) fn spawn_firmware(client: fwupd::Client, op: &Op) -> Running {
 pub(crate) fn spawn_system(client: Client, op: &Op) -> Running {
     let (tx, events) = channel();
     let shared = Arc::new(Shared::new(Backend::SystemJob));
-    // Vacuum and feature changes are single D-Bus calls with no cancel path.
-    if !matches!(op, Op::SystemUpdate { .. }) {
+    // Vacuum and feature changes are single D-Bus calls with no cancel path; an update has
+    // one up to its install.
+    if !matches!(op, Op::SystemUpdate { .. } | Op::SystemFollow) {
         shared.phase.store(COMMITTED, Ordering::SeqCst);
     }
     let op = op.clone();
     let worker = shared.clone();
     thread::spawn(move || {
-        let result = sysupdate::run(&client, &op, &tx, &worker.cancelled);
+        let result = sysupdate::run(&client, &op, &tx, &worker.cancelled, &|| worker.commit());
         let _ = tx.send(Event::Finished(result));
     });
     Running {

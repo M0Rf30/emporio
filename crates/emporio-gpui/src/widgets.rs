@@ -234,6 +234,8 @@ pub enum TagState {
     },
     /// Painted like a quiet `Get`, labelled "Repair" (an installed OS version lost a file).
     Repair,
+    /// Painted like `Repair`, labelled "Retry download" (an OS download was interrupted).
+    Retry,
     /// The ink fills the tag to `percent`.
     Installing {
         percent: u8,
@@ -258,6 +260,7 @@ impl TagState {
             Self::Update { .. } => emporio_core::fl!("shell-tag-update"),
             Self::Restart { .. } => emporio_core::fl!("os-tag-restart"),
             Self::Repair => emporio_core::fl!("os-tag-repair"),
+            Self::Retry => emporio_core::fl!("os-tag-retry"),
             Self::Installing { percent, updating } => {
                 if matches!(size, TagSize::Sm | TagSize::Md) {
                     format!("{percent}%")
@@ -386,7 +389,10 @@ pub fn tag(
             t.accent_hover,
             t.accent_hover,
         ),
-        TagState::Get { solid: false } | TagState::Install { solid: false } | TagState::Repair => (
+        TagState::Get { solid: false }
+        | TagState::Install { solid: false }
+        | TagState::Repair
+        | TagState::Retry => (
             t.surface_3,
             clear(),
             false,
