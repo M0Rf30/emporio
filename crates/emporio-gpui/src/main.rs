@@ -5,6 +5,7 @@ mod addons;
 mod app;
 mod assets;
 mod chrome;
+mod colour;
 mod curated;
 mod daemon;
 mod details;
@@ -22,6 +23,7 @@ mod safety;
 mod shell;
 mod store;
 mod system;
+mod system_look;
 mod theme;
 mod widgets;
 
@@ -91,7 +93,8 @@ fn main() {
         .with_assets(assets::source())
         .run(move |cx: &mut App| {
             fonts::install(cx);
-            cx.set_global(Theme::pick(cx.window_appearance()));
+            system_look::start(cx);
+            Theme::refresh(cx.window_appearance(), cx);
             input::bind_keys(cx);
             app::bind_keys(cx);
             cx.on_action(|_: &app::Quit, cx| cx.quit());

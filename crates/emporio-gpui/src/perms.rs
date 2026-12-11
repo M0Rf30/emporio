@@ -579,12 +579,12 @@ pub(crate) fn setting_row(
     let title = div()
         .min_w_0()
         .truncate()
-        .text_size(px(text::BASE))
+        .text_size(text::BASE)
         .font_weight(weight::MEDIUM)
         .text_color(t.fg)
         .child(title.into());
     let title = if mono {
-        title.mono().text_size(px(text::SM))
+        title.mono().text_size(text::SM)
     } else {
         title
     };
@@ -606,7 +606,7 @@ pub(crate) fn setting_row(
                         .px(px(6.0))
                         .rounded_full()
                         .bg(t.accent_tint)
-                        .text_size(px(text::MICRO))
+                        .text_size(text::MICRO)
                         .font_weight(weight::STRONG)
                         .text_color(t.accent_fg)
                         .child(emporio_core::fl!("system-perms-changed"))
@@ -615,7 +615,7 @@ pub(crate) fn setting_row(
     if let Some(hint) = hint {
         let hint = div()
             .truncate()
-            .text_size(px(text::SM))
+            .text_size(text::SM)
             .text_color(t.muted)
             .child(hint);
         label = label.child(if mono { hint.mono() } else { hint });
@@ -1005,7 +1005,7 @@ impl Emporio {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(text::BASE))
+                                        .text_size(text::BASE)
                                         .font_weight(weight::MEDIUM)
                                         .text_color(t.fg)
                                         .child(name),
@@ -1014,7 +1014,7 @@ impl Emporio {
                                     div()
                                         .truncate()
                                         .mono()
-                                        .text_size(px(text::XS))
+                                        .text_size(text::XS)
                                         .text_color(t.muted)
                                         .child(id),
                                 ),
@@ -1444,14 +1444,14 @@ impl Emporio {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(text::SM))
+                                .text_size(text::SM)
                                 .font_weight(weight::STRONG)
                                 .text_color(t.fg)
                                 .child(emporio_core::fl!("system-perms-update-new-grants")),
                         )
                         .children(grants.iter().map(|g| {
                             div()
-                                .text_size(px(text::XS))
+                                .text_size(text::XS)
                                 .text_color(t.fg_2)
                                 .child(format!("• {}", g.label()))
                         })),
@@ -1501,7 +1501,7 @@ impl Emporio {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(text::MD))
+                                    .text_size(text::MD)
                                     .font_weight(weight::STRONG)
                                     .text_color(t.fg)
                                     .child(name),
@@ -1510,7 +1510,7 @@ impl Emporio {
                                 div()
                                     .truncate()
                                     .mono()
-                                    .text_size(px(text::XS))
+                                    .text_size(text::XS)
                                     .text_color(t.muted)
                                     .child(id.to_string()),
                             ),
@@ -1540,7 +1540,7 @@ impl Emporio {
                             )
                             .child(
                                 div()
-                                    .text_size(px(text::SM))
+                                    .text_size(text::SM)
                                     .text_color(t.muted)
                                     .child(safety.summary()),
                             ),

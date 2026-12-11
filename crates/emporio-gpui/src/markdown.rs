@@ -8,15 +8,15 @@ use emporio_core::config::{
 };
 use gpui::{
     AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement,
-    ObjectFit, ParentElement, SharedString, StrikethroughStyle, Styled, StyledImage, StyledText,
-    UnderlineStyle, div, img, px,
+    ObjectFit, ParentElement, StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle,
+    div, img, px,
 };
 
 use crate::{
     app::Emporio,
     explore::Card,
     store::Load,
-    theme::{FONT_MONO, FiguresExt, Theme, metric, text, weight},
+    theme::{FiguresExt, Theme, metric, mono_font, text, weight},
     widgets,
 };
 
@@ -64,7 +64,7 @@ impl Emporio {
             }
             if span.code {
                 style.background_color = Some(t.surface_2.into());
-                mono.push((range.clone(), SharedString::from(FONT_MONO)));
+                mono.push((range.clone(), mono_font()));
             }
             if let Some(url) = &span.link {
                 style.color = Some(t.accent_fg.into());
@@ -160,14 +160,14 @@ impl Emporio {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(text::SM))
+                                        .text_size(text::SM)
                                         .font_weight(weight::STRONG)
                                         .text_color(t.fg)
                                         .child(title.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(text::XS))
+                                        .text_size(text::XS)
                                         .line_clamp(2)
                                         .text_color(t.muted)
                                         .child(subtitle.clone()),
@@ -194,7 +194,7 @@ impl Emporio {
             .flex()
             .flex_col()
             .gap_3()
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .line_height(gpui::relative(1.6))
             .text_color(t.fg_2);
         for block in blocks {
@@ -221,7 +221,7 @@ impl Emporio {
                 };
                 let heading = div()
                     .pt_2()
-                    .text_size(px(size))
+                    .text_size(size)
                     .line_height(gpui::relative(1.25))
                     .font_weight(weight::STRONG)
                     .text_color(t.fg);
@@ -268,7 +268,7 @@ impl Emporio {
                 .border_1()
                 .border_color(t.border_soft)
                 .mono()
-                .text_size(px(text::SM))
+                .text_size(text::SM)
                 .line_height(gpui::relative(1.5))
                 .overflow_x_hidden()
                 .child(text.clone())

@@ -21,7 +21,8 @@ use gpui::{
 use crate::{
     input::{self, InputState, TextChanged},
     store::Store,
-    theme::{FONT, Theme, WidthClass, metric, text, weight},
+    system_look::SystemLook,
+    theme::{Theme, WidthClass, metric, text, ui_font, weight},
     widgets,
 };
 
@@ -450,7 +451,7 @@ impl Emporio {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(text::XL))
+                    .text_size(text::XL)
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
                     .child(title.to_string()),
@@ -463,6 +464,8 @@ impl Emporio {
 impl Render for Emporio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        // The system's text scale: every size in rems follows it.
+        window.set_rem_size(px(text::REM * cx.global::<SystemLook>().text_scale));
         let page = match self.page().clone() {
             Page::Explore => self.render_explore(window, &t, cx),
             Page::Curated => self.render_curated(window, &t, cx),
@@ -510,8 +513,8 @@ impl Render for Emporio {
             .size_full()
             .bg(t.bg)
             .text_color(t.fg)
-            .font_family(FONT)
-            .text_size(px(text::BASE))
+            .font_family(ui_font())
+            .text_size(text::BASE)
             .child(shell)
     }
 }

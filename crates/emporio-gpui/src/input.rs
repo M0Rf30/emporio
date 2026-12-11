@@ -844,7 +844,7 @@ impl RenderOnce for Field {
             )
             .on_mouse_move(window.listener_for(state, InputState::on_mouse_move))
             .whitespace_nowrap()
-            .text_size(px(text::BASE))
+            .text_size(text::BASE)
             .text_color(self.colors.text)
             .child(TextElement {
                 input: self.state.clone(),

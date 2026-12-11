@@ -24,7 +24,10 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   remotes off and on, remove them.
 - Install, update and remove through a queue with progress; Activity keeps the session's
   history, with Retry for failed jobs; launch installed apps.
-- Follows the system's light or dark preference; keyboard shortcuts (`Ctrl+1`…`Ctrl+9` open the first nine sidebar entries in order), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
+- Follows the system's light or dark preference, live. With the Settings portal of
+  [xdg-desktop-portal-gpui](https://github.com/M0Rf30/xdg-desktop-portal-gpui) it also takes
+  the desktop's palette (`io.github.m0rf30.Palette`), accent colour, text scale and fonts; `EMPORIO_THEME=light|dark`
+  keeps the built-in colours instead. Keyboard shortcuts (`Ctrl+1`…`Ctrl+9` open the first nine sidebar entries in order), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
 - Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
   handling, and update notifications.

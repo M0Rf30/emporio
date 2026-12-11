@@ -516,7 +516,7 @@ fn title_row(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(text::XL))
+                        .text_size(text::XL)
                         .font_weight(weight::STRONG)
                         .text_color(t.fg)
                         .child(title.to_string()),
@@ -524,7 +524,7 @@ fn title_row(
                 .children(count.map(|c| {
                     div()
                         .truncate()
-                        .text_size(px(text::BASE))
+                        .text_size(text::BASE)
                         .text_color(t.muted)
                         .child(c)
                 })),
@@ -569,7 +569,7 @@ fn header_label(label: &str, t: &Theme) -> gpui::Div {
         .flex()
         .items_center()
         .gap_1()
-        .text_size(px(text::MICRO))
+        .text_size(text::MICRO)
         .font_weight(weight::STRONG)
         .text_color(t.muted)
         .child(label.to_string())
@@ -876,7 +876,7 @@ impl Emporio {
                 .h(px(32.))
                 .pb(px(4.))
                 .px(px(PAGE_PAD + ROW_IN))
-                .text_size(px(text::XS))
+                .text_size(text::XS)
                 .font_weight(weight::STRONG)
                 .text_color(t.muted)
                 .child(letter.to_string())
@@ -1039,7 +1039,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(name.clone()),
@@ -1047,7 +1047,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::SM))
+                            .text_size(text::SM)
                             .text_color(t.muted)
                             .child(sub),
                     ),
@@ -1056,7 +1056,7 @@ impl Emporio {
             inner = inner.child(
                 fixed(W_VERSION)
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .mono()
                     .child(version),
             );
@@ -1066,7 +1066,7 @@ impl Emporio {
                 fixed(W_SIZE)
                     .flex()
                     .justify_end()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .mono()
                     .text_color(t.muted)
                     .children(size.map(widgets::bytes)),
@@ -1084,7 +1084,7 @@ impl Emporio {
             } else {
                 div()
                     .truncate()
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(t.muted)
                     .child(source)
                     .into_any_element()
@@ -1174,7 +1174,7 @@ impl Emporio {
                     .h(px(32.))
                     .px_2()
                     .rounded(px(metric::RADIUS_XS))
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(color)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
@@ -1616,7 +1616,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(name),
@@ -1624,7 +1624,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::SM))
+                            .text_size(text::SM)
                             .text_color(t.muted)
                             .child(emporio_core::fl!("os-updates-sub")),
                     ),
@@ -1640,7 +1640,7 @@ impl Emporio {
             row = row.child(
                 fixed(w)
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .mono()
                     .child(version),
             );
@@ -1691,7 +1691,7 @@ impl Emporio {
             let mut sub = div().flex().items_center().gap_2().min_w_0().child(
                 div()
                     .truncate()
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(t.muted)
                     .child(if d.vendor.is_empty() {
                         emporio_core::fl!("fw-updates-sub")
@@ -1744,7 +1744,7 @@ impl Emporio {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(text::BASE))
+                                .text_size(text::BASE)
                                 .font_weight(weight::STRONG)
                                 .text_color(t.fg)
                                 .child(d.name.clone()),
@@ -1755,7 +1755,7 @@ impl Emporio {
                 row = row.child(
                     fixed(W_VERSION)
                         .truncate()
-                        .text_size(px(text::XS))
+                        .text_size(text::XS)
                         .mono()
                         .child(
                             div()
@@ -1773,7 +1773,7 @@ impl Emporio {
                     fixed(W_SIZE + 16.)
                         .flex()
                         .justify_end()
-                        .text_size(px(text::XS))
+                        .text_size(text::XS)
                         .text_color(t.muted)
                         .num()
                         .child(if r.size > 0 {
@@ -1964,7 +1964,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(name.clone()),
@@ -1972,7 +1972,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::SM))
+                            .text_size(text::SM)
                             .text_color(t.muted)
                             .child(sub),
                     ),
@@ -1981,7 +1981,7 @@ impl Emporio {
             row = row.child(
                 fixed(W_VERSION)
                     .truncate()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .mono()
                     .child(version),
             );
@@ -1991,7 +1991,7 @@ impl Emporio {
                 fixed(W_SIZE + 16.)
                     .flex()
                     .justify_end()
-                    .text_size(px(text::XS))
+                    .text_size(text::XS)
                     .mono()
                     .text_color(t.muted)
                     .children(u.download_size.map(widgets::bytes)),
@@ -2215,7 +2215,7 @@ impl Emporio {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(text::BASE))
+                                    .text_size(text::BASE)
                                     .font_weight(weight::STRONG)
                                     .text_color(t.fg)
                                     .child(job.name),
@@ -2223,7 +2223,7 @@ impl Emporio {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(text::SM))
+                                    .text_size(text::SM)
                                     .text_color(t.muted)
                                     .child(job.detail),
                             ),
@@ -2287,7 +2287,7 @@ impl Emporio {
                         div()
                             .pt(px(12.))
                             .pb(px(4.))
-                            .text_size(px(text::SM))
+                            .text_size(text::SM)
                             .font_weight(weight::STRONG)
                             .text_color(t.muted)
                             .child(label.clone()),
@@ -2386,7 +2386,7 @@ impl Emporio {
         };
         let mut text_el = div()
             .id(("hist-detail", ix))
-            .text_size(px(text::SM))
+            .text_size(text::SM)
             .text_color(detail_color)
             .line_clamp(2)
             .child(detail);
@@ -2406,7 +2406,7 @@ impl Emporio {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .font_weight(weight::STRONG)
                     .text_color(tone)
                     .child(widgets::icon(status_icon, 16., tone))
@@ -2423,7 +2423,7 @@ impl Emporio {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(text::BASE))
+                            .text_size(text::BASE)
                             .font_weight(weight::STRONG)
                             .text_color(t.fg)
                             .child(name),
@@ -2432,7 +2432,7 @@ impl Emporio {
             )
             .child(
                 fixed(W_TIME)
-                    .text_size(px(text::SM))
+                    .text_size(text::SM)
                     .text_color(t.meta)
                     .num()
                     .child(clock(f.at)),
@@ -2609,7 +2609,7 @@ fn release_notes(version: &str, blocks: &[Block], t: &Theme) -> impl IntoElement
         .p_3()
         .rounded(px(metric::RADIUS_SM))
         .bg(t.surface)
-        .text_size(px(text::SM))
+        .text_size(text::SM)
         .text_color(t.fg_2)
         .child(
             div()
