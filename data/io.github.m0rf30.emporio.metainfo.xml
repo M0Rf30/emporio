@@ -76,6 +76,18 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.8.0" date="2026-12-13">
+      <description>
+        <p>Apps offered by several sources:</p>
+        <ul>
+          <li>Every remote, branch and installation that offers an app is kept, and the app page lets you pick which one to install, update or open.</li>
+          <li>Cards show how many sources an app has.</li>
+          <li>Apps from any remote show their description, sizes, permissions, safety and age rating, not only those from Flathub.</li>
+          <li>Remote priorities set with flatpak are followed, and remotes changed from the command line are picked up.</li>
+        </ul>
+        <p>Page headers, lists and app details fit narrow and resized windows.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-12">
       <description>
         <p>Operating system updates are more reliable:</p>
