@@ -112,11 +112,30 @@ row say so, and when the catalog lists the app in an enabled remote of the same 
 "Get updates from <remote>" runs `flatpak install -y --reinstall <remote> <id>//<branch>`
 (`Op::Reinstall`).
 
+**Apps in several sources.** One id can be offered by several remotes, on several branches and
+in both installations. `Catalog` keeps every offering (`Catalog::sources(id)`, each with its own
+metadata and the installation it was read from, `App::scope`) and one default per id, which is what
+search, Explore and the cards show, so there is still one card per app. The default is chosen by
+the installed copy's origin first (the store resolves that, the catalog does not know what is
+installed), then the remote priority (`xa.prio` in the installation's `repo/config`, higher wins,
+default 1, as flatpak), then the user installation before the system one, then config order. The
+app page shows a source selector when an id has more than one offering (remote, branch,
+installation, version, installed or not); picking one makes the page, its sizes, permissions,
+safety and add-ons, and the Install tag follow that source. Other installed copies are listed under
+the tag ("Also installed: system · flathub-beta (beta)"). State is by ref, not by id: `RefKey`
+(installation, id, branch) keys `Store::installed_app`, `update_for`, `job_for`, `tag_state`
+and `Op::touches`, so a job on the user copy does not mark the system copy, and an update is queued
+as `flatpak update <id>//<branch>` in its own installation. Only cards stand for an id as a whole
+(`RefKey::any`): installed if any copy is. The store watches each installation's `repo/config` as
+well as `.changed`, so `flatpak remote-modify --prio`, `--disable` and `remote-add` made on the
+command line reload the catalog. Details of a source that is not installed come from Flathub's API
+only for `flathub` itself; other remotes show none until installed.
+
 **Installed apps outside the catalog.** `install::local_app` describes them from their deploy:
 the composed `files/share/app-info/xmls/<id>.xml.gz`, else `files/share/metainfo/<id>.metainfo.xml`
 (or `.appdata.xml`), with name, summary and icon falling back to the exported `.desktop` file
 and hicolor icons. They are searchable and have a full app page. The store watches each
-installation's `.changed` file (touched by every flatpak deploy and removal), and 500 ms after the
+installation's `.changed` file (touched by every flatpak deploy and removal) and `repo/config`, and 500 ms after the
 last change re-reads the remotes, installed refs and pending updates, so installs made with the
 `flatpak` command show up without restarting.
 

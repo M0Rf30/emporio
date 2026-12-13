@@ -14,6 +14,10 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   category; search every configured remote as you type, best matches first.
 - App pages with screenshots, releases, safety rating from permissions, add-ons, sizes,
   downloads and age rating.
+- An app offered by several remotes, branches or installations keeps every source: the page
+  has a source selector (remote, branch, installation, version, what is installed), Install and
+  Update act on the selected one, and remote priorities (`flatpak remote-modify --prio`) are
+  respected.
 - Apps installed outside emporio show up as soon as flatpak installs them, including apps
   installed from a `.flatpak` file, which get a full page from their own metadata and a note
   that they won't receive updates (or a way to get them from a repository that has the app).

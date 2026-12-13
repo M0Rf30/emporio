@@ -245,10 +245,14 @@ impl Emporio {
         let (content, dialog) = match state {
             None | Some(Load::Loading) => (self.app_skeleton(class, window, t), None),
             Some(Load::Failed(e)) => (self.app_failed(id, &e, class, t, cx), None),
-            Some(Load::Ready(app)) => (
-                self.app_body(&app, window, t, cx),
-                self.uninstall_dialog(&app, window, t, cx),
-            ),
+            Some(Load::Ready(base)) => {
+                // The offering the page shows: the one picked in the source selector.
+                let app = self.store.update(cx, |s, _| s.page_app(&base));
+                (
+                    self.app_body(&app, window, t, cx),
+                    self.uninstall_dialog(&app, window, t, cx),
+                )
+            }
         };
         div()
             .relative()
@@ -510,7 +514,7 @@ impl Emporio {
         let pad = class.page_pad();
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
-        let installed = store.installed_app(&app.id).cloned();
+        let installed = store.installed_app(&store.page_key(app)).cloned();
         if let Some(reason) = app
             .eol
             .as_ref()
@@ -701,7 +705,13 @@ impl Emporio {
                     .child(app.summary.clone()),
             );
         }
+        if let Some(picker) = self.source_picker(app, t, cx) {
+            text_col = text_col.child(div().pt_2().child(picker));
+        }
         text_col = text_col.child(div().pt_2().child(actions));
+        if let Some(also) = self.also_installed(app, cx) {
+            text_col = text_col.child(div().text_size(text::XS).text_color(t.meta).child(also));
+        }
         let location_line = |l: String| div().text_size(text::XS).text_color(t.meta).child(l);
         let side = if compact {
             text_col = text_col.children(location.map(location_line));
@@ -728,6 +738,234 @@ impl Emporio {
         row.into_any_element()
     }
 
+    /// The remote's title, else its name.
+    fn remote_title(&self, name: &str, cx: &Context<Self>) -> String {
+        self.store
+            .read(cx)
+            .remotes
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| r.title.clone())
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// "Also installed: system · flathub-beta (beta)": the other copies of the app, the ones
+    /// the tag does not act on. `None` when the page's own source is the only copy.
+    fn also_installed(&self, app: &App, cx: &Context<Self>) -> Option<String> {
+        let store = self.store.read(cx);
+        let page = store.page_key(app);
+        let copies: Vec<String> = store
+            .installed_copies(&app.id)
+            .filter(|r| !r.is(&page))
+            .map(|r| {
+                format!(
+                    "{} · {} ({})",
+                    scope_key(r.scope),
+                    self.remote_title(&r.origin, cx),
+                    r.branch
+                )
+            })
+            .collect();
+        (!copies.is_empty())
+            .then(|| emporio_core::fl!("page-also-installed", copies = copies.join(", ")))
+    }
+
+    /// The control that picks which source of an app the page is about: a button naming the
+    /// shown one and a menu with every remote, branch and installation that offers the app.
+    /// `None` for an app with one source.
+    fn source_picker(
+        &mut self,
+        app: &App,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let store = self.store.read(cx);
+        let sources = store.sources_of(&app.id);
+        if sources.len() < 2
+            || store.bundles.contains_key(&app.id)
+            || store.refs.contains_key(&app.id)
+        {
+            return None;
+        }
+        let current = (app.scope, app.remote.as_str(), app.branch());
+        let copies: Vec<_> = store.installed_copies(&app.id).cloned().collect();
+        struct Option_ {
+            scope: Scope,
+            remote: String,
+            branch: String,
+            title: String,
+            detail: String,
+            current: bool,
+        }
+        let options: Vec<Option_> = sources
+            .iter()
+            .filter_map(|src| {
+                let scope = src.scope?;
+                let held = copies
+                    .iter()
+                    .find(|r| r.scope == scope && r.branch == src.branch());
+                let mut detail = vec![scope_label(scope)];
+                if let Some(v) = src
+                    .releases
+                    .first()
+                    .map(|r| r.version.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    detail.push(v.to_string());
+                }
+                match held {
+                    Some(r) if r.origin == src.remote => {
+                        detail.push(emporio_core::fl!("page-source-installed"))
+                    }
+                    Some(r) => detail.push(emporio_core::fl!(
+                        "page-source-installed-from",
+                        remote = self.remote_title(&r.origin, cx)
+                    )),
+                    None => {}
+                }
+                Some(Option_ {
+                    scope,
+                    remote: src.remote.clone(),
+                    branch: src.branch().to_string(),
+                    title: format!("{} · {}", self.remote_title(&src.remote, cx), src.branch()),
+                    detail: detail.join(" · "),
+                    current: (src.scope, src.remote.as_str(), src.branch()) == current,
+                })
+            })
+            .collect();
+        let shown = options.iter().find(|o| o.current).map_or_else(
+            || self.remote_title(&app.remote, cx),
+            |o| format!("{} · {}", o.title, scope_label(o.scope)),
+        );
+        let count = options.len();
+
+        let key = format!("sources:{}", app.id);
+        let open = self.store.read(cx).details.is_open(&key);
+        let toggle = key.clone();
+        let hover = t.surface_3;
+        let button = widgets::with_tooltip(
+            widgets::focusable(
+                div()
+                    .id("source-picker")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(metric::H_CONTROL))
+                    .px_3()
+                    .rounded(px(metric::RADIUS_SM))
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(text::SM)
+                    .font_weight(weight::MEDIUM)
+                    .text_color(t.fg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(widgets::icon("package", 16., t.muted))
+                    .child(div().min_w_0().truncate().child(shown))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.muted)
+                            .child(emporio_core::fl!("page-sources-count", count = count)),
+                    )
+                    .child(widgets::icon(
+                        if open { "chevron-up" } else { "chevron-down" },
+                        14.,
+                        t.muted,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let open = this.store.read(cx).details.is_open(&toggle);
+                        this.set_flag(&toggle, !open, cx);
+                    })),
+                t,
+            ),
+            emporio_core::fl!("page-sources-tip"),
+        );
+        let mut wrap = div().relative().flex().child(button);
+        if !open {
+            return Some(wrap.into_any_element());
+        }
+        let mut menu = div()
+            .absolute()
+            .top(px(metric::H_CONTROL + 4.))
+            .left_0()
+            .flex()
+            .flex_col()
+            .min_w(px(280.))
+            .p_1()
+            .rounded(px(metric::RADIUS_MD))
+            .bg(t.surface_2)
+            .shadow(t.shadow_pop.to_vec())
+            .occlude();
+        for (ix, o) in options.into_iter().enumerate() {
+            let (id, close) = (app.id.clone(), key.clone());
+            let (scope, remote, branch) = (o.scope, o.remote, o.branch);
+            let (hover, pressed) = (t.surface_3, t.bg);
+            menu = menu.child(widgets::focusable(
+                div()
+                    .id(("source-option", ix))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_h(px(metric::H_CONTROL))
+                    .px_3()
+                    .py_1()
+                    .rounded(px(metric::RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(text::SM)
+                                    .font_weight(weight::MEDIUM)
+                                    .text_color(t.fg)
+                                    .child(o.title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(text::XS)
+                                    .text_color(t.muted)
+                                    .child(o.detail),
+                            ),
+                    )
+                    .children(o.current.then(|| widgets::icon("check", 16., t.accent)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.choose_source(&id, scope, &remote, &branch);
+                            cx.notify();
+                        });
+                        this.shot = 0;
+                        this.set_flag(&close, false, cx);
+                    })),
+                t,
+            ));
+        }
+        let close = key;
+        wrap = wrap
+            .child(
+                deferred(
+                    anchored()
+                        .position(point(px(0.), px(0.)))
+                        .child(self.scrim_catcher(
+                            "sources-scrim",
+                            None,
+                            cx.listener(move |this, _, _, cx| this.set_flag(&close, false, cx)),
+                        )),
+                )
+                .priority(1),
+            )
+            .child(deferred(menu).priority(2));
+        Some(wrap.into_any_element())
+    }
+
     /// "System install · from Flathub (stable)": where the tag will put the app, or where it is.
     fn install_line(&self, app: &Arc<App>, cx: &Context<Self>) -> Option<String> {
         let store = self.store.read(cx);
@@ -739,7 +977,7 @@ impl Emporio {
                 .and_then(|r| r.title.clone())
                 .unwrap_or_else(|| name.to_string())
         };
-        if let Some(r) = store.installed_app(&app.id) {
+        if let Some(r) = store.installed_app(&store.page_key(app)) {
             let from = match store.origin_of(r) {
                 Origin::File => emporio_core::fl!("page-source-file-short"),
                 _ => format!("{} ({})", title_of(&r.origin), r.branch),
@@ -778,7 +1016,8 @@ impl Emporio {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
         let id = app.id.clone();
-        let installed = store.installed_app(&id).cloned();
+        let key = store.page_key(app);
+        let installed = store.installed_app(&key).cloned();
         let from_file = store
             .bundles
             .get(&id)
@@ -798,13 +1037,13 @@ impl Emporio {
             .install_target(app)
             .map(|(scope, remote)| (scope, remote.to_string()));
         let retry = store
-            .failed_job_for(&id)
+            .failed_job_for(&key)
             .map(|j| (j.op.clone(), j.title.clone()));
-        let failure = store.failed_job_for(&id).and_then(|j| match &j.state {
+        let failure = store.failed_job_for(&key).and_then(|j| match &j.state {
             JobState::Failed(why) => Some(why.clone()),
             _ => None,
         });
-        let running = store.job_for(&id).map(|j| {
+        let running = store.job_for(&key).map(|j| {
             let status = match &j.state {
                 JobState::Running { step, speed, .. } => {
                     let step = step.clone().unwrap_or_else(|| j.title.clone());
@@ -817,7 +1056,7 @@ impl Emporio {
             };
             (j.id, status)
         });
-        let state = match store.tag_state(&id) {
+        let state = match store.tag_state(&key) {
             TagState::Get { .. } if installed.is_none() && from_file.is_some() => {
                 TagState::Install { solid: true }
             }
@@ -888,10 +1127,7 @@ impl Emporio {
                 tip = emporio_core::fl!("page-tip-update", name = app.name.as_str());
                 run = installed.as_ref().map(|r| {
                     (
-                        Op::Update {
-                            ids: vec![id.clone()],
-                            scope: r.scope,
-                        },
+                        Op::update_ref(&id, &r.branch, r.scope),
                         emporio_core::fl!("page-job-updating", name = app.name.as_str()),
                     )
                 });
@@ -1005,9 +1241,10 @@ impl Emporio {
             return wrap.into_any_element();
         }
         let store = self.store.read(cx);
-        let installed = store.installed_app(&app.id).cloned();
+        let copy = store.page_key(app);
+        let installed = store.installed_app(&copy).cloned();
         let from_file = store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id);
-        let busy = store.job_for(&app.id).is_some();
+        let busy = store.job_for(&copy).is_some();
         let copied = |what: &str| store.details.is_open(&format!("copied:{}:{what}", app.id));
         let (cmd_copied, id_copied) = (copied("cmd"), copied("id"));
 
@@ -1024,7 +1261,7 @@ impl Emporio {
             .shadow(t.shadow_pop.to_vec())
             .occlude();
         if installed.is_some() {
-            let (id, close) = (app.id.clone(), key.clone());
+            let (id, close, copy) = (app.id.clone(), key.clone(), copy.clone());
             menu = menu.child(
                 menu_item(
                     "menu-permissions",
@@ -1035,12 +1272,21 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_flag(&close, false, cx);
-                    this.open_permissions(Target::App(id.clone()), cx);
+                    this.open_permissions(Target::App(id.clone()), Some(copy.clone()), cx);
                 })),
             );
         }
         if !from_file {
-            let command = format!("flatpak install {} {}", app.remote, app.id);
+            let command = if app.branch() == "stable" {
+                format!("flatpak install {} {}", app.remote, app.id)
+            } else {
+                format!(
+                    "flatpak install {} {}//{}",
+                    app.remote,
+                    app.id,
+                    app.branch()
+                )
+            };
             let flash = format!("copied:{}:cmd", app.id);
             menu = menu.child(
                 menu_item(
@@ -1163,7 +1409,7 @@ impl Emporio {
         if !store.details.is_open(&key) {
             return None;
         }
-        let r = store.installed_app(&app.id).cloned()?;
+        let r = store.installed_app(&store.page_key(app)).cloned()?;
         let data_key = format!("uninstall-data:{}", app.id);
         let delete_data = store.details.is_open(&data_key);
         let cancel_key = key.clone();
@@ -1335,7 +1581,10 @@ impl Emporio {
         }
 
         // Size: on disk when installed, else what Flathub says it takes.
-        let installed = self.store.read(cx).installed_app(&app.id).cloned();
+        let installed = {
+            let s = self.store.read(cx);
+            s.installed_app(&s.page_key(app)).cloned()
+        };
         if let Some(r) = &installed {
             match self.store.update(cx, |s, cx| s.disk_size(r, cx)) {
                 Load::Ready(bytes) => cells.push(cell(
@@ -1776,7 +2025,7 @@ impl Emporio {
 
     fn details(&mut self, app: &Arc<App>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
-        let installed = store.installed_app(&app.id).cloned();
+        let installed = store.installed_app(&store.page_key(app)).cloned();
         let from_file = store.bundles.contains_key(&app.id) || store.refs.contains_key(&app.id);
         let title_of = |name: &str| {
             store

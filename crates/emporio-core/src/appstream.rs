@@ -13,12 +13,15 @@ use quick_xml::events::{BytesStart, Event};
 use crate::addons::Addon;
 use crate::{App, Block, Error, Icon, Installation, Release, Remote, Result, Screenshot, UrlKind};
 
-/// Every app of the given remotes, deduplicated by id (user installation wins, then the
-/// first remote). Missing appstream files are skipped, not errors.
+/// Every app of the given remotes, one entry per id: the default source of each (see
+/// [`Catalog::load`]), with the other remotes, branches and installations that offer the same
+/// id kept apart as [`Catalog::sources`]. Missing appstream files are skipped, not errors.
 #[derive(Default)]
 pub struct Catalog {
     apps: Vec<App>,
     index: HashMap<String, usize>,
+    /// Every offering, default first, of the ids that have more than one.
+    sources: HashMap<String, Vec<App>>,
     /// Lowercased search fields, parallel to `apps`.
     haystacks: Vec<Haystack>,
     /// Add-on components by the app id they extend; one entry per branch.
@@ -144,13 +147,22 @@ impl Catalog {
     /// Loads `<installation>/appstream/<remote>/<arch>/active/appstream.xml.gz` (or `.xml`)
     /// for each `(installation, remote)` pair. OCI remotes (`oci+https://`) have no OSTree
     /// `active` checkout: flatpak writes their file straight into `<arch>/`.
+    ///
+    /// An id offered by several remotes keeps every offering. The default one is the
+    /// remote with the highest priority (`xa.prio`), then the user installation's, then the
+    /// first in the caller's order; within a remote, `stable` comes before other branches.
     pub fn load(sources: &[(Installation, Remote)], arch: &str) -> Catalog {
         let mut ordered: Vec<&(Installation, Remote)> = sources
             .iter()
             .filter(|(_, remote)| remote.enabled)
             .collect();
-        // Stable: User scope first, otherwise the caller's remote order.
-        ordered.sort_by_key(|(installation, _)| installation.scope != crate::Scope::User);
+        // Stable: the caller's remote order decides what is left.
+        ordered.sort_by_key(|(installation, remote)| {
+            (
+                std::cmp::Reverse(remote.priority),
+                installation.scope != crate::Scope::User,
+            )
+        });
 
         let mut catalog = Catalog::default();
         for (installation, remote) in ordered {
@@ -165,7 +177,11 @@ impl Catalog {
                 .find(|path| path.is_file());
             let Some(file) = file else { continue };
             match Catalog::parse_file(&file, &remote.name) {
-                Ok(parsed) => {
+                Ok(mut parsed) => {
+                    for app in &mut parsed.apps {
+                        app.scope = Some(installation.scope);
+                    }
+                    parsed.apps.sort_by_key(|app| app.branch() != "stable");
                     catalog.extend(parsed.apps);
                     catalog.add_addons(parsed.addons);
                 }
@@ -192,12 +208,22 @@ impl Catalog {
 
     fn extend(&mut self, apps: Vec<App>) {
         for app in apps {
-            if self.index.contains_key(&app.id) {
+            let Some(&ix) = self.index.get(&app.id) else {
+                self.index.insert(app.id.clone(), self.apps.len());
+                self.haystacks.push(Haystack::new(&app));
+                self.apps.push(app);
                 continue;
+            };
+            let known = self
+                .sources
+                .entry(app.id.clone())
+                .or_insert_with(|| vec![self.apps[ix].clone()]);
+            if !known
+                .iter()
+                .any(|a| (a.scope, &a.remote, a.branch()) == (app.scope, &app.remote, app.branch()))
+            {
+                known.push(app);
             }
-            self.index.insert(app.id.clone(), self.apps.len());
-            self.haystacks.push(Haystack::new(&app));
-            self.apps.push(app);
         }
     }
 
@@ -246,8 +272,21 @@ impl Catalog {
         self.addons.get(app_id).map_or(&[], Vec::as_slice)
     }
 
+    /// The default source of `id`.
     pub fn get(&self, id: &str) -> Option<&App> {
         self.index.get(id).map(|&i| &self.apps[i])
+    }
+
+    /// Every offering of `id` (remote, branch and installation), the default one first; empty
+    /// when no remote lists it.
+    pub fn sources(&self, id: &str) -> &[App] {
+        match self.sources.get(id) {
+            Some(all) => all,
+            None => self
+                .index
+                .get(id)
+                .map_or(&[], |&i| std::slice::from_ref(&self.apps[i])),
+        }
     }
 
     /// Ranked matches for `query` (case-insensitive): the name or id being or starting with
@@ -1558,6 +1597,7 @@ mod tests {
             url: "oci+https://getartcraft.com".into(),
             enabled: true,
             disabled: false,
+            priority: crate::DEFAULT_PRIORITY,
         };
         let catalog = Catalog::load(&[(installation, remote)], "x86_64");
         fs::remove_dir_all(&root).unwrap();
@@ -1569,6 +1609,162 @@ mod tests {
             app.icon,
             Some(Icon::Local(arch_dir.join("icons/64x64/ai.x.Photo.png")))
         );
+    }
+
+    /// Writes `<root>/appstream/<remote>/x86_64/active/appstream.xml` with one app per
+    /// `(id, branch)` and returns the source for [`Catalog::load`].
+    fn offer(
+        root: &Path,
+        scope: crate::Scope,
+        remote: &str,
+        priority: i32,
+        apps: &[(&str, &str)],
+    ) -> (Installation, Remote) {
+        let active = root.join(format!("appstream/{remote}/x86_64/active"));
+        fs::create_dir_all(&active).unwrap();
+        let mut xml = String::from("<components version=\"0.8\">");
+        for (id, branch) in apps {
+            xml.push_str(&format!(
+                "<component type=\"desktop-application\"><id>{id}</id><name>{id} from {remote}</name>\
+                 <bundle type=\"flatpak\">app/{id}/x86_64/{branch}</bundle></component>"
+            ));
+        }
+        xml.push_str("</components>");
+        fs::write(active.join("appstream.xml"), xml).unwrap();
+        (
+            Installation {
+                scope,
+                path: root.to_path_buf(),
+            },
+            Remote {
+                scope,
+                name: remote.into(),
+                title: None,
+                url: String::new(),
+                enabled: true,
+                disabled: false,
+                priority,
+            },
+        )
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("emporio-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `(scope, remote, branch)` of each offering of `id`.
+    fn offerings(catalog: &Catalog, id: &str) -> Vec<(crate::Scope, String, String)> {
+        catalog
+            .sources(id)
+            .iter()
+            .map(|a| (a.scope.unwrap(), a.remote.clone(), a.branch().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn keeps_every_remote_and_the_higher_priority_is_the_default() {
+        use crate::Scope::User;
+        let root = scratch_dir("prio");
+        let sources = [
+            offer(&root, User, "flathub", 1, &[("org.x.App", "stable")]),
+            offer(&root, User, "mirror", 5, &[("org.x.App", "stable")]),
+            offer(&root, User, "third", 1, &[("org.x.App", "stable")]),
+        ];
+        let catalog = Catalog::load(&sources, "x86_64");
+        fs::remove_dir_all(&root).unwrap();
+
+        // One card per id, offered by the high-priority remote; the others follow in config order.
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog.get("org.x.App").unwrap().remote, "mirror");
+        let remotes: Vec<_> = offerings(&catalog, "org.x.App")
+            .into_iter()
+            .map(|o| o.1)
+            .collect();
+        assert_eq!(remotes, ["mirror", "flathub", "third"]);
+        // Each offering keeps its own metadata.
+        assert_eq!(
+            catalog.sources("org.x.App")[1].name,
+            "org.x.App from flathub"
+        );
+        assert!(catalog.sources("org.nope").is_empty());
+    }
+
+    #[test]
+    fn same_priority_prefers_the_user_installation_then_config_order() {
+        use crate::Scope::{System, User};
+        let user = scratch_dir("scope-user");
+        let system = scratch_dir("scope-system");
+        let sources = [
+            offer(&system, System, "flathub", 1, &[("org.x.App", "stable")]),
+            offer(&user, User, "flathub", 1, &[("org.x.App", "stable")]),
+            offer(&system, System, "other", 1, &[("org.x.App", "stable")]),
+        ];
+        let catalog = Catalog::load(&sources, "x86_64");
+        fs::remove_dir_all(&user).unwrap();
+        fs::remove_dir_all(&system).unwrap();
+
+        assert_eq!(
+            offerings(&catalog, "org.x.App"),
+            [
+                (User, "flathub".to_string(), "stable".to_string()),
+                (System, "flathub".to_string(), "stable".to_string()),
+                (System, "other".to_string(), "stable".to_string()),
+            ]
+        );
+        // The priority outranks the installation.
+        let user = scratch_dir("scope-user");
+        let system = scratch_dir("scope-system");
+        let sources = [
+            offer(&system, System, "flathub", 3, &[("org.x.App", "stable")]),
+            offer(&user, User, "flathub", 1, &[("org.x.App", "stable")]),
+        ];
+        let catalog = Catalog::load(&sources, "x86_64");
+        fs::remove_dir_all(&user).unwrap();
+        fs::remove_dir_all(&system).unwrap();
+        assert_eq!(catalog.get("org.x.App").unwrap().scope, Some(System));
+    }
+
+    #[test]
+    fn keeps_each_branch_of_a_remote_with_stable_first() {
+        use crate::Scope::User;
+        let root = scratch_dir("branches");
+        let sources = [offer(
+            &root,
+            User,
+            "flathub-beta",
+            1,
+            &[
+                ("org.x.App", "beta"),
+                ("org.x.App", "stable"),
+                ("org.x.App", "beta"),
+            ],
+        )];
+        let catalog = Catalog::load(&sources, "x86_64");
+        fs::remove_dir_all(&root).unwrap();
+
+        let branches: Vec<_> = offerings(&catalog, "org.x.App")
+            .into_iter()
+            .map(|o| o.2)
+            .collect();
+        // The repeated beta entry is the same offering.
+        assert_eq!(branches, ["stable", "beta"]);
+        assert_eq!(catalog.len(), 1);
+    }
+
+    #[test]
+    fn disabled_remotes_offer_nothing() {
+        use crate::Scope::User;
+        let root = scratch_dir("disabled");
+        let mut off = offer(&root, User, "off", 9, &[("org.x.App", "stable")]);
+        off.1.enabled = false;
+        let on = offer(&root, User, "on", 1, &[("org.x.App", "stable")]);
+        let catalog = Catalog::load(&[off, on], "x86_64");
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(offerings(&catalog, "org.x.App").len(), 1);
+        assert_eq!(catalog.get("org.x.App").unwrap().remote, "on");
     }
 
     /// A deployed `share/metainfo/<id>.metainfo.xml`: a single `<component>` root, comments,

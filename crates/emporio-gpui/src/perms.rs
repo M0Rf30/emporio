@@ -11,7 +11,7 @@ use std::{
 };
 
 use emporio_core::{
-    Icon, RefKind, Scope, Update, install,
+    Icon, RefKey, RefKind, Scope, Update, install,
     overrides::{self, Bus, Editor, Flag, Grant, Target},
     permissions::{BusPolicy, FsMode},
     portal::{PERMISSIONS, PortalState},
@@ -39,6 +39,9 @@ type GrantKey = (Scope, String, String);
 pub struct Perms {
     /// Loaded editors, with the commit of the app they were read for.
     editors: HashMap<Target, (String, Load<Arc<Editor>>)>,
+    /// The copy of an app whose metadata its editor is built on, when the page it was opened
+    /// from is about one copy of several (another installation or branch).
+    focus: HashMap<String, RefKey>,
     /// Portal permissions by app id, in [`PERMISSIONS`] order.
     portal: HashMap<String, Load<Arc<Vec<PortalState>>>>,
     /// What each pending app update would grant.
@@ -105,10 +108,17 @@ impl Store {
     pub fn editor(&mut self, target: &Target, cx: &mut Context<Self>) -> Load<Arc<Editor>> {
         let installed = match target {
             Target::Global => None,
-            Target::App(id) => match self.installed_app(id) {
-                Some(r) => Some(r.clone()),
-                None => return Load::Failed(emporio_core::fl!("system-perms-not-installed")),
-            },
+            Target::App(id) => {
+                let focused = self
+                    .perms
+                    .focus
+                    .get(id)
+                    .and_then(|key| self.installed_app(key));
+                match focused.or_else(|| self.installed_app(&RefKey::any(id))) {
+                    Some(r) => Some(r.clone()),
+                    None => return Load::Failed(emporio_core::fl!("system-perms-not-installed")),
+                }
+            }
         };
         let commit = installed
             .as_ref()
@@ -157,6 +167,18 @@ impl Store {
         })
         .detach();
         Load::Loading
+    }
+
+    /// Reads `target` again from disk, built on the metadata of `copy` (or of the first
+    /// installed copy of the app).
+    pub fn focus_permissions(&mut self, target: &Target, copy: Option<RefKey>) {
+        if let Target::App(id) = target {
+            match copy {
+                Some(copy) => self.perms.focus.insert(id.clone(), copy),
+                None => self.perms.focus.remove(id),
+            };
+        }
+        self.reload_permissions(target);
     }
 
     /// Reads `target` again from disk on the next draw: another tool may have changed it.
@@ -254,10 +276,7 @@ impl Store {
                                 name = s.name_of(&update.id)
                             );
                             s.enqueue(
-                                Op::Update {
-                                    ids: vec![update.id],
-                                    scope: update.scope,
-                                },
+                                Op::update_ref(&update.id, &update.branch, update.scope),
                                 title,
                                 cx,
                             );
@@ -801,9 +820,17 @@ fn reject(this: &mut Emporio, message: &str, cx: &mut Context<Emporio>) {
 }
 
 impl Emporio {
-    /// Shows the permissions of `target`, read again from disk.
-    pub fn open_permissions(&mut self, target: Target, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, _| s.reload_permissions(&target));
+    /// Shows the permissions of `target`, read again from disk. The overrides are the app's, whatever
+    /// copy is installed; `copy` says which installed copy (installation and branch) the
+    /// metadata they sit on comes from, when the page is about one.
+    pub fn open_permissions(
+        &mut self,
+        target: Target,
+        copy: Option<RefKey>,
+        cx: &mut Context<Self>,
+    ) {
+        self.store
+            .update(cx, |s, _| s.focus_permissions(&target, copy));
         self.push(crate::app::Page::Permissions(target), cx);
     }
 
@@ -993,7 +1020,7 @@ impl Emporio {
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_permissions(Target::App(open.clone()), cx)
+                            this.open_permissions(Target::App(open.clone()), None, cx)
                         }))
                         .child(widgets::app_icon(path, &name, metric::ICON_XS, t))
                         .child(

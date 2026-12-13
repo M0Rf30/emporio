@@ -7,7 +7,7 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use emporio_core::{
-    App, Block, Icon,
+    App, Block, Icon, RefKey,
     appstream::{BEST_MATCH, Catalog},
     config::Distribution,
     flathub::{Collection, Hit},
@@ -407,7 +407,7 @@ fn collection_cards(store: &Store, collection: Collection) -> Load<Vec<(Card, Hi
 
 /// Latest release of a catalog app, as a version and a date.
 fn latest_release(store: &Store, id: &str, now: i64) -> (Option<String>, Option<String>) {
-    let Some(release) = store.catalog.get(id).and_then(|a| a.releases.first()) else {
+    let Some(release) = store.known_app(id).and_then(|a| a.releases.first()) else {
         return (None, None);
     };
     (
@@ -429,13 +429,15 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let which = RefKey::any(id);
         let (mut state, name, no_remote) = {
             let store = self.store.read(cx);
-            let state = store.tag_state(id);
+            // A card stands for the app as a whole, whichever source it is in.
+            let state = store.tag_state(&which);
             (
                 state,
                 store.name_of(id),
-                matches!(state, TagState::Get { .. }) && store.install_op(id).is_none(),
+                matches!(state, TagState::Get { .. }) && store.install_op(&which).is_none(),
             )
         };
         if let TagState::Get { solid: s } | TagState::Update { solid: s } = &mut state {
@@ -467,11 +469,10 @@ impl Emporio {
             TagState::Failed => emporio_core::fl!("explore-tip-retry", name = name),
             _ => emporio_core::fl!("explore-tip-progress"),
         };
-        let id = id.to_string();
         widgets::with_tooltip(tag, tip)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if !this.store.update(cx, |s, cx| s.press_tag(&id, cx)) {
+                if !this.store.update(cx, |s, cx| s.press_tag(&which, cx)) {
                     this.navigate(Page::Queue, cx);
                 }
             }))

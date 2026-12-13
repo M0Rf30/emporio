@@ -31,7 +31,13 @@ pub struct Remote {
     pub enabled: bool,
     /// `xa.disable`: switched off by the user (`flatpak remote-modify --disable`).
     pub disabled: bool,
+    /// `xa.prio` (`flatpak remote-modify --prio`): of two remotes offering an app, the higher
+    /// one is the default source. [`DEFAULT_PRIORITY`] when the remote sets none.
+    pub priority: i32,
 }
+
+/// The priority of a remote that sets no `xa.prio`, as in libflatpak.
+pub const DEFAULT_PRIORITY: i32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RefKind {
@@ -58,7 +64,51 @@ pub struct InstalledRef {
     pub installed_size: Option<u64>,
 }
 
+/// Which ref something is about: an id on a branch in one installation. A part that is `None`
+/// stands for every value, so a key can also mean "any copy of this id".
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RefKey {
+    pub scope: Option<Scope>,
+    pub id: String,
+    pub branch: Option<String>,
+}
+
+impl RefKey {
+    pub fn new(scope: Scope, id: &str, branch: &str) -> RefKey {
+        RefKey {
+            scope: Some(scope),
+            id: id.to_string(),
+            branch: Some(branch.to_string()),
+        }
+    }
+
+    /// Every copy of `id`, in any installation and on any branch.
+    pub fn any(id: &str) -> RefKey {
+        RefKey {
+            scope: None,
+            id: id.to_string(),
+            branch: None,
+        }
+    }
+
+    /// Whether `scope`, `id` and `branch` are what this key names. An unknown `branch`
+    /// (a file install does not say) could be any.
+    pub fn matches(&self, scope: Scope, id: &str, branch: Option<&str>) -> bool {
+        self.id == id
+            && self.scope.is_none_or(|s| s == scope)
+            && match (self.branch.as_deref(), branch) {
+                (Some(wanted), Some(branch)) => wanted == branch,
+                _ => true,
+            }
+    }
+}
+
 impl InstalledRef {
+    /// Whether this is an app the key names.
+    pub fn is(&self, key: &RefKey) -> bool {
+        self.kind == RefKind::App && key.matches(self.scope, &self.id, Some(&self.branch))
+    }
+
     /// `app/org.gimp.GIMP/x86_64/stable`
     pub fn flatpak_ref(&self) -> String {
         let kind = match self.kind {
@@ -138,6 +188,8 @@ pub struct App {
     pub runtime: Option<String>,
     /// Remote whose appstream (or the Flathub API) supplied this entry.
     pub remote: String,
+    /// The installation of that remote; `None` for an entry from no remote of ours.
+    pub scope: Option<Scope>,
     /// `flathub::verification::verified` custom key.
     pub verified: bool,
     /// Set when the app or its runtime is end-of-life, with the reason.
@@ -145,6 +197,17 @@ pub struct App {
 }
 
 impl App {
+    /// The ref this entry stands for.
+    /// Its branch in the installation of the remote that lists it (any installation for an
+    /// entry from no remote of ours, Flathub's API say).
+    pub fn ref_key(&self) -> RefKey {
+        RefKey {
+            scope: self.scope,
+            id: self.id.clone(),
+            branch: Some(self.branch().to_string()),
+        }
+    }
+
     /// Branch from [`App::bundle`], defaulting to `stable`.
     pub fn branch(&self) -> &str {
         self.bundle

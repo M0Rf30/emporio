@@ -7,8 +7,11 @@
 use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 
 use emporio_core::{
-    App, Block, InstalledRef, RefKind, Scope, Update, fwupd, install::Origin, overrides::Target,
-    sysupdate::State, transaction::Op,
+    App, Block, InstalledRef, RefKey, RefKind, Scope, Update, fwupd,
+    install::Origin,
+    overrides::Target,
+    sysupdate::State,
+    transaction::{Op, split_update_id},
 };
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
@@ -19,7 +22,7 @@ use gpui::{
 use crate::{
     app::{Emporio, PAGE_PAD, Page},
     input::{self, InputState, TextChanged},
-    store::{Finished, Job, JobState, Outcome, Store, is_system_op, op_touches, unix_now},
+    store::{Finished, Job, JobState, Outcome, Store, is_system_op, unix_now},
     theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
     widgets::{self, Kind, TagSize, TagState, Tone},
 };
@@ -80,6 +83,12 @@ impl RefId {
 
     fn is(&self, r: &InstalledRef) -> bool {
         self.scope == r.scope && self.id == r.id && self.branch == r.branch
+    }
+
+    /// The ref this row is about, for the lookups that tell its state apart from the other
+    /// copies of the same app.
+    fn key(&self) -> RefKey {
+        RefKey::new(self.scope, &self.id, &self.branch)
     }
 }
 
@@ -381,7 +390,7 @@ fn op_id(op: &Op) -> Option<&str> {
         | Op::Reinstall { id, .. }
         | Op::InstallRuntime { id, .. }
         | Op::Uninstall { id, .. } => Some(id),
-        Op::Update { ids, .. } if ids.len() == 1 => Some(&ids[0]),
+        Op::Update { ids, .. } if ids.len() == 1 => Some(split_update_id(&ids[0]).0),
         _ => None,
     }
 }
@@ -925,26 +934,25 @@ impl Emporio {
             let Some(r) = s.installed.get(i).cloned() else {
                 return div().h(px(ROW_H)).into_any_element();
             };
-            let app = s.known_app(&r.id);
+            let key = RefId::of(&r).key();
+            let app = s.known_app_of(&key);
             let sub = match r.kind {
                 RefKind::App => subtitle(app),
                 RefKind::Runtime => emporio_core::fl!("lists-runtime-sub", arch = r.arch.clone()),
             };
             let meta = s.ref_meta.get(&r.commit);
             let shipped = meta.and_then(|m| m.version.clone());
-            let new_version = s.update_for(&r.id).and_then(|_| {
+            let new_version = s.update_for(&key).and_then(|_| {
                 app.and_then(|a| a.releases.first())
                     .map(|rel| rel.version.clone())
             });
-            let state = s.tag_state(&r.id);
+            let state = s.tag_state(&key);
             let failed_op = (state == TagState::Failed)
                 .then(|| {
                     s.history
                         .iter()
                         .rev()
-                        .find(|f| {
-                            matches!(f.outcome, Outcome::Failed(_)) && op_touches(&f.op, &r.id)
-                        })
+                        .find(|f| matches!(f.outcome, Outcome::Failed(_)) && f.op.touches(&key))
                         .map(|f| (f.op.clone(), f.title.clone()))
                 })
                 .flatten();
@@ -955,7 +963,7 @@ impl Emporio {
                 shipped,
                 new_version,
                 state,
-                s.known_app(&r.id).is_some(),
+                s.known_app_of(&key).is_some(),
                 meta.map(|m| m.size),
                 source_text(s, &r),
                 s.origin_of(&r) == Origin::File,
@@ -987,7 +995,6 @@ impl Emporio {
         let tag = if is_app || state != TagState::Open {
             let (id, scope, branch, title_name) =
                 (r.id.clone(), r.scope, r.branch.clone(), name.clone());
-            let _ = branch;
             let tag = widgets::tag(
                 ("itag", ix),
                 state,
@@ -1003,10 +1010,7 @@ impl Emporio {
                 match state {
                     TagState::Open => this.store.update(cx, |s, cx| s.launch(&id, scope, cx)),
                     TagState::Update { .. } => this.enqueue(
-                        Op::Update {
-                            ids: vec![id.clone()],
-                            scope,
-                        },
+                        Op::update_ref(&id, &branch, scope),
                         emporio_core::fl!("lists-updating-title", name = title_name.clone()),
                         cx,
                     ),
@@ -1119,12 +1123,11 @@ impl Emporio {
             let hover = t.surface_2;
             inner = inner.hover(move |s| s.bg(hover));
         }
-        let id = r.id.clone();
         let inner = inner.on_click(cx.listener(move |this, _, _, cx| {
             this.lists.selected = Some(rid.clone());
             this.lists.menu = None;
             if has_page {
-                this.open_app(&id, cx);
+                this.open_app_of(&rid.key(), cx);
             } else {
                 cx.notify();
             }
@@ -1227,7 +1230,7 @@ impl Emporio {
                 );
             }
             if has_page {
-                let id = id.clone();
+                let key = rid.key();
                 menu = menu.child(
                     item(
                         "m-details",
@@ -1238,12 +1241,12 @@ impl Emporio {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
-                        this.open_app(&id, cx);
+                        this.open_app_of(&key, cx);
                     })),
                 );
             }
             if r.kind == RefKind::App {
-                let id = id.clone();
+                let (id, key) = (id.clone(), rid.key());
                 menu = menu.child(
                     item(
                         "m-perms",
@@ -1254,7 +1257,7 @@ impl Emporio {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.lists.menu = None;
-                        this.open_permissions(Target::App(id.clone()), cx);
+                        this.open_permissions(Target::App(id.clone()), Some(key.clone()), cx);
                     })),
                 );
             }
@@ -1835,7 +1838,8 @@ impl Emporio {
             let Some(u) = s.updates.get(i).cloned() else {
                 return div().into_any_element();
             };
-            let app = s.known_app(&u.id);
+            let key = RefId::of_update(&u).key();
+            let app = s.known_app_of(&key);
             let installed = s
                 .installed
                 .iter()
@@ -1866,7 +1870,7 @@ impl Emporio {
                 installed_v,
                 new_v,
                 notes,
-                s.tag_state(&u.id),
+                s.tag_state(&key),
             )
         };
         let rid = RefId::of_update(&u);
@@ -1889,8 +1893,9 @@ impl Emporio {
             (None, None) => div(),
         };
 
-        let (id, scope, title) = (
+        let (id, branch, scope, title) = (
             u.id.clone(),
+            u.branch.clone(),
             u.scope,
             emporio_core::fl!("lists-updating-title", name = name.clone()),
         );
@@ -1909,14 +1914,7 @@ impl Emporio {
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             if matches!(state, TagState::Update { .. }) {
-                this.enqueue(
-                    Op::Update {
-                        ids: vec![id.clone()],
-                        scope,
-                    },
-                    title.clone(),
-                    cx,
-                );
+                this.enqueue(Op::update_ref(&id, &branch, scope), title.clone(), cx);
             }
         }));
 
@@ -2025,12 +2023,12 @@ impl Emporio {
             );
         }
         let is_app = u.kind == RefKind::App;
-        let open_id = u.id.clone();
         let click_rid = rid.clone();
         let row = row.on_click(cx.listener(move |this, _, _, cx| {
             this.lists.selected_update = Some(click_rid.clone());
-            if is_app && this.store.read(cx).known_app(&open_id).is_some() {
-                this.open_app(&open_id, cx);
+            let key = click_rid.key();
+            if is_app && this.store.read(cx).known_app_of(&key).is_some() {
+                this.open_app_of(&key, cx);
             } else {
                 cx.notify();
             }
@@ -2143,10 +2141,10 @@ impl Emporio {
                             .or_else(|| Some(remote.clone())),
                         _ => None,
                     };
-                    let can_open = id
-                        .as_deref()
-                        .is_some_and(|id| s.installed_app(id).is_some())
-                        && !matches!(f.op, Op::Uninstall { .. });
+                    let can_open =
+                        f.op.target()
+                            .is_some_and(|key| s.installed_app(&key).is_some())
+                            && !matches!(f.op, Op::Uninstall { .. });
                     (f.clone(), name, remote, can_open)
                 })
                 .collect();
@@ -2563,25 +2561,23 @@ impl Emporio {
                 .selected
                 .as_ref()
                 .and_then(|sel| s.installed.iter().find(|r| sel.is(r)))
-                .map(|r| (r.id.clone(), r.scope, r.kind))
+                .map(|r| (r.id.clone(), r.scope, r.branch.clone(), r.kind))
         } else {
             self.lists
                 .selected_update
                 .as_ref()
                 .and_then(|sel| s.updates.iter().find(|u| *sel == RefId::of_update(u)))
-                .map(|u| (u.id.clone(), u.scope, u.kind))
+                .map(|u| (u.id.clone(), u.scope, u.branch.clone(), u.kind))
         };
-        let Some((id, scope, kind)) = target else {
+        let Some((id, scope, branch, kind)) = target else {
             return;
         };
+        let key = RefKey::new(scope, &id, &branch);
         if run_tag {
             let name = s.name_of(&id);
-            match s.tag_state(&id) {
+            match s.tag_state(&key) {
                 TagState::Update { .. } => self.enqueue(
-                    Op::Update {
-                        ids: vec![id],
-                        scope,
-                    },
+                    Op::update_ref(&id, &branch, scope),
                     emporio_core::fl!("lists-updating-title", name = name.clone()),
                     cx,
                 ),
@@ -2590,8 +2586,8 @@ impl Emporio {
                 }
                 _ => {}
             }
-        } else if kind == RefKind::App && s.known_app(&id).is_some() {
-            self.open_app(&id, cx);
+        } else if kind == RefKind::App && s.known_app_of(&key).is_some() {
+            self.open_app_of(&key, cx);
         }
     }
 }

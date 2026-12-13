@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crate::fwupd::{self, FirmwareRelease};
 use crate::install::installations;
 use crate::sysupdate::{self, Client, Target};
-use crate::{Error, RefKind, Result, Scope, Update};
+use crate::{Error, RefKey, RefKind, Result, Scope, Update};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -150,6 +150,91 @@ pub enum Op {
 }
 
 impl Op {
+    /// Updates one ref: `ids` holds `id//branch`, which `flatpak update` takes as a partial ref,
+    /// so another branch of the same app in the installation stays as it is.
+    pub fn update_ref(id: &str, branch: &str, scope: Scope) -> Op {
+        Op::Update {
+            ids: vec![format!("{id}//{branch}")],
+            scope,
+        }
+    }
+
+    /// The one ref this op installs, updates or removes; `None` for an "update all", a
+    /// remote or the OS. A file install does not say its branch.
+    pub fn target(&self) -> Option<RefKey> {
+        match self {
+            Op::Install {
+                id, branch, scope, ..
+            }
+            | Op::Reinstall {
+                id, branch, scope, ..
+            }
+            | Op::InstallRuntime {
+                id, branch, scope, ..
+            }
+            | Op::Uninstall {
+                id, branch, scope, ..
+            } => Some(RefKey::new(*scope, id, branch)),
+            Op::InstallRef { id, scope, .. } | Op::InstallBundle { id, scope, .. } => {
+                Some(RefKey {
+                    scope: Some(*scope),
+                    id: id.clone(),
+                    branch: None,
+                })
+            }
+            Op::Update { ids, scope } if ids.len() == 1 => {
+                let (id, branch) = split_update_id(&ids[0]);
+                Some(RefKey {
+                    scope: Some(*scope),
+                    id: id.to_string(),
+                    branch: branch.map(str::to_string),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this op installs, updates or removes a ref `key` names. An "update all" (no
+    /// ids) is not decided here: it depends on what is pending.
+    pub fn touches(&self, key: &RefKey) -> bool {
+        match self {
+            Op::Install {
+                id, branch, scope, ..
+            }
+            | Op::Reinstall {
+                id, branch, scope, ..
+            }
+            | Op::InstallRuntime {
+                id, branch, scope, ..
+            }
+            | Op::Uninstall {
+                id, branch, scope, ..
+            } => key.matches(*scope, id, Some(branch)),
+            // File installs record no branch up front.
+            Op::InstallRef { id, scope, .. } | Op::InstallBundle { id, scope, .. } => {
+                key.matches(*scope, id, None)
+            }
+            Op::Update { ids, scope } => ids.iter().any(|entry| {
+                let (id, branch) = split_update_id(entry);
+                key.matches(*scope, id, branch)
+            }),
+            Op::RemoteAdd { .. }
+            | Op::RemoteDelete { .. }
+            | Op::RemoteEnable { .. }
+            | Op::SystemUpdate { .. }
+            | Op::SystemVacuum { .. }
+            | Op::SystemFollow
+            | Op::SystemFeature { .. }
+            | Op::FirmwareInstall { .. }
+            | Op::FirmwareVerify { .. }
+            | Op::FirmwareActivate { .. }
+            | Op::FirmwareUnlock { .. }
+            | Op::FirmwareRemoteEnable { .. }
+            | Op::FirmwareRefresh { .. }
+            | Op::FirmwareClearResults { .. } => false,
+        }
+    }
+
     /// Runs through fwupd.
     pub fn is_firmware(&self) -> bool {
         matches!(
@@ -162,6 +247,14 @@ impl Op {
                 | Op::FirmwareRefresh { .. }
                 | Op::FirmwareClearResults { .. }
         )
+    }
+}
+
+/// The id and the branch, when it names one, of an entry of [`Op::Update`]'s `ids`.
+pub fn split_update_id(entry: &str) -> (&str, Option<&str>) {
+    match entry.split_once("//") {
+        Some((id, branch)) => (id, Some(branch).filter(|b| !b.is_empty())),
+        None => (entry, None),
     }
 }
 
@@ -1354,6 +1447,59 @@ mod tests {
             words(&command_for(false, &args, true)),
             ["flatpak", "install", "-y"]
         );
+    }
+
+    #[test]
+    fn a_job_touches_its_ref_and_not_every_copy_of_the_id() {
+        let id = "org.x.App";
+        let install = |scope, branch: &str| Op::Install {
+            remote: "flathub".into(),
+            id: id.into(),
+            branch: branch.into(),
+            scope,
+        };
+        let user_stable = RefKey::new(Scope::User, id, "stable");
+        let system_stable = RefKey::new(Scope::System, id, "stable");
+        let user_beta = RefKey::new(Scope::User, id, "beta");
+        let job = install(Scope::User, "stable");
+        assert!(job.touches(&user_stable));
+        assert!(!job.touches(&system_stable));
+        assert!(!job.touches(&user_beta));
+        assert!(job.touches(&RefKey::any(id)));
+        assert!(!job.touches(&RefKey::any("org.y.Other")));
+
+        // An update names the branch, or none (then it is every branch in its installation).
+        let update = Op::update_ref(id, "beta", Scope::System);
+        assert!(update.touches(&RefKey::new(Scope::System, id, "beta")));
+        assert!(!update.touches(&system_stable));
+        assert!(!update.touches(&user_beta));
+        let by_id = Op::Update {
+            ids: vec![id.into()],
+            scope: Scope::System,
+        };
+        assert!(by_id.touches(&system_stable));
+        assert!(!by_id.touches(&user_stable));
+        // Update all decides by what is pending, not here.
+        let all = Op::Update {
+            ids: Vec::new(),
+            scope: Scope::User,
+        };
+        assert!(!all.touches(&user_stable));
+
+        // A file install does not say its branch.
+        let file = Op::InstallBundle {
+            file: "x.flatpak".into(),
+            id: id.into(),
+            scope: Scope::User,
+        };
+        assert!(file.touches(&user_beta));
+        assert!(!file.touches(&system_stable));
+        assert_eq!(
+            argv(&update),
+            ["update", "-y", "--system", "--", "org.x.App//beta"]
+        );
+        assert_eq!(split_update_id("org.x.App//beta"), (id, Some("beta")));
+        assert_eq!(split_update_id(id), (id, None));
     }
 
     #[test]

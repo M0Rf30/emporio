@@ -7,6 +7,7 @@ use std::{
 };
 
 use emporio_core::{
+    RefKey,
     config::curated::Location,
     flatpakref::{self, Source, Target},
     overrides,
@@ -295,10 +296,26 @@ impl Emporio {
         cx.notify();
     }
 
+    /// Opens the page of app `id`, on its default source (the one its installed copy came
+    /// from, else the best remote).
     pub fn open_app(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| s.open_app(id, cx));
+        self.store.update(cx, |s, cx| {
+            s.reset_source(id);
+            s.open_app(id, cx)
+        });
         self.shot = 0;
         self.push(Page::App(id.to_string()), cx);
+    }
+
+    /// Opens the page of the app a ref names, on the source that copy came from, so a row of
+    /// the user's own list shows what is installed there.
+    pub fn open_app_of(&mut self, key: &RefKey, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| {
+            s.choose_source_of(key);
+            s.open_app(&key.id, cx)
+        });
+        self.shot = 0;
+        self.push(Page::App(key.id.clone()), cx);
     }
 
     /// Shows the app page for something named from outside the window: the search

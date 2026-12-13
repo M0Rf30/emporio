@@ -73,22 +73,24 @@ impl Emporio {
                 .into_any_element(),
             Some(Load::Ready(info)) => self.safety_card(&app.id, &info.safety, t, cx),
         };
-        let installed = self.store.read(cx).installed_app(&app.id).is_some();
-        let edit =
-            installed.then(|| {
-                let id = app.id.clone();
-                widgets::button(
-                    "edit-permissions",
-                    &emporio_core::fl!("page-safety-edit"),
-                    Kind::Default,
-                    None,
-                    t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_permissions(Target::App(id.clone()), cx)
-                }))
-                .into_any_element()
-            });
+        let installed = {
+            let s = self.store.read(cx);
+            s.installed_app(&s.page_key(app)).is_some()
+        };
+        let edit = installed.then(|| {
+            let (id, copy) = (app.id.clone(), self.store.read(cx).page_key(app));
+            widgets::button(
+                "edit-permissions",
+                &emporio_core::fl!("page-safety-edit"),
+                Kind::Default,
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_permissions(Target::App(id.clone()), Some(copy.clone()), cx)
+            }))
+            .into_any_element()
+        });
         div()
             .flex()
             .flex_col()

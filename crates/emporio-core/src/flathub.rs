@@ -392,6 +392,7 @@ impl From<AppJson> for App {
             bundle,
             runtime,
             remote: "flathub".to_string(),
+            scope: None,
             verified,
             eol: a.is_eol.unwrap_or(false).then(|| {
                 a.eol_reason
