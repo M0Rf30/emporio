@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use emporio_core::{
-    App, RefKind, Scope,
+    App, RefKey, RefKind, Scope,
     addons::{self, Addon},
     install,
     transaction::Op,
@@ -50,7 +50,7 @@ impl Emporio {
     ) -> Option<AnyElement> {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
-        let installed_app = store.installed_app(&app.id);
+        let installed_app = store.installed_app(&store.page_key(app));
         let app_branch =
             installed_app.map_or_else(|| app.branch().to_string(), |r| r.branch.clone());
         let runtime = installed_app
@@ -92,15 +92,21 @@ impl Emporio {
                     r.kind == RefKind::Runtime && r.id == addon.id && r.branch == addon.branch()
                 })
                 .cloned();
-            let state = if store.job_for(&addon.id).is_some() {
-                Some(store.tag_state(&addon.id))
-            } else if store.failed_job_for(&addon.id).is_some() {
+            // The add-on of this app's installation and branch, not of another copy's.
+            let addon_key = RefKey {
+                scope,
+                id: addon.id.clone(),
+                branch: Some(addon.branch().to_string()),
+            };
+            let state = if store.job_for(&addon_key).is_some() {
+                Some(store.tag_state(&addon_key))
+            } else if store.failed_job_for(&addon_key).is_some() {
                 Some(TagState::Failed)
             } else {
                 None
             };
             let retry = store
-                .failed_job_for(&addon.id)
+                .failed_job_for(&addon_key)
                 .map(|j| (j.op.clone(), j.title.clone()));
             let dest = target(store, addon, scope);
             rows.push((ix, addon.clone(), installed, state, retry, dest));

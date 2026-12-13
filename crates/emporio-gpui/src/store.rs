@@ -10,7 +10,7 @@ use std::{
 };
 
 use emporio_core::{
-    App, Icon, Installation, InstalledRef, RefKind, Remote, Scope, Update,
+    App, Icon, Installation, InstalledRef, RefKey, RefKind, Remote, Scope, Update,
     appstream::{self, Catalog},
     bundle,
     config::{
@@ -138,49 +138,115 @@ impl Job {
         self.canceller.as_ref().is_none_or(Canceller::cancellable)
     }
 
-    /// Whether this job installs, updates or removes `id`.
-    fn touches(&self, id: &str) -> bool {
-        op_touches(&self.op, id)
-    }
-}
-
-/// Whether `op` installs, updates or removes `id`.
-pub fn op_touches(op: &Op, id: &str) -> bool {
-    match op {
-        Op::Install { id: i, .. }
-        | Op::InstallRef { id: i, .. }
-        | Op::InstallBundle { id: i, .. }
-        | Op::Reinstall { id: i, .. }
-        | Op::InstallRuntime { id: i, .. }
-        | Op::Uninstall { id: i, .. } => i == id,
-        Op::Update { ids, .. } => ids.iter().any(|i| i == id),
-        Op::RemoteAdd { .. }
-        | Op::RemoteDelete { .. }
-        | Op::RemoteEnable { .. }
-        | Op::SystemUpdate { .. }
-        | Op::SystemVacuum { .. }
-        | Op::SystemFollow
-        | Op::SystemFeature { .. }
-        | Op::FirmwareInstall { .. }
-        | Op::FirmwareVerify { .. }
-        | Op::FirmwareActivate { .. }
-        | Op::FirmwareUnlock { .. }
-        | Op::FirmwareRemoteEnable { .. }
-        | Op::FirmwareRefresh { .. }
-        | Op::FirmwareClearResults { .. } => false,
+    /// Whether this job installs, updates or removes a ref `key` names.
+    pub fn touches(&self, key: &RefKey) -> bool {
+        self.op.touches(key)
     }
 }
 
 /// Whether `op` is an "update all" of a scope (what [`Store::enqueue_update_all`] queues, with no
-/// ids) and `id` has a pending update in that scope, so the job is about to update it too.
-fn updates_all_touches(op: &Op, id: &str, updates: &[Update]) -> bool {
+/// ids) and a ref `key` names has a pending update in that scope, so the job is about to update
+/// it too.
+fn updates_all_touches(op: &Op, key: &RefKey, updates: &[Update]) -> bool {
     match op {
-        Op::Update { ids, scope } if ids.is_empty() => {
-            updates.iter().any(|u| u.id == id && u.scope == *scope)
-        }
+        Op::Update { ids, scope } if ids.is_empty() => updates
+            .iter()
+            .any(|u| u.scope == *scope && key.matches(u.scope, &u.id, Some(&u.branch))),
         _ => false,
     }
 }
+
+/// The queued or running job that installs, updates or removes a ref `key` names.
+fn active_job<'a>(jobs: &'a [Job], updates: &[Update], key: &RefKey) -> Option<&'a Job> {
+    jobs.iter()
+        .find(|j| j.active() && (j.touches(key) || updates_all_touches(&j.op, key, updates)))
+}
+
+/// The last job that touched a ref `key` names, when it failed.
+fn failed_job<'a>(jobs: &'a [Job], key: &RefKey) -> Option<&'a Job> {
+    jobs.iter()
+        .rev()
+        .find(|j| j.touches(key))
+        .filter(|j| matches!(j.state, JobState::Failed(_)))
+}
+
+/// The tag of the ref `key` names, by precedence: the active job (running, else queued), a
+/// failed last job, a pending update, installed, not installed. A key that names several refs
+/// (`RefKey::any`) answers for the first that has something to show.
+fn tag_for(jobs: &[Job], updates: &[Update], installed: &[InstalledRef], key: &RefKey) -> TagState {
+    if let Some(job) = active_job(jobs, updates, key) {
+        return match &job.state {
+            JobState::Running { percent, .. } => match job.op {
+                Op::Uninstall { .. } => TagState::Removing,
+                Op::Update { .. } => TagState::Installing {
+                    percent: percent.unwrap_or(0),
+                    updating: true,
+                },
+                _ => TagState::Installing {
+                    percent: percent.unwrap_or(0),
+                    updating: false,
+                },
+            },
+            _ => {
+                let before = jobs
+                    .iter()
+                    .take_while(|j| j.id != job.id)
+                    .filter(|j| matches!(j.state, JobState::Queued))
+                    .count();
+                TagState::Queued {
+                    position: Some(before + 1),
+                }
+            }
+        };
+    }
+    if failed_job(jobs, key).is_some() {
+        return TagState::Failed;
+    }
+    if updates
+        .iter()
+        .any(|u| key.matches(u.scope, &u.id, Some(&u.branch)))
+    {
+        TagState::Update { solid: false }
+    } else if installed.iter().any(|r| r.is(key)) {
+        TagState::Open
+    } else {
+        TagState::Get { solid: false }
+    }
+}
+
+/// The offering of an id that `key` and the installed copies point to: the source an installed
+/// copy came from, else one in that copy's installation and branch (an app installed from a
+/// file), else the first that `key` names, else the default. `sources` is
+/// [`Catalog::sources`], default first.
+fn pick_source<'a>(
+    sources: &'a [App],
+    installed: &[InstalledRef],
+    key: &RefKey,
+) -> Option<&'a App> {
+    let copies = || {
+        installed
+            .iter()
+            .filter(|r| r.kind == RefKind::App && r.is(key))
+    };
+    let from = |r: &InstalledRef, remote: bool| {
+        sources.iter().find(|a| {
+            a.scope == Some(r.scope) && a.branch() == r.branch && (!remote || a.remote == r.origin)
+        })
+    };
+    copies()
+        .find_map(|r| from(r, true))
+        .or_else(|| copies().find_map(|r| from(r, false)))
+        .or_else(|| {
+            sources.iter().find(|a| {
+                a.scope
+                    .is_some_and(|s| key.matches(s, &a.id, Some(a.branch())))
+            })
+        })
+        .or_else(|| sources.first())
+}
+
+/// Which catalog entry [`Store::page_memo`] holds.
+type PageKey = (String, Option<Scope>, String, String, u64);
 
 pub struct Store {
     pub installations: Vec<Installation>,
@@ -201,6 +267,13 @@ pub struct Store {
     installed_generation: u64,
     /// When the installations were last read, to tell whether `.changed` is news.
     installations_read: SystemTime,
+    /// Bumped by each [`Store::set_catalog`], for what is derived from the catalog.
+    catalog_rev: u64,
+    /// The offering of each app the user picked on its page: installation, remote and branch.
+    chosen: HashMap<String, (Scope, String, String)>,
+    /// The offering the app page last showed, as an `Arc` to draw from: its id, installation,
+    /// remote, branch and the catalog revision.
+    page_memo: Option<(PageKey, Arc<App>)>,
     /// Installed apps the catalog lacks, described by what their deploy ships.
     local: HashMap<String, App>,
     /// Bumped by each [`Store::refresh_local`], so a slow older one is dropped.
@@ -292,6 +365,9 @@ impl Store {
         let (installations_tx, mut installations_rx) = mpsc::unbounded();
         let mut store = Store {
             installations: Vec::new(),
+            catalog_rev: 0,
+            chosen: HashMap::new(),
+            page_memo: None,
             local: HashMap::new(),
             local_generation: 0,
             remotes: Vec::new(),
@@ -758,6 +834,7 @@ impl Store {
 
     fn set_catalog(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
         self.catalog = Arc::new(catalog);
+        self.catalog_rev += 1;
         if let Some(daemon) = &self.daemon {
             daemon.shared.publish_catalog(self.catalog.clone());
         }
@@ -1146,114 +1223,176 @@ impl Store {
         })
     }
 
-    pub fn installed_app(&self, id: &str) -> Option<&InstalledRef> {
+    /// The installed app a key names (the first, user installation first, for a key that
+    /// names several).
+    pub fn installed_app(&self, key: &RefKey) -> Option<&InstalledRef> {
         self.installed
             .iter()
-            .find(|r| r.kind == RefKind::App && r.id == id)
+            .find(|r| r.kind == RefKind::App && r.is(key))
     }
 
-    pub fn update_for(&self, id: &str) -> Option<&Update> {
-        self.updates.iter().find(|u| u.id == id)
-    }
-
-    /// The queued or running job that installs, updates or removes `id`.
-    pub fn job_for(&self, id: &str) -> Option<&Job> {
-        self.jobs.iter().find(|j| {
-            j.active() && (j.touches(id) || updates_all_touches(&j.op, id, &self.updates))
-        })
-    }
-
-    /// The last job that touched `id`, when it failed: what a Retry tag runs again.
-    pub fn failed_job_for(&self, id: &str) -> Option<&Job> {
-        self.jobs
-            .iter()
-            .rev()
-            .find(|j| j.touches(id))
-            .filter(|j| matches!(j.state, JobState::Failed(_)))
-    }
-
-    /// The tag of `id` on this machine, by precedence: the active job (running, else queued),
-    /// a failed last job, a pending update, installed, not installed.
-    pub fn tag_state(&self, id: &str) -> TagState {
-        if let Some(job) = self.job_for(id) {
-            return match &job.state {
-                JobState::Running { percent, .. } => match job.op {
-                    Op::Uninstall { .. } => TagState::Removing,
-                    Op::Update { .. } => TagState::Installing {
-                        percent: percent.unwrap_or(0),
-                        updating: true,
-                    },
-                    _ => TagState::Installing {
-                        percent: percent.unwrap_or(0),
-                        updating: false,
-                    },
-                },
-                _ => {
-                    let before = self
-                        .jobs
-                        .iter()
-                        .take_while(|j| j.id != job.id)
-                        .filter(|j| matches!(j.state, JobState::Queued))
-                        .count();
-                    TagState::Queued {
-                        position: Some(before + 1),
-                    }
-                }
-            };
-        }
-        if self
-            .jobs
-            .iter()
-            .rev()
-            .find(|j| j.touches(id))
-            .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
-        {
-            return TagState::Failed;
-        }
-        if self.update_for(id).is_some() {
-            TagState::Update { solid: false }
-        } else if self.installed.iter().any(|r| r.id == id) {
-            TagState::Open
+    /// The ref the app page of `app` is about: its installation and branch, or any copy of a
+    /// file's app, which does not say where it will go.
+    pub fn page_key(&self, app: &App) -> RefKey {
+        if self.bundles.contains_key(&app.id) || self.refs.contains_key(&app.id) {
+            RefKey::any(&app.id)
         } else {
-            TagState::Get { solid: false }
+            app.ref_key()
         }
+    }
+
+    /// Every installed copy of the app `id`: its refs in each installation and on each branch.
+    pub fn installed_copies<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a InstalledRef> {
+        let key = RefKey::any(id);
+        self.installed
+            .iter()
+            .filter(move |r| r.kind == RefKind::App && r.is(&key))
+    }
+
+    pub fn update_for(&self, key: &RefKey) -> Option<&Update> {
+        self.updates
+            .iter()
+            .find(|u| key.matches(u.scope, &u.id, Some(&u.branch)))
+    }
+
+    /// The queued or running job that installs, updates or removes a ref `key` names.
+    pub fn job_for(&self, key: &RefKey) -> Option<&Job> {
+        active_job(&self.jobs, &self.updates, key)
+    }
+
+    /// The last job that touched a ref `key` names, when it failed: what a Retry tag runs again.
+    pub fn failed_job_for(&self, key: &RefKey) -> Option<&Job> {
+        failed_job(&self.jobs, key)
+    }
+
+    /// The tag of a ref `key` names on this machine, by precedence: the active job (running,
+    /// else queued), a failed last job, a pending update, installed, not installed.
+    /// [`RefKey::any`] gives the tag of an id as a whole, for the cards that stand for every
+    /// source of an app.
+    pub fn tag_state(&self, key: &RefKey) -> TagState {
+        tag_for(&self.jobs, &self.updates, &self.installed, key)
     }
 
     /// The remote and scope to install `app` from: the first (user first) enabled remote
-    /// named like the app's origin.
+    /// named like the app's origin, in the installation the entry was read from.
     pub fn install_target(&self, app: &App) -> Option<(Scope, &str)> {
         self.remotes
             .iter()
-            .find(|r| r.enabled && r.name == app.remote)
+            .find(|r| r.enabled && r.name == app.remote && app.scope.is_none_or(|s| s == r.scope))
             .map(|r| (r.scope, r.name.as_str()))
     }
 
-    /// The job that installs `id` from where the catalog lists it, else from Flathub; `None`
-    /// when that remote is not configured here.
-    pub fn install_op(&self, id: &str) -> Option<Op> {
-        let (remote, branch) = match self.catalog.get(id) {
-            Some(app) => (app.remote.as_str(), app.branch().to_string()),
-            None => ("flathub", "stable".to_string()),
+    /// The job that installs what `key` names from where the catalog lists it (the source of
+    /// the installed copy, else the default one), else from Flathub; `None` when that remote
+    /// is not configured here.
+    pub fn install_op(&self, key: &RefKey) -> Option<Op> {
+        let (app, remote, branch) = match self.source_for(key) {
+            Some(app) => (Some(app), app.remote.as_str(), app.branch().to_string()),
+            None => (None, "flathub", "stable".to_string()),
         };
-        let remote = self
-            .remotes
-            .iter()
-            .find(|r| r.enabled && r.name == remote)?;
+        let remote = self.remotes.iter().find(|r| {
+            r.enabled && r.name == remote && app.and_then(|a| a.scope).is_none_or(|s| s == r.scope)
+        })?;
         Some(Op::Install {
             remote: remote.name.clone(),
-            id: id.to_string(),
+            id: key.id.clone(),
             branch,
             scope: remote.scope,
         })
     }
 
-    /// Runs what the tag of `id` offers: install, open, update, or the failed job again.
-    /// `false` for a tag that is already running, which only shows the Activity page.
-    pub fn press_tag(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    /// The offering of an app that a ref points to: the catalog entry of the source an
+    /// installed copy came from, else the default. `None` when no remote lists the id.
+    pub fn source_for(&self, key: &RefKey) -> Option<&App> {
+        pick_source(self.catalog.sources(&key.id), &self.installed, key)
+    }
+
+    /// Every offering of `id`, the default one first.
+    pub fn sources_of(&self, id: &str) -> &[App] {
+        self.catalog.sources(id)
+    }
+
+    /// The offering the app page of `id` shows: the one the user picked there, else the source
+    /// of the installed copy, else the default.
+    pub fn selected_source(&self, id: &str) -> Option<&App> {
+        let sources = self.catalog.sources(id);
+        self.chosen
+            .get(id)
+            .and_then(|(scope, remote, branch)| {
+                sources.iter().find(|a| {
+                    a.scope == Some(*scope) && a.remote == *remote && a.branch() == branch
+                })
+            })
+            .or_else(|| self.source_for(&RefKey::any(id)))
+    }
+
+    /// Makes the app page of `id` show the offering of `remote` in the `scope` installation on
+    /// `branch`.
+    pub fn choose_source(&mut self, id: &str, scope: Scope, remote: &str, branch: &str) {
+        self.set_choice(id, Some((scope, remote.to_string(), branch.to_string())));
+    }
+
+    /// Back to the default offering on the app page of `id`.
+    pub fn reset_source(&mut self, id: &str) {
+        self.set_choice(id, None);
+    }
+
+    /// Makes the app page of `key`'s id show the offering of the copy `key` names (the source
+    /// it was installed from), for a page opened from a list row.
+    pub fn choose_source_of(&mut self, key: &RefKey) {
+        let choice = self
+            .source_for(key)
+            .and_then(|a| Some((a.scope?, a.remote.clone(), a.branch().to_string())));
+        self.set_choice(&key.id, choice);
+    }
+
+    fn set_choice(&mut self, id: &str, choice: Option<(Scope, String, String)>) {
+        match choice {
+            Some(choice) => {
+                self.chosen.insert(id.to_string(), choice);
+            }
+            None => {
+                self.chosen.remove(id);
+            }
+        }
+    }
+
+    /// What the app page of `base`'s id shows: the selected offering of the catalog, else
+    /// `base` itself (an app only Flathub, a file or an installed deploy knows). Files opened
+    /// as an app keep their own description.
+    pub fn page_app(&mut self, base: &Arc<App>) -> Arc<App> {
+        if self.bundles.contains_key(&base.id) || self.refs.contains_key(&base.id) {
+            return base.clone();
+        }
+        let Some(source) = self.selected_source(&base.id) else {
+            return base.clone();
+        };
+        let key = (
+            source.id.clone(),
+            source.scope,
+            source.remote.clone(),
+            source.branch().to_string(),
+            self.catalog_rev,
+        );
+        if let Some((memo, app)) = &self.page_memo
+            && *memo == key
+        {
+            return app.clone();
+        }
+        let app = Arc::new(source.clone());
+        self.page_memo = Some((key, app.clone()));
+        app
+    }
+
+    /// Runs what the tag of the ref `key` names offers: install, open, update, or the failed
+    /// job again. `false` for a tag that is already running, which only shows the Activity
+    /// page.
+    pub fn press_tag(&mut self, key: &RefKey, cx: &mut Context<Self>) -> bool {
+        let id = key.id.as_str();
         let name = self.name_of(id);
-        match self.tag_state(id) {
+        match self.tag_state(key) {
             TagState::Get { .. } => {
-                if let Some(op) = self.install_op(id) {
+                if let Some(op) = self.install_op(key) {
                     self.enqueue(
                         op,
                         emporio_core::fl!("shell-job-installing", name = name.to_string()),
@@ -1262,24 +1401,22 @@ impl Store {
                 }
             }
             TagState::Open => {
-                if let Some(scope) = self.installed_app(id).map(|r| r.scope) {
+                if let Some(scope) = self.installed_app(key).map(|r| r.scope) {
                     self.launch(id, scope, cx);
                 }
             }
             TagState::Update { .. } => {
-                if let Some(scope) = self.update_for(id).map(|u| u.scope) {
+                if let Some(u) = self.update_for(key) {
+                    let op = Op::update_ref(id, &u.branch, u.scope);
                     self.enqueue(
-                        Op::Update {
-                            ids: vec![id.to_string()],
-                            scope,
-                        },
+                        op,
                         emporio_core::fl!("shell-job-updating", name = name.to_string()),
                         cx,
                     );
                 }
             }
             TagState::Failed => {
-                let failed = self.jobs.iter().rev().find(|j| j.touches(id));
+                let failed = self.jobs.iter().rev().find(|j| j.touches(key));
                 if let Some((op, title)) = failed.map(|j| (j.op.clone(), j.title.clone())) {
                     self.enqueue(op, title, cx);
                 }
@@ -1295,9 +1432,15 @@ impl Store {
             .map_or_else(|| id.to_string(), |a| a.name.clone())
     }
 
-    /// The catalog entry of `id`, else what the installed app's own `.desktop` file says.
+    /// The catalog entry of `id` (the source of its installed copy, else the default one),
+    /// else what the installed app's own `.desktop` file says.
     pub fn known_app(&self, id: &str) -> Option<&App> {
-        self.catalog.get(id).or_else(|| self.local.get(id))
+        self.known_app_of(&RefKey::any(id))
+    }
+
+    /// [`Store::known_app`] for the copy a key names: the entry of the source it came from.
+    pub fn known_app_of(&self, key: &RefKey) -> Option<&App> {
+        self.source_for(key).or_else(|| self.local.get(&key.id))
     }
 
     /// Catalog apps matching `query` with their scores (see [`appstream::BEST_MATCH`]), best
@@ -1332,13 +1475,17 @@ impl Store {
         }
     }
 
-    /// The remote to offer replacing a file-installed app with: the catalog's remote for the
-    /// app, when it is enabled in the installation the app is in.
+    /// The remote to offer replacing a file-installed app with: the one that lists the same
+    /// branch of the app, when it is enabled in the installation the app is in.
     pub fn reinstall_target(&self, r: &InstalledRef) -> Option<&Remote> {
-        let from = &self.catalog.get(&r.id)?.remote;
+        let from = self
+            .catalog
+            .sources(&r.id)
+            .iter()
+            .find(|a| a.scope == Some(r.scope) && a.branch() == r.branch)?;
         self.remotes
             .iter()
-            .find(|remote| remote.enabled && remote.scope == r.scope && remote.name == *from)
+            .find(|remote| remote.enabled && remote.scope == r.scope && remote.name == from.remote)
     }
 
     pub fn launch(&mut self, id: &str, scope: Scope, cx: &mut Context<Self>) {
@@ -1702,8 +1849,15 @@ fn catalog_sources(
         .collect()
 }
 
-/// What identifies an appstream file: where it really is, when it changed, how big it is.
-type FileStamp = (PathBuf, Option<std::time::SystemTime>, u64);
+/// What identifies an appstream file and the place it has in the catalog: where it really is,
+/// when it changed, how big it is, and the installation, name and priority of its remote (a
+/// `flatpak remote-modify --prio` reorders the catalog without touching any file).
+type FileStamp = (
+    PathBuf,
+    Option<std::time::SystemTime>,
+    u64,
+    (Scope, String, i32),
+);
 
 /// The files [`Catalog::load`] reads for `sources`, as they are now.
 fn appstream_stamp(sources: &[(Installation, Remote)], arch: &str) -> Vec<FileStamp> {
@@ -1721,7 +1875,12 @@ fn appstream_stamp(sources: &[(Installation, Remote)], arch: &str) -> Vec<FileSt
                 .find(|path| path.is_file())?;
             let meta = std::fs::metadata(&file).ok()?;
             let real = std::fs::canonicalize(&file).unwrap_or(file);
-            Some((real, meta.modified().ok(), meta.len()))
+            Some((
+                real,
+                meta.modified().ok(),
+                meta.len(),
+                (remote.scope, remote.name.clone(), remote.priority),
+            ))
         })
         .collect()
 }
@@ -1761,6 +1920,53 @@ mod tests {
         }
     }
 
+    fn update_on(id: &str, scope: Scope, branch: &str) -> Update {
+        Update {
+            branch: branch.into(),
+            ..update(id, scope)
+        }
+    }
+
+    fn copy(id: &str, scope: Scope, branch: &str, origin: &str) -> InstalledRef {
+        InstalledRef {
+            scope,
+            kind: RefKind::App,
+            id: id.into(),
+            arch: "x86_64".into(),
+            branch: branch.into(),
+            origin: origin.into(),
+            commit: format!("{scope:?}{branch}"),
+            runtime: None,
+            installed_size: None,
+        }
+    }
+
+    fn job(id: u64, op: Op, state: JobState) -> Job {
+        Job {
+            id,
+            title: String::new(),
+            op,
+            state,
+            canceller: None,
+            cancel_requested: false,
+        }
+    }
+
+    fn install(id: &str, scope: Scope, branch: &str) -> Op {
+        Op::Install {
+            remote: "flathub".into(),
+            id: id.into(),
+            branch: branch.into(),
+            scope,
+        }
+    }
+
+    const RUNNING: JobState = JobState::Running {
+        step: None,
+        percent: Some(40),
+        speed: None,
+    };
+
     #[test]
     fn update_all_touches_what_has_a_pending_update_in_its_scope() {
         let updates = [
@@ -1771,13 +1977,176 @@ mod tests {
             ids: Vec::new(),
             scope: Scope::User,
         };
-        assert!(updates_all_touches(&all, "org.a.A", &updates));
-        assert!(!updates_all_touches(&all, "org.b.B", &updates));
-        assert!(!updates_all_touches(&all, "org.c.C", &updates));
+        let any = RefKey::any;
+        assert!(updates_all_touches(&all, &any("org.a.A"), &updates));
+        assert!(!updates_all_touches(&all, &any("org.b.B"), &updates));
+        assert!(!updates_all_touches(&all, &any("org.c.C"), &updates));
+        // It updates the copy that is pending, not the other branch of the same app.
+        let beta = RefKey::new(Scope::User, "org.a.A", "beta");
+        assert!(!updates_all_touches(&all, &beta, &updates));
         let one = Op::Update {
             ids: vec!["org.b.B".into()],
             scope: Scope::User,
         };
-        assert!(!updates_all_touches(&one, "org.a.A", &updates));
+        assert!(!updates_all_touches(&one, &any("org.a.A"), &updates));
+    }
+
+    #[test]
+    fn a_job_of_one_copy_does_not_mark_the_other_copies() {
+        let id = "org.x.App";
+        let installed = [
+            copy(id, Scope::User, "stable", "flathub"),
+            copy(id, Scope::System, "stable", "flathub"),
+        ];
+        let user = RefKey::new(Scope::User, id, "stable");
+        let system = RefKey::new(Scope::System, id, "stable");
+        let jobs = [job(1, install(id, Scope::User, "stable"), RUNNING)];
+
+        assert_eq!(
+            tag_for(&jobs, &[], &installed, &user),
+            TagState::Installing {
+                percent: 40,
+                updating: false
+            }
+        );
+        assert_eq!(tag_for(&jobs, &[], &installed, &system), TagState::Open);
+        assert!(active_job(&jobs, &[], &system).is_none());
+        // The id as a whole is busy, as the card of an app shows it.
+        assert_eq!(
+            tag_for(&jobs, &[], &installed, &RefKey::any(id)),
+            TagState::Installing {
+                percent: 40,
+                updating: false
+            }
+        );
+        // So is a failure: only the copy it was about offers a Retry.
+        let failed = [job(
+            1,
+            install(id, Scope::User, "stable"),
+            JobState::Failed("x".into()),
+        )];
+        assert_eq!(tag_for(&failed, &[], &installed, &user), TagState::Failed);
+        assert_eq!(tag_for(&failed, &[], &installed, &system), TagState::Open);
+        assert!(failed_job(&failed, &system).is_none());
+    }
+
+    #[test]
+    fn queued_jobs_count_per_copy_and_an_update_names_its_own_installation() {
+        let id = "org.x.App";
+        let installed = [
+            copy(id, Scope::User, "stable", "flathub"),
+            copy(id, Scope::System, "stable", "flathub"),
+            copy(id, Scope::System, "beta", "flathub-beta"),
+        ];
+        let updates = [
+            update_on(id, Scope::System, "stable"),
+            update_on(id, Scope::System, "beta"),
+        ];
+        let user = RefKey::new(Scope::User, id, "stable");
+        let system = RefKey::new(Scope::System, id, "stable");
+        let system_beta = RefKey::new(Scope::System, id, "beta");
+
+        // Only the system copies have something pending.
+        assert_eq!(tag_for(&[], &updates, &installed, &user), TagState::Open);
+        assert_eq!(
+            tag_for(&[], &updates, &installed, &system),
+            TagState::Update { solid: false }
+        );
+
+        // Updating one branch leaves the other waiting for its own.
+        let jobs = [
+            job(1, install("org.other.App", Scope::User, "stable"), RUNNING),
+            job(
+                2,
+                Op::update_ref(id, "beta", Scope::System),
+                JobState::Queued,
+            ),
+        ];
+        assert_eq!(
+            tag_for(&jobs, &updates, &installed, &system_beta),
+            TagState::Queued { position: Some(1) }
+        );
+        assert_eq!(
+            tag_for(&jobs, &updates, &installed, &system),
+            TagState::Update { solid: false }
+        );
+        assert_eq!(tag_for(&jobs, &updates, &installed, &user), TagState::Open);
+
+        // "Update all" of the system installation is about both pending refs, not the user's.
+        let all = [job(
+            3,
+            Op::Update {
+                ids: Vec::new(),
+                scope: Scope::System,
+            },
+            JobState::Queued,
+        )];
+        assert!(active_job(&all, &updates, &system).is_some());
+        assert!(active_job(&all, &updates, &system_beta).is_some());
+        assert!(active_job(&all, &updates, &user).is_none());
+    }
+
+    #[test]
+    fn a_ref_with_nothing_installed_is_to_get() {
+        let installed = [copy("org.x.App", Scope::User, "stable", "flathub")];
+        let beta = RefKey::new(Scope::User, "org.x.App", "beta");
+        assert_eq!(
+            tag_for(&[], &[], &installed, &beta),
+            TagState::Get { solid: false }
+        );
+        let system = RefKey::new(Scope::System, "org.x.App", "stable");
+        assert_eq!(
+            tag_for(&[], &[], &installed, &system),
+            TagState::Get { solid: false }
+        );
+    }
+
+    fn offered(scope: Scope, remote: &str, branch: &str) -> App {
+        App {
+            id: "org.x.App".into(),
+            remote: remote.into(),
+            scope: Some(scope),
+            bundle: Some(format!("app/org.x.App/x86_64/{branch}")),
+            ..App::default()
+        }
+    }
+
+    #[test]
+    fn the_installed_source_is_the_default_one() {
+        use Scope::{System, User};
+        let sources = [
+            offered(User, "flathub", "stable"),
+            offered(User, "flathub-beta", "beta"),
+            offered(System, "flathub", "stable"),
+        ];
+        let any = RefKey::any("org.x.App");
+        let pick = |installed: &[InstalledRef], key: &RefKey| {
+            pick_source(&sources, installed, key).map(|a| (a.scope.unwrap(), a.remote.as_str()))
+        };
+        // Nothing installed: the catalog's default.
+        assert_eq!(pick(&[], &any), Some((User, "flathub")));
+        // The beta is what is installed: it is the source, whatever the priorities say.
+        let beta = [copy("org.x.App", User, "beta", "flathub-beta")];
+        assert_eq!(pick(&beta, &any), Some((User, "flathub-beta")));
+        // A system copy wins over nothing, and the user's copy wins over the system's.
+        let both = [
+            copy("org.x.App", System, "stable", "flathub"),
+            copy("org.x.App", User, "beta", "flathub-beta"),
+        ];
+        assert_eq!(pick(&both, &any), Some((System, "flathub")));
+        assert_eq!(
+            pick(&both, &RefKey::new(User, "org.x.App", "beta")),
+            Some((User, "flathub-beta"))
+        );
+        // An app installed from a file has no origin among the sources: the one in its
+        // installation and branch stands for it.
+        let file = [copy("org.x.App", System, "stable", "org.x.App-origin")];
+        assert_eq!(pick(&file, &any), Some((System, "flathub")));
+        // A key that nothing offers still gets the default.
+        assert_eq!(
+            pick(&[], &RefKey::new(System, "org.x.App", "beta")),
+            Some((User, "flathub"))
+        );
+        assert_eq!(pick_source(&[], &[], &any), None);
     }
 }

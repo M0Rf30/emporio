@@ -494,6 +494,11 @@ page-install-line = { $scope ->
     [system] Installazione di sistema
    *[user] Installazione utente
  } · da { $source }
+page-sources-count = { $count } fonti
+page-sources-tip = Scegli quale remote, ramo o installazione usare
+page-source-installed = Installata
+page-source-installed-from = Installata da { $remote }
+page-also-installed = Installata anche: { $copies }
 page-source-file-short = un file
 page-source-file = Un file su questo computer
 page-waiting = In attesa di altre attività

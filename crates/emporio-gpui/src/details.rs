@@ -119,10 +119,11 @@ fn deploy_key(r: &InstalledRef) -> DeployKey {
 }
 
 impl Store {
-    /// Permissions, safety and sizes for the app page: from the deploy when installed, else
-    /// from Flathub's summary. `None` when `app` comes from a remote with neither.
+    /// Permissions, safety and sizes for the app page: from the deploy when the copy `app`
+    /// stands for (its installation and branch) is installed, else from Flathub's summary.
+    /// `None` when `app` comes from a remote with neither.
     pub fn app_info(&mut self, app: &App, cx: &mut Context<Self>) -> Option<Load<Arc<AppInfo>>> {
-        if let Some(installed) = self.installed_app(&app.id).cloned() {
+        if let Some(installed) = self.installed_app(&self.page_key(app)).cloned() {
             return Some(self.local_info(installed, cx));
         }
         if self.bundles.contains_key(&app.id)

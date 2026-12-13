@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use emporio_core::{
-    App,
+    App, RefKey,
     config::curated::{
         Align, Articles, Background, Banner, FeaturedCarousel, Fit, Image, ListType, Location, Row,
         Section,
@@ -226,36 +226,24 @@ impl Emporio {
     ) -> Option<AnyElement> {
         let blocked = self.blocked(cx);
         let store = self.store.read(cx);
-        let state = store.tag_state(&app.id);
+        // A curated card stands for the app as a whole, whichever source it is in.
+        let which = RefKey::any(&app.id);
+        let state = store.tag_state(&which);
         let id = app.id.clone();
         match state {
             TagState::Get { .. } => {
-                let (scope, remote) = store
-                    .install_target(app)
-                    .map(|(scope, remote)| (scope, remote.to_string()))?;
-                let (branch, title) = (
-                    app.branch().to_string(),
-                    emporio_core::fl!("system-curated-installing", name = app.name.clone()),
-                );
+                let op = store.install_op(&which)?;
+                let title = emporio_core::fl!("system-curated-installing", name = app.name.clone());
                 Some(
                     widgets::tag(key, state, size, behind, blocked, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enqueue(
-                                Op::Install {
-                                    remote: remote.clone(),
-                                    id: id.clone(),
-                                    branch: branch.clone(),
-                                    scope,
-                                },
-                                title.clone(),
-                                cx,
-                            )
+                            this.enqueue(op.clone(), title.clone(), cx)
                         }))
                         .into_any_element(),
                 )
             }
             TagState::Open => {
-                let scope = store.installed_app(&app.id)?.scope;
+                let scope = store.installed_app(&which)?.scope;
                 Some(
                     widgets::tag(key, state, size, behind, blocked, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,19 +253,13 @@ impl Emporio {
                 )
             }
             TagState::Update { .. } => {
-                let scope = store.update_for(&app.id)?.scope;
+                let update = store.update_for(&which)?;
+                let op = Op::update_ref(&id, &update.branch, update.scope);
                 let title = emporio_core::fl!("system-curated-updating", name = app.name.clone());
                 Some(
                     widgets::tag(key, state, size, behind, blocked, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enqueue(
-                                Op::Update {
-                                    ids: vec![id.clone()],
-                                    scope,
-                                },
-                                title.clone(),
-                                cx,
-                            )
+                            this.enqueue(op.clone(), title.clone(), cx)
                         }))
                         .into_any_element(),
                 )
@@ -393,20 +375,15 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     for app in &targets {
-                        let target = {
+                        let which = RefKey::any(&app.id);
+                        let op = {
                             let s = this.store.read(cx);
-                            match (s.installed_app(&app.id), s.install_target(app)) {
-                                (None, Some((scope, remote))) => Some((scope, remote.to_string())),
-                                _ => None,
+                            match s.installed_app(&which) {
+                                None => s.install_op(&which),
+                                Some(_) => None,
                             }
                         };
-                        if let Some((scope, remote)) = target {
-                            let op = Op::Install {
-                                remote,
-                                id: app.id.clone(),
-                                branch: app.branch().to_string(),
-                                scope,
-                            };
+                        if let Some(op) = op {
                             let title = emporio_core::fl!(
                                 "system-curated-installing",
                                 name = app.name.clone()
