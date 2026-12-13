@@ -66,6 +66,23 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Whether `id` keeps settings or data in `~/.var/app/<id>`, what `--delete-data` removes.
+/// A sandbox cannot see other apps' data, so the host is asked there; when it cannot be
+/// asked the data is assumed to exist, so deleting it stays possible.
+pub fn has_user_data(id: &str) -> bool {
+    let Some(dir) = env_path("HOME").map(|home| home.join(".var/app").join(id)) else {
+        return false;
+    };
+    if !sandboxed() {
+        return dir.is_dir();
+    }
+    std::process::Command::new("flatpak-spawn")
+        .args(["--host", "test", "-d"])
+        .arg(&dir)
+        .status()
+        .map_or(true, |status| status.success())
+}
+
 /// The user installation's directory, whether or not it exists yet: where user overrides
 /// are written.
 pub fn user_dir() -> Option<PathBuf> {

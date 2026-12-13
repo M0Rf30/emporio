@@ -57,6 +57,8 @@ pub struct Details {
     local: HashMap<DeployKey, Load<Arc<AppInfo>>>,
     disk: HashMap<DeployKey, Load<u64>>,
     extras: HashMap<String, Load<Arc<Extras>>>,
+    /// Whether an app has data in `~/.var/app/<id>`, checked each time Uninstall is asked.
+    user_data: HashMap<String, bool>,
     failed_at: HashMap<SourceKey, Instant>,
     /// Apps of opened bundle files, read from the file's own metadata.
     bundle: HashMap<String, Arc<AppInfo>>,
@@ -72,6 +74,7 @@ impl Default for Details {
             local: HashMap::new(),
             disk: HashMap::new(),
             extras: HashMap::new(),
+            user_data: HashMap::new(),
             failed_at: HashMap::new(),
             bundle: HashMap::new(),
             open: HashSet::new(),
@@ -105,6 +108,11 @@ impl Details {
         } else {
             self.open.remove(key);
         }
+    }
+
+    /// Whether `id` has data to delete, once [`Store::check_user_data`] has answered.
+    pub fn user_data(&self, id: &str) -> Option<bool> {
+        self.user_data.get(id).copied()
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -315,6 +323,26 @@ impl Store {
         })
         .detach();
         Load::Loading
+    }
+
+    /// Looks again, in the background, whether `id` has data in `~/.var/app/<id>`: it comes
+    /// and goes as the app runs or is cleaned up, so every Uninstall asks afresh.
+    pub fn check_user_data(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.details.user_data.remove(id);
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let probe = id.clone();
+            let has = cx
+                .background_executor()
+                .spawn(async move { install::has_user_data(&probe) })
+                .await;
+            this.update(cx, |s, cx| {
+                s.details.user_data.insert(id, has);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Bytes on disk of an installed app's files, summed in the background on first use.

@@ -10,7 +10,7 @@ use emporio_core::{
 use gpui::{
     AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
     ObjectFit, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledImage, Window, anchored, deferred, div, img, point, px, relative,
+    StyledImage, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, relative,
 };
 
 use crate::{
@@ -1344,6 +1344,7 @@ impl Emporio {
             let (confirm, close) = (format!("uninstall:{}", app.id), key.clone());
             // Deleting the data is opted into on each opening, never remembered.
             let data = format!("uninstall-data:{}", app.id);
+            let app_id = app.id.clone();
             menu = menu.child(div().my_1().h(px(1.)).bg(t.border)).child(
                 menu_item(
                     "menu-uninstall",
@@ -1355,6 +1356,8 @@ impl Emporio {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_flag(&close, false, cx);
                     this.set_flag(&data, false, cx);
+                    this.store
+                        .update(cx, |s, cx| s.check_user_data(&app_id, cx));
                     this.set_flag(&confirm, true, cx);
                 })),
             );
@@ -1410,8 +1413,10 @@ impl Emporio {
             return None;
         }
         let r = store.installed_app(&store.page_key(app)).cloned()?;
+        // Shown once the check of `~/.var/app/<id>` answers, which takes a moment at most.
+        let has_data = store.details.user_data(&app.id)?;
         let data_key = format!("uninstall-data:{}", app.id);
-        let delete_data = store.details.is_open(&data_key);
+        let delete_data = has_data && store.details.is_open(&data_key);
         let cancel_key = key.clone();
         let cancel = widgets::button(
             "uninstall-cancel",
@@ -1486,26 +1491,30 @@ impl Emporio {
                 div()
                     .text_size(text::BASE)
                     .text_color(t.fg_2)
-                    .child(if delete_data {
+                    .child(if !has_data {
+                        emporio_core::fl!("page-uninstall-body-no-data")
+                    } else if delete_data {
                         emporio_core::fl!("page-uninstall-body-data", id = app.id.as_str())
                     } else {
                         emporio_core::fl!("page-uninstall-body", id = app.id.as_str())
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(text::BASE)
-                    .text_color(t.fg)
-                    .child(
-                        widgets::switch("uninstall-data", delete_data, t).on_click(cx.listener(
-                            move |this, _, _, cx| this.set_flag(&data_key, !delete_data, cx),
-                        )),
-                    )
-                    .child(emporio_core::fl!("page-uninstall-delete-data")),
-            )
+            .when(has_data, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(text::BASE)
+                        .text_color(t.fg)
+                        .child(widgets::switch("uninstall-data", delete_data, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_flag(&data_key, !delete_data, cx)
+                            }),
+                        ))
+                        .child(emporio_core::fl!("page-uninstall-delete-data")),
+                )
+            })
             .child(
                 div()
                     .flex()

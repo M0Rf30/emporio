@@ -527,6 +527,7 @@ page-menu-uninstall = Uninstall…
 page-uninstall-title = Uninstall { $name }?
 page-uninstall-body = It is removed from this computer. Its settings and data stay in ~/.var/app/{ $id }.
 page-uninstall-body-data = It is removed from this computer, together with its settings and data in ~/.var/app/{ $id }.
+page-uninstall-body-no-data = It is removed from this computer.
 page-uninstall-delete-data = Also delete settings and data
 page-uninstall-confirm = Uninstall
 page-strip-safety = Safety
