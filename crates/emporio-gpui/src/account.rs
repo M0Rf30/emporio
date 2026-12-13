@@ -1103,6 +1103,7 @@ impl Emporio {
     ) -> AnyElement {
         let (open, remove) = (id.to_string(), id.to_string());
         let hover = t.surface_2;
+        let hint = self.store.read(cx).sources_hint(id);
         let info = widgets::focusable(
             div()
                 .id(("bm-open", ix))
@@ -1132,10 +1133,18 @@ impl Emporio {
                         )
                         .child(
                             div()
-                                .truncate()
-                                .text_size(text::SM)
-                                .text_color(t.muted)
-                                .child(summary),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text::SM)
+                                        .text_color(t.muted)
+                                        .child(summary),
+                                )
+                                .children(hint.map(|hint| widgets::sources_label(hint, t))),
                         ),
                 ),
             t,

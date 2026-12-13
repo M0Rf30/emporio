@@ -497,22 +497,18 @@ impl Emporio {
         } else {
             format!("{} · {}", c.name, c.summary)
         };
-        let mut title = div().flex().items_center().gap(px(6.)).child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(text::BASE)
-                .font_weight(if style.summary {
-                    weight::STRONG
-                } else {
-                    weight::MEDIUM
-                })
-                .text_color(t.fg)
-                .child(c.name.clone()),
+        let hint = self.store.read(cx).sources_hint(&c.id);
+        let title = widgets::app_title(
+            &c.name,
+            c.verified,
+            hint,
+            if style.summary {
+                weight::STRONG
+            } else {
+                weight::MEDIUM
+            },
+            t,
         );
-        if c.verified {
-            title = title.child(widgets::icon("verified", 14., t.muted));
-        }
         let mut text_col = div()
             .id((ElementId::from((group, ix)), "text"))
             .flex()
@@ -609,18 +605,8 @@ impl Emporio {
         let path = self.store.update(cx, |s, cx| s.icon(c.icon.as_ref(), cx));
         let app_id = c.id.clone();
         let hover = t.surface_2;
-        let mut title = div().flex().items_center().gap(px(6.)).child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(text::BASE)
-                .font_weight(weight::STRONG)
-                .text_color(t.fg)
-                .child(c.name.clone()),
-        );
-        if c.verified {
-            title = title.child(widgets::icon("verified", 14., t.muted));
-        }
+        let hint = self.store.read(cx).sources_hint(&c.id);
+        let title = widgets::app_title(&c.name, c.verified, hint, weight::STRONG, &t);
         let tag = self.id_tag(
             (id.clone(), "tag"),
             &c.id,
@@ -995,6 +981,9 @@ impl Emporio {
                     .text_color(t.muted)
                     .child(developer.clone()),
             );
+        }
+        if let Some(hint) = self.store.read(cx).sources_hint(&app.id) {
+            info = info.child(div().truncate().text_color(t.muted).child(hint));
         }
         let mut bottom = div()
             .flex()
@@ -1380,26 +1369,33 @@ impl Emporio {
                 t,
             )),
         };
-        let mut title = div().flex().items_center().gap(px(6.)).child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(text::BASE)
-                .font_weight(weight::STRONG)
-                .text_color(t.fg)
-                .child(c.card.name.clone()),
-        );
-        if c.card.verified {
-            title = title.child(widgets::icon("verified", 14., t.muted));
-        }
+        let title = widgets::app_title(&c.card.name, c.card.verified, None, weight::STRONG, t);
         let mut names = div().flex().flex_col().flex_1().min_w_0().child(title);
-        if let Some(category) = c.category {
+        // The hint shares the category's line: a card's height stays the same with or without it.
+        let hint = self.store.read(cx).sources_hint(&id);
+        if c.category.is_some() || hint.is_some() {
+            let separated = c.category.is_some();
             names = names.child(
                 div()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
                     .text_size(text::XS)
                     .text_color(t.muted)
-                    .child(category),
+                    .children(
+                        c.category
+                            .map(|category| div().min_w_0().truncate().child(category)),
+                    )
+                    .children(hint.map(|hint| {
+                        widgets::sources_label(
+                            if separated {
+                                format!("· {hint}")
+                            } else {
+                                hint
+                            },
+                            t,
+                        )
+                    })),
             );
         }
         let tag = self.id_tag(("shelf-tag", ix), &id, TagSize::Sm, t.surface, false, t, cx);

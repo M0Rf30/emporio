@@ -1312,6 +1312,12 @@ impl Store {
         self.catalog.sources(id)
     }
 
+    /// "2 sources" for the cards of an app that more than one remote, branch or installation
+    /// offers.
+    pub fn sources_hint(&self, id: &str) -> Option<String> {
+        crate::widgets::sources_hint(self.catalog.sources(id).len())
+    }
+
     /// The offering the app page of `id` shows: the one the user picked there, else the source
     /// of the installed copy, else the default.
     pub fn selected_source(&self, id: &str) -> Option<&App> {

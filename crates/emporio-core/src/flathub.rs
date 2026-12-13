@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::addons::ExtensionPoint;
 use crate::appstream::description_blocks;
 use crate::permissions::{FlathubPermissions, Permissions};
-use crate::{App, Error, Icon, Release, Result, Screenshot, UrlKind};
+use crate::{AgeRating, App, Error, Icon, Release, Result, Screenshot, UrlKind};
 
 pub(crate) const BASE: &str = "https://flathub.org/api/v2";
 
@@ -399,6 +399,7 @@ impl From<AppJson> for App {
                     .filter(|r| !r.is_empty())
                     .unwrap_or_else(|| crate::fl!("core-eol-default"))
             }),
+            age_rating: None,
         }
     }
 }
@@ -501,17 +502,6 @@ impl Flathub {
 #[derive(Deserialize)]
 struct StatsJson {
     installs_total: Option<u64>,
-}
-
-/// The age an app's OARS content rating asks for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AgeRating {
-    /// Years.
-    pub minimum_age: u32,
-    /// "Early Childhood", "Teen", ...
-    pub label: Option<String>,
-    /// Content categories rated above "none".
-    pub flags: usize,
 }
 
 #[derive(Deserialize)]

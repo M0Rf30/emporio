@@ -1,7 +1,8 @@
 //! What the app page knows beyond appstream: permissions with their safety rating, sizes and
 //! extension points. Installed apps are read from their deploy (metadata plus overrides);
-//! other Flathub apps come from the summary API. Everything loads on first use in the
-//! background and is kept until the installed commit changes.
+//! stable apps of Flathub come from its summary API; any other source is asked through
+//! `flatpak remote-info`, which also answers when Flathub's API cannot. Everything loads on
+//! first use in the background and is kept until the installed commit changes.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,11 +11,11 @@ use std::{
 };
 
 use emporio_core::{
-    App, InstalledRef, Scope,
+    AgeRating, App, InstalledRef, Scope,
     addons::ExtensionPoint,
     bundle,
-    flathub::{AgeRating, Flathub},
-    permissions,
+    flathub::Flathub,
+    install, permissions, remote_info,
     safety::{self, Safety},
     size,
 };
@@ -29,7 +30,7 @@ pub struct AppInfo {
     pub safety: Safety,
     /// Where add-ons plug in; decides which of their branches fit.
     pub extensions: Vec<ExtensionPoint>,
-    /// Flathub's figures, for apps that are not installed.
+    /// What the remote says, for apps that are not installed.
     pub download_size: Option<u64>,
     pub installed_size: Option<u64>,
 }
@@ -44,14 +45,19 @@ pub struct Extras {
 
 type DeployKey = (Scope, String, String);
 
+/// A source of an app: the installation of its remote (`None` when only Flathub's API knows
+/// it), the remote, the id and the branch.
+type SourceKey = (Option<Scope>, String, String, String);
+
 pub struct Details {
     flathub: Flathub,
-    remote: HashMap<String, Load<Arc<AppInfo>>>,
+    /// Apps that are not installed, by the source asked.
+    remote: HashMap<SourceKey, Load<Arc<AppInfo>>>,
     /// By scope, id and commit: an update makes a new entry.
     local: HashMap<DeployKey, Load<Arc<AppInfo>>>,
     disk: HashMap<DeployKey, Load<u64>>,
     extras: HashMap<String, Load<Arc<Extras>>>,
-    failed_at: HashMap<String, Instant>,
+    failed_at: HashMap<SourceKey, Instant>,
     /// Apps of opened bundle files, read from the file's own metadata.
     bundle: HashMap<String, Arc<AppInfo>>,
     /// Sections the user expanded on the app page (`safety:<id>`, `addons:<id>`).
@@ -118,10 +124,48 @@ fn deploy_key(r: &InstalledRef) -> DeployKey {
     (r.scope, r.id.clone(), r.commit.clone())
 }
 
+/// Asks Flathub's API (when `api`), then the CLI (when `cli` names a remote). A failing API
+/// gives way to the CLI; the error of the last one asked is what the page shows.
+fn fetch_info(
+    flathub: &Flathub,
+    api: bool,
+    cli: Option<(Scope, String)>,
+    id: &str,
+    flatpak_ref: &str,
+) -> emporio_core::Result<AppInfo> {
+    if api {
+        match flathub.summary(id) {
+            Ok(summary) => {
+                return Ok(AppInfo {
+                    safety: safety::classify(id, &summary.permissions),
+                    extensions: summary.extensions,
+                    download_size: summary.download_size,
+                    installed_size: summary.installed_size,
+                });
+            }
+            Err(e) if cli.is_none() => return Err(e),
+            Err(e) => log::debug!("Flathub's summary of {id}: {e}; asking the remote"),
+        }
+    }
+    let (scope, remote) = cli.expect("a source with neither API nor remote has no info");
+    let info = remote_info::fetch(scope, &remote, flatpak_ref)?;
+    Ok(info_of(id, info))
+}
+
+/// What the remote told about `id`, as the page shows it.
+fn info_of(id: &str, info: remote_info::RemoteInfo) -> AppInfo {
+    AppInfo {
+        safety: safety::classify(id, &info.metadata.permissions),
+        extensions: info.metadata.extensions,
+        download_size: info.download_size,
+        installed_size: info.installed_size,
+    }
+}
+
 impl Store {
     /// Permissions, safety and sizes for the app page: from the deploy when the copy `app`
-    /// stands for (its installation and branch) is installed, else from Flathub's summary.
-    /// `None` when `app` comes from a remote with neither.
+    /// stands for (its installation and branch) is installed, else from the remote that
+    /// offers it. `None` for an app no configured remote offers (a file, say).
     pub fn app_info(&mut self, app: &App, cx: &mut Context<Self>) -> Option<Load<Arc<AppInfo>>> {
         if let Some(installed) = self.installed_app(&self.page_key(app)).cloned() {
             return Some(self.local_info(installed, cx));
@@ -131,7 +175,7 @@ impl Store {
         {
             return Some(Load::Ready(info.clone()));
         }
-        (app.remote == "flathub").then(|| self.remote_info(&app.id, cx))
+        self.remote_info(app, cx)
     }
 
     fn local_info(
@@ -172,33 +216,56 @@ impl Store {
         Load::Loading
     }
 
-    fn remote_info(&mut self, id: &str, cx: &mut Context<Self>) -> Load<Arc<AppInfo>> {
-        let retry = matches!(self.details.remote.get(id), Some(Load::Failed(_)))
+    /// What the source `app` stands for says about its permissions and sizes. Flathub's API
+    /// answers for its stable apps (one request, and its figures stay the reference there);
+    /// the `flatpak` CLI answers for every other source, and for Flathub when the API does
+    /// not.
+    fn remote_info(&mut self, app: &App, cx: &mut Context<Self>) -> Option<Load<Arc<AppInfo>>> {
+        let cli = self
+            .install_target(app)
+            .map(|(scope, remote)| (scope, remote.to_string()));
+        let api = app.remote == "flathub" && app.branch() == "stable";
+        if !api && cli.is_none() {
+            return None;
+        }
+        let key: SourceKey = (
+            cli.as_ref().map(|(scope, _)| *scope),
+            app.remote.clone(),
+            app.id.clone(),
+            app.branch().to_string(),
+        );
+        let retry = matches!(self.details.remote.get(&key), Some(Load::Failed(_)))
             && self
                 .details
                 .failed_at
-                .get(id)
+                .get(&key)
                 .is_some_and(|at| at.elapsed() > RETRY_AFTER);
-        if let Some(state) = self.details.remote.get(id).filter(|_| !retry) {
-            return state.clone();
+        if let Some(state) = self.details.remote.get(&key).filter(|_| !retry) {
+            return Some(state.clone());
         }
-        self.details.remote.insert(id.to_string(), Load::Loading);
+        self.details.remote.insert(key.clone(), Load::Loading);
         let flathub = self.details.flathub.clone();
-        let id = id.to_string();
+        let flatpak_ref = app
+            .bundle
+            .clone()
+            .filter(|b| b.starts_with("app/"))
+            .unwrap_or_else(|| {
+                format!(
+                    "app/{}/{}/{}",
+                    app.id,
+                    install::default_arch(),
+                    app.branch()
+                )
+            });
+        let id = app.id.clone();
         cx.spawn(async move |this, cx| {
-            let key = id.clone();
-            let summary = cx
+            let loaded = cx
                 .background_executor()
-                .spawn(async move { flathub.summary(&id).map(|s| (id, s)) })
+                .spawn(async move { fetch_info(&flathub, api, cli, &id, &flatpak_ref) })
                 .await;
             this.update(cx, |s, cx| {
-                let state = match summary {
-                    Ok((id, summary)) => Load::Ready(Arc::new(AppInfo {
-                        safety: safety::classify(&id, &summary.permissions),
-                        extensions: summary.extensions,
-                        download_size: summary.download_size,
-                        installed_size: summary.installed_size,
-                    })),
+                let state = match loaded {
+                    Ok(info) => Load::Ready(Arc::new(info)),
                     Err(e) => {
                         s.details.failed_at.insert(key.clone(), Instant::now());
                         Load::Failed(e.to_string())
@@ -210,7 +277,7 @@ impl Store {
             .ok();
         })
         .detach();
-        Load::Loading
+        Some(Load::Loading)
     }
 
     /// Flathub's install count and age rating of `id`, fetched on first use. They only
@@ -284,5 +351,27 @@ impl Store {
         })
         .detach();
         Load::Loading
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use emporio_core::{remote_info::RemoteInfo, safety::Rating};
+
+    use super::*;
+
+    const HEADER: &str = " Download Size: 25.3 MB\nInstalled Size: 56.5 MB\n";
+
+    #[test]
+    fn a_remotes_answer_gives_sizes_and_a_rating_from_its_permissions() {
+        let metadata = "[Application]\nname=org.x.Tool\n\n[Context]\nsockets=wayland;fallback-x11;\nshared=ipc;\n";
+        let info = info_of("org.x.Tool", RemoteInfo::parse(HEADER, metadata));
+        assert_eq!(info.download_size, Some(25_300_000));
+        assert_eq!(info.installed_size, Some(56_500_000));
+        assert_eq!(info.safety.rating, Rating::Safe);
+
+        let metadata = "[Context]\nsockets=wayland;\nfilesystems=home;\n";
+        let info = info_of("org.x.Tool", RemoteInfo::parse(HEADER, metadata));
+        assert_ne!(info.safety.rating, Rating::Safe);
     }
 }

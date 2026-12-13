@@ -486,7 +486,7 @@ const LOCALE: &str = "C.UTF-8";
 /// `tied` is for a call we wait on and parse: the host process dies with this one
 /// (`--watch-bus`), as a cancel or a quit must stop a transaction, and runs untranslated.
 /// An app we launch is not tied: it outlives us and keeps the user's locale.
-fn flatpak_command(args: &[String], tied: bool) -> Command {
+pub(crate) fn flatpak_command(args: &[String], tied: bool) -> Command {
     command_for(crate::install::sandboxed(), args, tied)
 }
 
@@ -515,7 +515,7 @@ fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
     command
 }
 
-fn scope_flag(scope: Scope) -> &'static str {
+pub(crate) fn scope_flag(scope: Scope) -> &'static str {
     match scope {
         Scope::User => "--user",
         Scope::System => "--system",
@@ -661,7 +661,7 @@ fn argv(op: &Op) -> Vec<String> {
     }
 }
 
-fn spawn_error(e: std::io::Error) -> Error {
+pub(crate) fn spawn_error(e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         Error::Flatpak(crate::fl!("core-flatpak-not-found"))
     } else {
@@ -831,7 +831,7 @@ fn error_message(line: &str) -> Option<&str> {
 }
 
 /// The error of a failed `flatpak` call: its last `error:` line, else all of stderr.
-fn failure(stderr: &[u8]) -> Error {
+pub(crate) fn failure(stderr: &[u8]) -> Error {
     let stderr = String::from_utf8_lossy(stderr);
     let message = stderr
         .lines()
@@ -964,7 +964,7 @@ fn parse_update(line: &str, scope: Scope) -> Option<(Update, &str)> {
     };
     let (id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?);
     let remote = columns.next()?.trim();
-    let download_size = columns.next().and_then(parse_size);
+    let download_size = columns.next().and_then(crate::size::parse_display);
     let commit = columns.next().unwrap_or_default().trim();
     let update = Update {
         scope,
@@ -976,22 +976,6 @@ fn parse_update(line: &str, scope: Scope) -> Option<(Update, &str)> {
         download_size,
     };
     Some((update, commit))
-}
-
-/// Parses `g_format_size` output (`1.2 MB`, `512 bytes`, `< 1 kB`) into bytes.
-fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim().trim_start_matches('<').trim();
-    let (number, unit) = text.split_once(char::is_whitespace)?;
-    let unit = unit.trim();
-    let scale: f64 = match unit {
-        "byte" | "bytes" => 1.0,
-        "kB" => 1e3,
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "TB" => 1e12,
-        _ => return None,
-    };
-    Some((number.parse::<f64>().ok()? * scale).round() as u64)
 }
 
 /// How long a launched app is watched for an early failure (missing runtime, broken app).

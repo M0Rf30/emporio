@@ -494,7 +494,10 @@ page-install-line = { $scope ->
     [system] Installazione di sistema
    *[user] Installazione utente
  } · da { $source }
-page-sources-count = { $count } fonti
+sources-count = { $count ->
+    [one] { $count } fonte
+   *[other] { $count } fonti
+}
 page-sources-tip = Scegli quale remote, ramo o installazione usare
 page-source-installed = Installata
 page-source-installed-from = Installata da { $remote }

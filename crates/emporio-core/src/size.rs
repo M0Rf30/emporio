@@ -29,10 +29,40 @@ pub fn dir_size(root: &Path) -> u64 {
     total
 }
 
+/// Parses `g_format_size` output (`1.2 MB`, `512 bytes`, `< 1 kB`) into bytes, as `flatpak`
+/// prints sizes.
+pub fn parse_display(text: &str) -> Option<u64> {
+    let text = text.trim().trim_start_matches('<').trim();
+    let (number, unit) = text.split_once(char::is_whitespace)?;
+    let unit = unit.trim();
+    let scale: f64 = match unit {
+        "byte" | "bytes" => 1.0,
+        "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    Some((number.parse::<f64>().ok()? * scale).round() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn parses_the_sizes_flatpak_prints() {
+        assert_eq!(parse_display("49.4 MB"), Some(49_400_000));
+        assert_eq!(parse_display("77.3 kB"), Some(77_300));
+        assert_eq!(parse_display("512 bytes"), Some(512));
+        assert_eq!(parse_display("1 byte"), Some(1));
+        assert_eq!(parse_display("< 1 kB"), Some(1_000));
+        assert_eq!(parse_display(" 1.5 GB "), Some(1_500_000_000));
+        assert_eq!(parse_display("Unknown"), None);
+        assert_eq!(parse_display("12 parsecs"), None);
+        assert_eq!(parse_display(""), None);
+    }
 
     #[test]
     fn counts_files_once_and_skips_symlinks() {
