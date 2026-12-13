@@ -164,6 +164,17 @@ pub enum UrlKind {
     Other,
 }
 
+/// The age an app's OARS content rating asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgeRating {
+    /// Years.
+    pub minimum_age: u32,
+    /// "Early Childhood", "Teen", ...
+    pub label: Option<String>,
+    /// Content categories rated above "none".
+    pub flags: usize,
+}
+
 /// One catalog entry: an appstream `desktop-application` (or console app) component.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -194,6 +205,8 @@ pub struct App {
     pub verified: bool,
     /// Set when the app or its runtime is end-of-life, with the reason.
     pub eol: Option<String>,
+    /// The age its `<content_rating>` asks for, when the entry has one.
+    pub age_rating: Option<AgeRating>,
 }
 
 impl App {

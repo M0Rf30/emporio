@@ -866,7 +866,7 @@ impl Emporio {
                         div()
                             .flex_none()
                             .text_color(t.muted)
-                            .child(emporio_core::fl!("page-sources-count", count = count)),
+                            .child(emporio_core::fl!("sources-count", count = count)),
                     )
                     .child(widgets::icon(
                         if open { "chevron-up" } else { "chevron-down" },
@@ -1738,14 +1738,20 @@ impl Emporio {
         }
     }
 
+    /// The age the entry's own `<content_rating>` asks for, else Flathub's figure for an app
+    /// of Flathub whose entry carries none.
     fn age_cell(&mut self, app: &App, cx: &mut Context<Self>, t: &Theme) -> Option<gpui::Div> {
-        if app.remote != "flathub" {
-            return None;
-        }
-        let Load::Ready(extras) = self.store.update(cx, |s, cx| s.extras(&app.id, cx)) else {
-            return None;
+        let age = match &app.age_rating {
+            Some(age) => age.clone(),
+            None if app.remote == "flathub" => {
+                let Load::Ready(extras) = self.store.update(cx, |s, cx| s.extras(&app.id, cx))
+                else {
+                    return None;
+                };
+                extras.age.clone()?
+            }
+            None => return None,
         };
-        let age = extras.age.as_ref()?;
         let sub = emporio_core::fl!("page-strip-flags", count = (age.flags as u64));
         Some(cell(
             &emporio_core::fl!("page-strip-age"),

@@ -404,6 +404,8 @@ enum Tag {
     Bundle,
     Value,
     Extends,
+    ContentRating,
+    ContentAttribute,
     Other,
 }
 
@@ -433,6 +435,8 @@ impl Tag {
             "bundle" => Tag::Bundle,
             "value" => Tag::Value,
             "extends" => Tag::Extends,
+            "content_rating" => Tag::ContentRating,
+            "content_attribute" => Tag::ContentAttribute,
             _ => Tag::Other,
         }
     }
@@ -457,6 +461,7 @@ impl Tag {
                 | Tag::Bundle
                 | Tag::Value
                 | Tag::Extends
+                | Tag::ContentAttribute
         )
     }
 
@@ -472,6 +477,8 @@ impl Tag {
                 | Tag::Release
                 | Tag::Bundle
                 | Tag::Value
+                | Tag::ContentRating
+                | Tag::ContentAttribute
         )
     }
 }
@@ -483,6 +490,7 @@ struct Attrs {
     height: Option<String>,
     scale: Option<String>,
     key: Option<String>,
+    id: Option<String>,
     runtime: Option<String>,
     sdk: Option<String>,
     version: Option<String>,
@@ -500,6 +508,7 @@ impl Attrs {
                 "height" => &mut attrs.height,
                 "scale" => &mut attrs.scale,
                 "key" => &mut attrs.key,
+                "id" => &mut attrs.id,
                 "runtime" => &mut attrs.runtime,
                 "sdk" => &mut attrs.sdk,
                 "version" => &mut attrs.version,
@@ -588,6 +597,8 @@ struct Builder {
     extends: Vec<String>,
     /// `sdk=` of the flatpak bundle.
     sdk: Option<String>,
+    /// `(id, level)` of the `<content_attribute>`s of the `<content_rating>` being read.
+    rating: Vec<(String, String)>,
 }
 
 /// A finished `<component>`.
@@ -734,6 +745,26 @@ impl Builder {
             Tag::Value => {
                 if attrs.key.as_deref() == Some("flathub::verification::verified") {
                     self.app.verified = text.trim() == "true";
+                }
+            }
+            Tag::ContentAttribute => {
+                if let Some(id) = &attrs.id {
+                    self.rating.push((id.clone(), text.trim().to_string()));
+                }
+            }
+            // `oars-1.0` and `oars-1.1` share the attribute names and ages.
+            Tag::ContentRating => {
+                let attributes = std::mem::take(&mut self.rating);
+                if attrs
+                    .kind
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("oars-"))
+                {
+                    self.app.age_rating = Some(crate::content_rating::age_rating(
+                        attributes
+                            .iter()
+                            .map(|(id, level)| (id.as_str(), level.as_str())),
+                    ));
                 }
             }
             Tag::Extends if parent == Some(Tag::Component) => {
@@ -1662,6 +1693,112 @@ mod tests {
             .iter()
             .map(|a| (a.scope.unwrap(), a.remote.clone(), a.branch().to_string()))
             .collect()
+    }
+
+    /// An entry of a remote that is not Flathub is read in full from that remote's own
+    /// appstream, and stays apart from the same id on Flathub.
+    #[test]
+    fn a_third_party_remote_carries_its_own_metadata() {
+        let root = scratch_dir("third-party");
+        let flathub = offer(
+            &root,
+            crate::Scope::User,
+            "flathub",
+            1,
+            &[("io.github.example.Tunes", "stable")],
+        );
+        // `offer` writes a catalog of its own; the fixture takes its place.
+        let example = offer(&root, crate::Scope::User, "example", 1, &[]);
+        let active = root.join("appstream/example/x86_64/active");
+        fs::create_dir_all(active.join("icons/128x128")).unwrap();
+        fs::write(
+            active.join("icons/128x128/io.github.example.Tunes.png"),
+            b"png",
+        )
+        .unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/third-party-appstream.xml"),
+            active.join("appstream.xml"),
+        )
+        .unwrap();
+        let sources = [flathub, example];
+        let catalog = Catalog::load(&sources, "x86_64");
+
+        assert_eq!(
+            offerings(&catalog, "io.github.example.Tunes")
+                .iter()
+                .map(|(_, remote, _)| remote.as_str())
+                .collect::<Vec<_>>(),
+            ["flathub", "example"]
+        );
+        let tunes = &catalog.sources("io.github.example.Tunes")[1];
+        assert_eq!(tunes.remote, "example");
+        assert_eq!(tunes.summary, "Play the music you own");
+        assert_eq!(tunes.developer.as_deref(), Some("Example Audio"));
+        assert_eq!(tunes.license.as_deref(), Some("GPL-3.0-or-later"));
+        assert_eq!(tunes.categories, ["Audio", "Music"]);
+        assert_eq!(
+            tunes.description,
+            [
+                Block::Paragraph("Tunes plays, tags and organises a local music library.".into()),
+                Block::List {
+                    ordered: false,
+                    items: vec!["Gapless playback".into(), "Tag editing".into()]
+                }
+            ]
+        );
+        assert_eq!(tunes.screenshots.len(), 1);
+        assert_eq!(tunes.screenshots[0].caption.as_deref(), Some("The library"));
+        assert_eq!(
+            tunes.screenshots[0].full,
+            "https://example.org/tunes/library.png"
+        );
+        let versions: Vec<_> = tunes.releases.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(versions, ["1.2.0", "1.1.0"]);
+        assert_eq!(
+            tunes.releases[0].description,
+            [Block::Paragraph("Faster scans.".into())]
+        );
+        assert_eq!(
+            tunes.urls,
+            [
+                (UrlKind::Homepage, "https://example.org/tunes".to_string()),
+                (
+                    UrlKind::BugTracker,
+                    "https://example.org/tunes/issues".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            tunes.icon,
+            Some(Icon::Local(
+                active.join("icons/128x128/io.github.example.Tunes.png")
+            ))
+        );
+        assert_eq!(
+            tunes.bundle.as_deref(),
+            Some("app/io.github.example.Tunes/x86_64/stable")
+        );
+        assert_eq!(
+            tunes.runtime.as_deref(),
+            Some("org.freedesktop.Platform/x86_64/25.08")
+        );
+        // The highest of the flagged attributes: moderate chat is 10+, nothing flagged is 3+.
+        let age = tunes.age_rating.as_ref().expect("rated");
+        assert_eq!((age.minimum_age, age.flags), (10, 2));
+        assert!(!tunes.verified);
+
+        // Fields a remote leaves out stay empty instead of failing the entry.
+        let bare = catalog.get("io.github.example.Bare").unwrap();
+        assert_eq!(bare.branch(), "beta");
+        assert!(bare.summary.is_empty() && bare.description.is_empty());
+        assert!(bare.releases.is_empty() && bare.screenshots.is_empty());
+        assert!(bare.developer.is_none() && bare.license.is_none() && bare.icon.is_none());
+        assert_eq!(bare.age_rating, None);
+        let plain = catalog.get("io.github.example.Plain").unwrap();
+        let age = plain.age_rating.as_ref().unwrap();
+        assert_eq!((age.minimum_age, age.flags), (3, 0));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

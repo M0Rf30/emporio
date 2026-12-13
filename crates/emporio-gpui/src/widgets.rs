@@ -5,10 +5,10 @@
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Div, ElementId, HighlightStyle,
-    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Rems, Render, Rgba,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
-    div, img, linear_color_stop, linear_gradient, px, relative, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext, Div, ElementId, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, Rems,
+    Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    StyledText, Window, div, img, linear_color_stop, linear_gradient, px, relative, svg,
 };
 
 use crate::theme::{FiguresExt, Theme, clear, metric, text, ui_font, weight};
@@ -902,6 +902,47 @@ pub fn section_header(title: &str, trailing: Option<AnyElement>, t: &Theme) -> D
         .children(trailing)
 }
 
+/// "2 sources" for an app that several remotes, branches or installations offer; nothing for
+/// one, which is the usual case and needs no note.
+pub fn sources_hint(count: usize) -> Option<String> {
+    (count > 1).then(|| emporio_core::fl!("sources-count", count = (count as u64)))
+}
+
+/// A sources hint as a small muted label. It keeps its size, so on a narrow card the text
+/// beside it is what gives way.
+pub fn sources_label(hint: String, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(text::XS)
+        .text_color(t.muted)
+        .child(hint)
+}
+
+/// The name line of an app card: the name (truncated when the card is narrow), the verified
+/// mark, and the sources hint when the app has several.
+pub fn app_title(
+    name: &str,
+    verified: bool,
+    hint: Option<String>,
+    font: FontWeight,
+    t: &Theme,
+) -> Div {
+    let mut title = div().flex().items_center().gap(px(6.)).child(
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(text::BASE)
+            .font_weight(font)
+            .text_color(t.fg)
+            .child(name.to_string()),
+    );
+    if verified {
+        title = title.child(icon("verified", 14., t.muted));
+    }
+    title.children(hint.map(|hint| sources_label(hint, t)))
+}
+
 /// The "See all ›" ghost link of a section header; the caller attaches `on_click`.
 pub fn see_all(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
     let hover = t.surface_2;
@@ -1164,6 +1205,14 @@ mod tests {
             TagState::Queued { position: Some(3) }.label(TagSize::Sm),
             "Queued"
         );
+    }
+
+    #[test]
+    fn the_sources_hint_counts_only_apps_with_several() {
+        assert_eq!(sources_hint(0), None);
+        assert_eq!(sources_hint(1), None);
+        assert_eq!(sources_hint(2).as_deref(), Some("2 sources"));
+        assert_eq!(sources_hint(11).as_deref(), Some("11 sources"));
     }
 
     #[test]

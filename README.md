@@ -17,7 +17,11 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
 - An app offered by several remotes, branches or installations keeps every source: the page
   has a source selector (remote, branch, installation, version, what is installed), Install and
   Update act on the selected one, and remote priorities (`flatpak remote-modify --prio`) are
-  respected.
+  respected. Cards say "2 sources" when an app has more than one.
+- Any remote gets a full page, not only Flathub: summary, description, screenshots, releases,
+  content rating and links come from that remote's own appstream; sizes, permissions and the
+  safety rating come from `flatpak remote-info`, so an app that is not installed shows them for
+  the source you picked. Flathub's API only adds its verification and download counts.
 - Apps installed outside emporio show up as soon as flatpak installs them, including apps
   installed from a `.flatpak` file, which get a full page from their own metadata and a note
   that they won't receive updates (or a way to get them from a repository that has the app).

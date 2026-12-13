@@ -288,6 +288,7 @@ impl Emporio {
             .update(cx, |s, cx| s.icon(card.icon.as_ref(), cx));
         let id = app.id.clone();
         let hover = t.surface_2;
+        let hint = self.store.read(cx).sources_hint(&app.id);
         let info = div()
             .id(("rich", key))
             .flex()
@@ -307,11 +308,19 @@ impl Emporio {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(card.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(card.name.clone()),
+                            )
+                            .children(hint.map(|hint| widgets::sources_label(hint, t))),
                     )
                     .child(
                         div()
@@ -477,6 +486,7 @@ impl Emporio {
         let path = self.store.update(cx, |s, cx| s.icon(app.icon.as_ref(), cx));
         let id = app.id.clone();
         let hover = t.surface_2;
+        let hint = self.store.read(cx).sources_hint(&app.id);
         let card = div()
             .id(("carousel", ix))
             .flex()
@@ -512,11 +522,23 @@ impl Emporio {
                             .truncate()
                             .child(app.name.clone()),
                     )
-                    .children(
-                        app.developer
-                            .clone()
-                            .map(|d| div().text_sm().text_color(t.muted).child(d)),
-                    )
+                    .children(match (&app.developer, hint) {
+                        (None, None) => None,
+                        (developer, hint) => Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(t.muted)
+                                .children(
+                                    developer
+                                        .clone()
+                                        .map(|d| div().min_w_0().truncate().child(d)),
+                                )
+                                .children(hint.map(|hint| widgets::sources_label(hint, t))),
+                        ),
+                    })
                     .child(
                         div()
                             .pt_1()

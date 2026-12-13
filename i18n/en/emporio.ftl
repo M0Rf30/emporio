@@ -494,7 +494,10 @@ page-install-line = { $scope ->
     [system] System install
    *[user] User install
  } · from { $source }
-page-sources-count = { $count } sources
+sources-count = { $count ->
+    [one] { $count } source
+   *[other] { $count } sources
+}
 page-sources-tip = Choose which remote, branch or installation to use
 page-source-installed = Installed
 page-source-installed-from = Installed from { $remote }

@@ -128,8 +128,28 @@ and `Op::touches`, so a job on the user copy does not mark the system copy, and 
 as `flatpak update <id>//<branch>` in its own installation. Only cards stand for an id as a whole
 (`RefKey::any`): installed if any copy is. The store watches each installation's `repo/config` as
 well as `.changed`, so `flatpak remote-modify --prio`, `--disable` and `remote-add` made on the
-command line reload the catalog. Details of a source that is not installed come from Flathub's API
-only for `flathub` itself; other remotes show none until installed.
+command line reload the catalog. Cards of an app with several offerings carry a muted "2 sources" hint
+(`widgets::sources_hint`, `Store::sources_hint`; Fluent plural `sources-count`): after the name
+on rows, tiles and carousel cards, on the category line of shelf cards, below the developer on
+the hero. It is `flex_none` and non-wrapping, so on a narrow card the name is what truncates.
+
+**Details of a source.** The page shows what the selected source says, whatever its remote:
+summary, description, screenshots, releases, developer, license, URLs, categories, icon and
+`<content_rating>` are those of that source's own appstream entry (the same `Catalog::load`
+parse; `content_rating::age_rating` maps the OARS attributes to the minimum age with the CSM table
+and the 3+ floor Flathub applies, so the age cell works without Flathub). Permissions, sizes and
+safety come from `AppInfo` (`details.rs`), which is read, in order, from the installed deploy
+(metadata plus overrides) of that very ref; for the stable branch of `flathub`, from Flathub's
+summary API; and otherwise, or when the API fails, from `remote_info::fetch`, which runs
+`flatpak remote-info --<scope> <remote> <ref>` (Download Size, Installed Size, plus the extra-data
+size, as `remote-ls` reports) and `--show-metadata` (the `[Context]` and extensions, parsed by the
+same `permissions::from_metadata` as an installed app and rated by `safety::classify`). That is
+two calls, about three seconds on a real remote, so it runs on the background executor, and
+results are cached by (installation, remote, id, branch) with the 30 s retry after a failure,
+as Flathub's. A remote that cannot be queried (an OCI registry answering 401, a remote that is
+down) leaves the page's appstream data in place and shows the error where the safety section
+would be. Flathub's API remains an enrichment there (verified, install counts), never a
+requirement; fields a remote's appstream leaves out are simply not shown.
 
 **Installed apps outside the catalog.** `install::local_app` describes them from their deploy:
 the composed `files/share/app-info/xmls/<id>.xml.gz`, else `files/share/metainfo/<id>.metainfo.xml`
