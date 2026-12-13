@@ -439,16 +439,21 @@ impl Emporio {
         t: &Theme,
         _cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Wraps: beside its actions a long title was cut to "Permissions of…" on a narrow
+        // window; the actions drop to a line of their own instead.
         div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap_3()
-            .h(px(64.0))
+            .gap_x_3()
+            .gap_y_2()
+            .min_h(px(64.0))
+            .py_2()
             .px(px(PAGE_PAD))
             .child(
                 div()
-                    .flex_1()
+                    .flex_grow(1.0)
                     .min_w_0()
                     .truncate()
                     .text_size(text::XL)
@@ -456,7 +461,14 @@ impl Emporio {
                     .text_color(t.fg)
                     .child(title.to_string()),
             )
-            .children(actions)
+            .children((!actions.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .ml_auto()
+                    .children(actions)
+            }))
             .into_any_element()
     }
 }

@@ -1411,8 +1411,9 @@ impl Emporio {
                 .border_b_1()
                 .border_color(t.border)
                 .children(cells.into_iter().enumerate().map(|(i, c)| {
+                    // Sized by content: equal shares cut "Potentially unsafe" to an ellipsis.
                     let c = c
-                        .flex_1()
+                        .flex_auto()
                         .h(px(metric::H_META_CELL))
                         .pl(px(if i == 0 { 0. } else { 16. }))
                         .pr_2();

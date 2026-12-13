@@ -500,17 +500,22 @@ fn title_row(
     actions: Vec<AnyElement>,
     t: &Theme,
 ) -> impl IntoElement {
+    // Wraps rather than squeezes: with the actions beside them, the count shrank to an
+    // ellipsis on a narrow window. The actions move to a line of their own instead.
     div()
         .flex()
         .flex_none()
+        .flex_wrap()
         .items_center()
-        .gap_3()
-        .h(px(72.))
+        .gap_x_3()
+        .gap_y_2()
+        .min_h(px(72.))
+        .py_2()
         .px(px(PAGE_PAD))
         .child(
             div()
                 .flex()
-                .flex_1()
+                .flex_grow(1.0)
                 .min_w_0()
                 .items_baseline()
                 .gap_3()
@@ -530,7 +535,14 @@ fn title_row(
                         .child(c)
                 })),
         )
-        .children(actions)
+        .children((!actions.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .ml_auto()
+                .children(actions)
+        }))
 }
 
 /// The skeleton of a list that is still loading.
