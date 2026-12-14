@@ -449,6 +449,22 @@ explore-no-match-body = Check the spelling, or look through the categories.
 explore-best-match = Best match
 ## end explore
 
+## preinstall: apps the distributor recommends (Installed page)
+preinstall-title = Recommended by your system: { $count } { $count ->
+    [one] app
+   *[other] apps
+}
+preinstall-and-more = { $count ->
+    [one] { $names } and 1 more
+   *[other] { $names } and { $count } more
+}
+preinstall-install-all = Install all
+preinstall-queued = Queued
+preinstall-installing = Installing…
+preinstall-progress = Installing… { $percent }%
+preinstall-job = Installing the apps your system recommends
+## end preinstall
+
 ## page: app page, safety card, add-ons, details, file install confirmation
 page-url-homepage = Website
 page-url-bug-tracker = Report an issue
@@ -584,6 +600,32 @@ page-addons-show-all = { $count ->
 }
 ## end page
 
+## mime: default app for file types and links, on the app page
+mime-title = Default app for
+mime-browser = Web browser
+mime-email = Email
+mime-pdf = PDF documents
+mime-documents = Documents
+mime-images = Images
+mime-video = Video
+mime-audio = Audio
+mime-text = Text files
+mime-archives = Archives
+mime-other = Other file types
+mime-make-default = Make default
+mime-is-default = Default
+mime-saving = Saving…
+mime-status-default = { $count ->
+    [one] Default for this type
+   *[other] Default for all { $count } types
+}
+mime-status-partial = Default for { $set } of { $count } types
+mime-status-partial-others = Default for { $set } of { $count } types; the rest open with { $apps }
+mime-status-others = Opens with { $apps }
+mime-status-none = No default app set
+mime-error = Could not change the default app: { $detail }
+## end mime
+
 ## lists: Installed, Updates, Activity
 lists-scope-user = User
 lists-scope-system = System
@@ -685,6 +727,13 @@ lists-failed = Failed
 lists-cancelled = Cancelled
 lists-cancelled-detail = Cancelled before it finished.
 ## end lists
+
+## sysapps: apps that ship with the operating system
+sysapps-title = Included with the system
+sysapps-source = Operating system
+sysapps-updated-with-os = Updated with the operating system
+sysapps-launch-failed = { $name } could not be started.
+## end sysapps
 
 ## system: Permissions, Repositories, Account, Bookmarks, Curated
 system-try-again = Try again
@@ -831,6 +880,12 @@ system-curated-show-more = Show { $count } more
 system-curated-article-failed = This article couldn't be loaded.
 ## end system
 
+## autostart: start at login
+autostart-title = Start at login
+autostart-hint = Start the app when you log in to your desktop
+autostart-failed = Couldn't change whether { $name } starts at login: { $error }
+## end autostart
+
 ## os: operating system updates
 os-name-fallback = Operating system
 os-class-sysext = System extension
@@ -930,6 +985,27 @@ os-status-interrupted = { $name } { $version }: download interrupted
 os-status-restart = { $name } { $version }: restart needed
 os-status-none = Everything is up to date.
 ## end os
+
+## ext: system and configuration extensions
+ext-title = Extensions
+ext-refresh = Refresh
+ext-refreshing = Refreshing…
+ext-busy-tip = Another change is in progress.
+ext-empty = No extensions installed. Images for system extensions go in /var/lib/extensions, those for configuration extensions in /var/lib/confexts.
+ext-version = Version { $version }
+ext-source-sysupdate = Updated with the OS
+ext-source-manual = Added manually
+ext-source-system = Part of the system
+ext-merged = Merged
+ext-not-merged = Not merged
+ext-disabled = Disabled
+ext-error-title = Couldn't manage the extensions.
+ext-error-tool = { $tool } failed: { $detail }
+ext-error-denied = You aren't allowed to change the extensions.
+ext-error-exists = Couldn't move { $name }: a file with that name is already there.
+ext-error-failed = The change failed: { $detail }
+ext-error-exit = The change failed (exit code { $code }).
+## end ext
 
 ## firmware
 fw-job-install = Updating { $name } to { $version }
@@ -1129,3 +1205,45 @@ lists-verb-verifying = Verifying
 lists-verb-refreshed = Checked
 lists-verb-refreshing = Checking
 ## end firmware
+
+## reviews: ratings and reviews from ODRS
+reviews-title = Reviews
+reviews-strip-label = Rating
+reviews-count = { $count ->
+    [one] { $count } review
+   *[other] { $count } reviews
+}
+reviews-sort-helpful = Most helpful
+reviews-sort-newest = Newest
+reviews-none = No reviews yet. Be the first to write one.
+reviews-source = Ratings and reviews come from the Open Desktop Ratings Service (odrs.gnome.org), shared with GNOME Software.
+reviews-by = by { $author }
+reviews-version = version { $version }
+reviews-helpful = Helpful
+reviews-not-helpful = Not helpful
+reviews-report = Report
+reviews-remove = Remove
+reviews-yours = Your review
+reviews-voted = You already voted on this review
+reviews-working = Please wait…
+reviews-show-all = Show all { $count } reviews
+reviews-show-fewer = Show fewer
+reviews-failed = The service refused this: { $detail }
+reviews-write = Write a review
+reviews-dialog-title = Review { $name }
+reviews-dialog-rating = Rating
+reviews-dialog-name = Name
+reviews-dialog-name-placeholder = Shown with your review
+reviews-dialog-summary = Summary
+reviews-dialog-summary-placeholder = A few words
+reviews-dialog-text = Review
+reviews-dialog-text-placeholder = What do you think of this app?
+reviews-dialog-note = Your review is public. It is shown with this name, your language, your distribution and the app’s version.
+reviews-send = Send review
+reviews-sending = Sending…
+reviews-problem-stars = Choose from 1 to 5 stars.
+reviews-problem-name = Enter a name.
+reviews-problem-short = The summary and the review need at least { $min } characters each.
+reviews-problem-long = The summary can have up to { $summary } characters and the review up to { $text }.
+reviews-problem-markup = The summary and the review cannot contain “<”.
+## end reviews

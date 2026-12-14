@@ -16,22 +16,33 @@
 //! - [`flatpakref`]: `.flatpakref` files and the URIs (`flatpak+https:`, paths) that name them.
 //! - [`bundle`]: `.flatpak` single-file bundles: the app's id, branch, appstream data and metadata
 //!   read from the file's header.
+//! - [`preinstall`]: the distributor's list of apps to install (`*.preinstall` files), and which are missing.
 //! - [`provider`]: the result sets of GNOME Shell's search provider, from the catalog and blocklists.
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`sysupdate`]: OS updates through systemd-sysupdate's D-Bus API (`org.freedesktop.sysupdate1`),
 //!   plus the `os-release` identity of the running system.
+//! - [`extensions`]: the system and configuration extension images, their merge state and
+//!   switching the ones added by hand.
 //! - [`fwupd`]: firmware updates through fwupd's D-Bus API (`org.freedesktop.fwupd`): devices,
 //!   releases, remotes, history and the host security (HSI) attributes.
+//! - [`system_apps`]: the apps that ship with the OS image, from the system's appstream data and
+//!   desktop files, and starting them through the host.
+//! - [`mime`]: default applications for file types and URL schemes (`mimeapps.list`), and what
+//!   an installed app can open.
 //! - [`images`]: a disk cache for remote icons and screenshots.
+//! - [`odrs`]: ratings and reviews from the Open Desktop Ratings Service, as GNOME Software
+//!   reads and writes them.
 //!
 //! Every call here blocks; the frontend runs them on a background executor.
 
 pub mod account;
 pub mod addons;
 pub mod appstream;
+pub mod autostart;
 pub mod bundle;
 pub mod config;
 pub mod content_rating;
+pub mod extensions;
 pub mod flathub;
 pub mod flatpakref;
 pub mod fwupd;
@@ -39,15 +50,19 @@ pub mod i18n;
 pub mod images;
 pub mod install;
 pub mod keyfile;
+pub mod mime;
 pub mod model;
+pub mod odrs;
 pub mod overrides;
 pub mod permissions;
 pub mod portal;
+pub mod preinstall;
 pub mod provider;
 pub mod refresh;
 pub mod remote_info;
 pub mod safety;
 pub mod size;
+pub mod system_apps;
 pub mod sysupdate;
 pub mod transaction;
 

@@ -14,6 +14,15 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   category; search every configured remote as you type, best matches first.
 - App pages with screenshots, releases, safety rating from permissions, add-ons, sizes,
   downloads and age rating.
+- Ratings and reviews from the [Open Desktop Ratings Service](https://odrs.gnome.org) that GNOME
+  Software uses: the average rating next to the app's facts, the reviews with a histogram,
+  voting on and reporting them, and writing your own. Opening an app page asks odrs.gnome.org
+  for its reviews with the app's id and version, your language, your distribution's name and
+  the anonymous user hash GNOME Software uses too (a hash of this computer's machine id and
+  your user name, from which neither can be recovered), so your votes and your review count
+  once across both; ODRS sees your IP address as any server does. The ratings of all apps
+  are downloaded once, with no identity, and kept for a few days. A review is sent only when
+  you press Send. Without a connection the rating and the reviews are left out.
 - An app offered by several remotes, branches or installations keeps every source: the page
   has a source selector (remote, branch, installation, version, what is installed), Install and
   Update act on the selected one, and remote priorities (`flatpak remote-modify --prio`) are
@@ -25,9 +34,17 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
 - Apps installed outside emporio show up as soon as flatpak installs them, including apps
   installed from a `.flatpak` file, which get a full page from their own metadata and a note
   that they won't receive updates (or a way to get them from a repository that has the app).
+- Apps that ship with the operating system appear under Installed, in their own section, and
+  are found by search. Their pages have the description, screenshots, releases and links, an
+  Open button and a note that the system updates them; nothing to install, update or remove.
 - Flatseal-style permission editing for each installed app and for all apps, portal
   permissions (camera, background, location, ...), and a warning when an update asks for
   more, with an option to update but keep the old permissions.
+- Default apps: each installed app page shows which kinds of links and files it can open (web
+  links, email, images, video, PDF, ...), whether it is the default for them and which app is
+  otherwise, and makes it the default in one click.
+- A "Start at login" switch for each installed app, which also recognises apps that already
+  asked to start at login themselves.
 - Manage repositories: add one from a `.flatpakrepo` (or Flathub in one click), switch
   remotes off and on, remove them.
 - Install, update and remove through a queue with progress; Activity keeps the session's
@@ -37,6 +54,8 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   the desktop's palette (`io.github.m0rf30.Palette`), accent colour, text scale and fonts; `EMPORIO_THEME=light|dark`
   keeps the built-in colours instead. Keyboard shortcuts (`Ctrl+1`…`Ctrl+9` open the first nine sidebar entries in order), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
+- The apps your distribution recommends (its Flatpak preinstall list): the Installed page offers
+  the ones this computer lacks, with one button to install them all.
 - Background mode with a GNOME Shell search provider, `.flatpakref` and `.flatpak` bundle
   handling, and update notifications.
 - Flathub sign-in and bookmarks.
@@ -45,6 +64,10 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   disk or on offer, optional features, system extensions and when the next automatic check
   runs. Updates download and install through the same queue as apps, then a banner offers
   the restart. Installing an older version and freeing up space ask for an administrator.
+- System and configuration extensions on the same page: every `systemd-sysext` and
+  `systemd-confext` image with its version, whether it is merged and whether it comes from
+  the OS updates or was added by hand. The ones added by hand switch on and off (after an
+  administrator's confirmation), and Refresh merges them again.
 - Firmware updates through fwupd, a GNOME Firmware equivalent: every device with its
   versions, the releases on offer with their notes, host security (HSI) and the update
   history, the firmware repositories (LVFS and others), and installing a `.cab` file. Updates

@@ -151,6 +151,8 @@ pub struct Emporio {
     pub system_ui: crate::system::SystemUi,
     /// The Firmware pages' tab, menus and confirmations.
     pub firmware_ui: crate::firmware::FirmwareUi,
+    /// The Reviews section's order and the "Write a review" fields.
+    pub reviews_ui: crate::reviews::ReviewsUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -244,6 +246,7 @@ impl Emporio {
             more_open: false,
             system_ui: Default::default(),
             firmware_ui: Default::default(),
+            reviews_ui: crate::reviews::ReviewsUi::new(cx),
             _subscriptions: subscriptions,
         }
     }

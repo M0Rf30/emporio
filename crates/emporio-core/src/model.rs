@@ -207,6 +207,12 @@ pub struct App {
     pub eol: Option<String>,
     /// The age its `<content_rating>` asks for, when the entry has one.
     pub age_rating: Option<AgeRating>,
+    /// `<launchable type="desktop-id">`: the desktop file that starts the app. For an app of
+    /// the operating system ([`App::system`]) it names the file in `/usr/share/applications`.
+    pub launchable: Option<String>,
+    /// Ships with the operating system image rather than from a Flatpak remote: always
+    /// installed, never removable, updated with the OS (see [`crate::system_apps`]).
+    pub system: bool,
 }
 
 impl App {

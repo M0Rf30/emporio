@@ -1,0 +1,29 @@
+{
+  "tv.kodi.Kodi": {
+    "star0": 0,
+    "star1": 40,
+    "star2": 4,
+    "star3": 5,
+    "star4": 10,
+    "star5": 37,
+    "total": 96
+  },
+  "kodi.desktop": {
+    "star0": 0,
+    "star1": 9,
+    "star2": 2,
+    "star3": 3,
+    "star4": 3,
+    "star5": 13,
+    "total": 30
+  },
+  "org.gimp.GIMP": {
+    "star0": 0,
+    "star1": 135,
+    "star2": 48,
+    "star3": 39,
+    "star4": 76,
+    "star5": 439,
+    "total": 737
+  }
+}

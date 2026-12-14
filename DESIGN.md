@@ -55,6 +55,16 @@ flowchart LR
   queue that runs one `flatpak` process at a time. `daemon` owns the D-Bus side (below); the store lives at application
   level, so it keeps working with no window.
 
+**Preinstall list.** `core::preinstall` reads the distributor's `*.preinstall` files as
+`flatpak preinstall` does (`/usr/share/flatpak/preinstall.d`, then `/etc/flatpak/preinstall.d`,
+under `/run/host` in the sandbox; a group named again overrides key by key, `Install=false` drops
+it). What the system installation lacks is the list minus the installed refs minus the refs
+flatpak recorded as preinstalled (`xa.preinstalled` in `repo/config`): removing a preinstalled app
+opts out of it. Apps a system remote offers are listed on a card at the top of the Installed page,
+"Recommended by your system", and "Install all" queues `flatpak preinstall -y --system`
+(`Op::Preinstall`), which also lets flatpak remove what the list dropped since the last run and
+installs runtimes, which the card does not list. The card disappears once nothing is missing.
+
 ## Background service
 
 ```
@@ -230,6 +240,33 @@ Permissions entry edits the overrides of every app.
   "Update, keep restricted": it writes overrides that take exactly those away, then queues the
   update.
 
+## Default apps
+
+The app page of an installed app has a "Default app for" section (`mime`, `mime_ui`): the
+types in `MimeType=` of its exported desktop files (`<installation>/exports/share/applications/<id>*.desktop`)
+are grouped into web browser (`http`, `https`, `text/html`, `application/xhtml+xml`; only for an
+app that opens web links), email (`mailto`), PDF, documents, images, video, audio, text, archives
+and other types. For each group the row says whether the app is the default for all of its types
+in the group, for some, or none, and which other apps are (by their `Name=`). "Make default" sets
+all the types of the group the app opens.
+
+- **Who is the default** follows the XDG MIME Applications spec: `$XDG_CONFIG_HOME`, `$XDG_CONFIG_DIRS`,
+  then `$XDG_DATA_HOME/applications` and `$XDG_DATA_DIRS/applications`, each with
+  `<desktop>-mimeapps.list` (for every name in `$XDG_CURRENT_DESKTOP`) before `mimeapps.list`; the
+  first listed desktop id whose file exists wins.
+- **Writing** edits only `$XDG_CONFIG_HOME/mimeapps.list`, line by line: the app goes first in
+  `[Default Applications]` for each type (the entries it had stay behind it as fallbacks), it is
+  dropped from `[Removed Associations]` for that type, and comments, other groups and other keys
+  are kept as they are. A `<desktop>-mimeapps.list` of the user that already names a default for
+  the type is updated too, or it would still win. Setting it back is making another app the
+  default.
+- **In the sandbox** system files are read under `/run/host`. `--filesystem=xdg-config/mimeapps.list`
+  is a single-file bind mount: the file is rewritten by truncating it (a rename would fail on the
+  mount), the grant exists only if the file did when emporio started, and `:create` would make a
+  directory of that name. A user file the sandbox cannot see (the file did not exist yet, or a
+  `<desktop>-mimeapps.list`) is read and written on the host with `flatpak-spawn --host`.
+  `--filesystem=xdg-data/applications:ro` shows the names of apps in `~/.local/share/applications`.
+
 ## Repositories page
 
 The sidebar's Repositories entry lists the remotes of the user and system installations. Each
@@ -395,7 +432,7 @@ Permissions: Wayland and fallback X11 (gpui uses either), IPC, DRI, network, `ta
 `host-etc` and `host-os` (distributor config in `/run/host/etc/emporio/` or
 `/run/host/usr/share/emporio/`), writable
 `xdg-data/flatpak/overrides` and `talk-name=org.freedesktop.impl.portal.PermissionStore` (the
-Permissions page), and `system-talk-name` for `org.freedesktop.sysupdate1` (OS updates),
+Permissions page), `xdg-config/mimeapps.list` (the Default apps section) and read-only `xdg-data/applications`, and `system-talk-name` for `org.freedesktop.sysupdate1` (OS updates),
 `org.freedesktop.fwupd` (firmware), `org.freedesktop.login1` (restart) and
 `org.freedesktop.systemd1` (the update timer). Sandbox detection is
 `/.flatpak-info`. Transactions run with `--watch-bus` (a cancel or quit stops the host process);

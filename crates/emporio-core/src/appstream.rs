@@ -402,6 +402,7 @@ enum Tag {
     Image,
     Release,
     Bundle,
+    Launchable,
     Value,
     Extends,
     ContentRating,
@@ -433,6 +434,7 @@ impl Tag {
             "image" => Tag::Image,
             "release" => Tag::Release,
             "bundle" => Tag::Bundle,
+            "launchable" => Tag::Launchable,
             "value" => Tag::Value,
             "extends" => Tag::Extends,
             "content_rating" => Tag::ContentRating,
@@ -459,6 +461,7 @@ impl Tag {
                 | Tag::Caption
                 | Tag::Image
                 | Tag::Bundle
+                | Tag::Launchable
                 | Tag::Value
                 | Tag::Extends
                 | Tag::ContentAttribute
@@ -476,6 +479,7 @@ impl Tag {
                 | Tag::Image
                 | Tag::Release
                 | Tag::Bundle
+                | Tag::Launchable
                 | Tag::Value
                 | Tag::ContentRating
                 | Tag::ContentAttribute
@@ -742,6 +746,15 @@ impl Builder {
                     self.sdk = attrs.sdk.clone();
                 }
             }
+            Tag::Launchable if parent == Some(Tag::Component) => {
+                let desktop_id = text.trim();
+                if attrs.kind.as_deref() == Some("desktop-id")
+                    && !desktop_id.is_empty()
+                    && self.app.launchable.is_none()
+                {
+                    self.app.launchable = Some(desktop_id.to_string());
+                }
+            }
             Tag::Value => {
                 if attrs.key.as_deref() == Some("flathub::verification::verified") {
                     self.app.verified = text.trim() == "true";
@@ -775,6 +788,7 @@ impl Builder {
             Tag::Id
             | Tag::Name
             | Tag::Extends
+            | Tag::Launchable
             | Tag::Url
             | Tag::Component
             | Tag::Developer
@@ -1941,6 +1955,10 @@ mod tests {
         assert_eq!(app.license.as_deref(), Some("GPL-3.0-or-later"));
         assert_eq!(app.developer.as_deref(), Some("Gianluca Boiano"));
         assert_eq!(app.categories, ["Network"]);
+        assert_eq!(
+            app.launchable.as_deref(),
+            Some("io.github.m0rf30.orf.desktop")
+        );
         assert_eq!(
             app.description,
             [Block::Paragraph(

@@ -4,6 +4,8 @@
 //! sort/filter result is cached in [`Lists`] and only rebuilt when [`Store::lists_rev`], the
 //! filter or the sort changes. Activity is a short, session-long page and scrolls as a whole.
 
+mod system;
+
 use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 
 use emporio_core::{
@@ -49,11 +51,15 @@ pub enum SortKey {
     Source,
 }
 
-/// One line of the installed list: a letter header or a ref (index into `Store::installed`).
+/// One line of the installed list: a letter header or a ref (index into `Store::installed`),
+/// then the header of the apps included with the system and those apps (their position in
+/// `Store::system_apps`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Group(char),
     Row(usize),
+    SystemGroup,
+    System(usize),
 }
 
 /// Identity of an installed ref across reloads.
@@ -108,6 +114,10 @@ pub struct Lists {
     kind_size_known: bool,
     installed_state: ListState,
     selected: Option<RefId>,
+    /// The selected app included with the system, by id (at most one of the two is set).
+    selected_system: Option<String>,
+    /// Apps included with the system, before filtering.
+    system_count: usize,
     menu: Option<RefId>,
     cols: Cols,
     update_sig: Option<u64>,
@@ -143,6 +153,8 @@ impl Lists {
             kind_size_known: true,
             installed_state: state(),
             selected: None,
+            selected_system: None,
+            system_count: 0,
             menu: None,
             cols: Cols {
                 version: true,
@@ -231,6 +243,7 @@ impl Lists {
             }
             entries.push(Entry::Row(row.ix));
         }
+        self.push_system(s, query, runtimes, &mut entries);
         self.kind_count = count;
         self.kind_size = size;
         self.kind_size_known = known;
@@ -412,6 +425,8 @@ fn op_scope(op: &Op) -> Scope {
         | Op::SystemVacuum { .. }
         | Op::SystemFollow
         | Op::SystemFeature { .. } => Scope::System,
+        // The distributor's apps go into the system installation.
+        Op::Preinstall { .. } => Scope::System,
         // So is the firmware.
         Op::FirmwareInstall { .. }
         | Op::FirmwareVerify { .. }
@@ -690,9 +705,9 @@ impl Emporio {
             let shown = lists
                 .entries
                 .iter()
-                .filter(|e| matches!(e, Entry::Row(_)))
+                .filter(|e| matches!(e, Entry::Row(_) | Entry::System(_)))
                 .count();
-            let n = lists.kind_count;
+            let n = lists.kind_count + lists.system_count;
             let mut text = match (query.is_empty(), runtimes) {
                 (true, false) => emporio_core::fl!("lists-apps-count", count = n),
                 (true, true) => emporio_core::fl!("lists-runtimes-count", count = n),
@@ -756,7 +771,7 @@ impl Emporio {
 
         let body: AnyElement = if !ready {
             skeleton_rows(t)
-        } else if lists.kind_count == 0 {
+        } else if lists.kind_count + lists.system_count == 0 {
             let (icon, title, hint) = if runtimes {
                 (
                     "package",
@@ -817,7 +832,7 @@ impl Emporio {
             .into_any_element()
         };
 
-        let header = (ready && lists.kind_count > 0).then(|| {
+        let header = (ready && lists.kind_count + lists.system_count > 0).then(|| {
             let mut cells: Vec<AnyElement> = vec![
                 sort_header(
                     &emporio_core::fl!("lists-col-name"),
@@ -879,6 +894,20 @@ impl Emporio {
             }
             column_header(cells, &[], W_TAG + W_MORE + GAP, t)
         });
+        // The system's recommendations sit above the column header, so they show on an empty
+        // list too.
+        let header = match (self.preinstall_card(t, cx), header) {
+            (None, header) => header.map(IntoElement::into_any_element),
+            (card, header) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .children(card)
+                    .children(header)
+                    .into_any_element(),
+            ),
+        };
         let _ = blocked;
         page(title, header, body)
     }
@@ -904,6 +933,8 @@ impl Emporio {
                 .child(letter.to_string())
                 .into_any_element(),
             Some(Entry::Row(i)) => self.installed_row(ix, i, &t, cx),
+            Some(Entry::SystemGroup) => self.system_group(&t),
+            Some(Entry::System(i)) => self.system_row(i, ix, &t, cx),
             None => div().into_any_element(),
         }
     }
@@ -1125,6 +1156,7 @@ impl Emporio {
         }
         let inner = inner.on_click(cx.listener(move |this, _, _, cx| {
             this.lists.selected = Some(rid.clone());
+            this.lists.selected_system = None;
             this.lists.menu = None;
             if has_page {
                 this.open_app_of(&rid.key(), cx);
@@ -2502,14 +2534,18 @@ impl Emporio {
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| matches!(e, Entry::Row(_)))
+                .filter(|(_, e)| matches!(e, Entry::Row(_) | Entry::System(_)))
                 .map(|(p, _)| p)
                 .collect();
-            let current = l.selected.as_ref().and_then(|sel| {
-                positions.iter().position(|&p| match l.entries[p] {
-                    Entry::Row(i) => s.installed.get(i).is_some_and(|r| sel.is(r)),
-                    Entry::Group(_) => false,
-                })
+            let current = positions.iter().position(|&p| match l.entries[p] {
+                Entry::Row(i) => s
+                    .installed
+                    .get(i)
+                    .is_some_and(|r| l.selected.as_ref().is_some_and(|sel| sel.is(r))),
+                Entry::System(i) => s
+                    .system_app_at(i)
+                    .is_some_and(|a| l.selected_system.as_deref() == Some(a.id.as_str())),
+                Entry::Group(_) | Entry::SystemGroup => false,
             });
             (positions, current)
         } else {
@@ -2535,11 +2571,23 @@ impl Emporio {
         };
         let position = positions[next];
         if installed {
-            if let Entry::Row(i) = l.entries[position] {
-                l.selected = s.installed.get(i).map(RefId::of);
+            match l.entries[position] {
+                Entry::Row(i) => {
+                    l.selected = s.installed.get(i).map(RefId::of);
+                    l.selected_system = None;
+                }
+                Entry::System(i) => {
+                    l.selected = None;
+                    l.selected_system = s.system_app_at(i).map(|a| a.id.clone());
+                }
+                Entry::Group(_) | Entry::SystemGroup => {}
             }
-            // Show the letter header with the first row of a group.
-            let reveal = if position > 0 && matches!(l.entries[position - 1], Entry::Group(_)) {
+            // Show the header with the first row of a group.
+            let reveal = if position > 0
+                && matches!(
+                    l.entries[position - 1],
+                    Entry::Group(_) | Entry::SystemGroup
+                ) {
                 position - 1
             } else {
                 position
@@ -2554,6 +2602,14 @@ impl Emporio {
     }
 
     fn activate_selected(&mut self, installed: bool, run_tag: bool, cx: &mut Context<Self>) {
+        if installed && let Some(id) = self.lists.selected_system.clone() {
+            if run_tag {
+                self.store.update(cx, |s, cx| s.launch_system(&id, cx));
+            } else {
+                self.open_system_app(&id, cx);
+            }
+            return;
+        }
         let store = self.store.clone();
         let s = store.read(cx);
         let target = if installed {

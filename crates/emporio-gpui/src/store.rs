@@ -30,9 +30,15 @@ use gpui::{Context, Task};
 
 use crate::{daemon::Handle, widgets::TagState};
 
+mod extstate;
 mod fwstate;
+mod prestate;
+mod sysapps;
 mod sysstate;
+pub use extstate::*;
 pub use fwstate::*;
+pub use prestate::*;
+pub use sysapps::*;
 pub use sysstate::*;
 
 /// Finished jobs kept in the queue list.
@@ -342,10 +348,20 @@ pub struct Store {
     pub accounts: crate::account::Accounts,
     /// Override editors, portal permissions and what updates would grant.
     pub perms: crate::perms::Perms,
+    /// Ratings and reviews from ODRS.
+    pub reviews: crate::reviews::Reviews,
+    /// Default apps for file types, per installed app.
+    pub mime: crate::mime_ui::Mime,
+    /// The apps that ship with the operating system image.
+    sysapps: SystemApps,
     /// The operating system, when systemd-sysupdate manages it.
     pub system: SystemSlot,
+    /// System and configuration extensions, shown on the OS page.
+    pub ext: ExtSlot,
     /// The firmware of the devices, when fwupd manages it.
     pub firmware: FirmwareSlot,
+    /// The distributor's preinstall list.
+    preinstall: PreinstallSlot,
 }
 
 impl Store {
@@ -419,8 +435,13 @@ impl Store {
             details: Default::default(),
             accounts: Default::default(),
             perms: Default::default(),
+            reviews: Default::default(),
+            mime: Default::default(),
+            sysapps: SystemApps::default(),
             system: SystemSlot::default(),
+            ext: ExtSlot::default(),
             firmware: FirmwareSlot::default(),
+            preinstall: PreinstallSlot::default(),
         };
         if let Some(daemon) = &store.daemon {
             daemon.shared.publish_distribution(store.dist.clone());
@@ -486,9 +507,12 @@ impl Store {
         })
         .detach();
         store.load_local(cx);
+        store.load_system_apps(cx);
         store.start_account(cx);
         store.reload_system(cx);
+        store.reload_extensions(cx);
         store.reload_firmware(false, cx);
+        store.reload_preinstall(cx);
         store
     }
 
@@ -943,7 +967,9 @@ impl Store {
     /// the catalog (with fresh appstream data) and Explore: the refresh button, Ctrl+R and
     /// the banner's "Check again".
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_system_apps(cx);
         self.reload_system(cx);
+        self.reload_extensions(cx);
         self.reload_firmware(false, cx);
         if self.firmware.available {
             self.refresh_firmware_metadata(cx);
@@ -1012,6 +1038,7 @@ impl Store {
                 s.lists_rev += 1;
                 s.load_ref_meta(cx);
                 s.refresh_local(cx);
+                s.reload_preinstall(cx);
                 cx.notify();
             })
             .ok();
@@ -1270,6 +1297,10 @@ impl Store {
     /// [`RefKey::any`] gives the tag of an id as a whole, for the cards that stand for every
     /// source of an app.
     pub fn tag_state(&self, key: &RefKey) -> TagState {
+        // An app of the operating system is always installed.
+        if self.system_only(&key.id).is_some() {
+            return TagState::Open;
+        }
         tag_for(&self.jobs, &self.updates, &self.installed, key)
     }
 
@@ -1353,6 +1384,7 @@ impl Store {
     }
 
     fn set_choice(&mut self, id: &str, choice: Option<(Scope, String, String)>) {
+        self.forget_system_choice(id);
         match choice {
             Some(choice) => {
                 self.chosen.insert(id.to_string(), choice);
@@ -1369,6 +1401,9 @@ impl Store {
     pub fn page_app(&mut self, base: &Arc<App>) -> Arc<App> {
         if self.bundles.contains_key(&base.id) || self.refs.contains_key(&base.id) {
             return base.clone();
+        }
+        if let Some(app) = self.system_page(base) {
+            return app;
         }
         let Some(source) = self.selected_source(&base.id) else {
             return base.clone();
@@ -1407,7 +1442,9 @@ impl Store {
                 }
             }
             TagState::Open => {
-                if let Some(scope) = self.installed_app(key).map(|r| r.scope) {
+                if self.system_only(id).is_some() {
+                    self.launch_system(id, cx);
+                } else if let Some(scope) = self.installed_app(key).map(|r| r.scope) {
                     self.launch(id, scope, cx);
                 }
             }
@@ -1439,14 +1476,16 @@ impl Store {
     }
 
     /// The catalog entry of `id` (the source of its installed copy, else the default one),
-    /// else what the installed app's own `.desktop` file says.
+    /// else what the installed app's own `.desktop` file says, else the operating system's.
     pub fn known_app(&self, id: &str) -> Option<&App> {
         self.known_app_of(&RefKey::any(id))
     }
 
     /// [`Store::known_app`] for the copy a key names: the entry of the source it came from.
     pub fn known_app_of(&self, key: &RefKey) -> Option<&App> {
-        self.source_for(key).or_else(|| self.local.get(&key.id))
+        self.source_for(key)
+            .or_else(|| self.local.get(&key.id))
+            .or_else(|| self.system_app(&key.id).map(|app| &**app))
     }
 
     /// Catalog apps matching `query` with their scores (see [`appstream::BEST_MATCH`]), best
@@ -1457,6 +1496,7 @@ impl Store {
         let unlisted = self
             .local
             .values()
+            .chain(self.system_apps().map(|(_, app)| &**app))
             .filter(|a| self.catalog.get(&a.id).is_none());
         hits.extend(appstream::search_among(unlisted, query));
         hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));

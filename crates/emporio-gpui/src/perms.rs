@@ -58,6 +58,7 @@ pub struct Perms {
     /// being stored now; stores of one answer run one after the other.
     portal_queued: HashMap<(String, usize), Option<bool>>,
     portal_saving: HashSet<(String, usize)>,
+    pub autostart: crate::autostart::State,
     /// Lookups of what updates would grant, run a few at a time.
     grant_queue: VecDeque<GrantJob>,
     grants_running: usize,
@@ -1379,7 +1380,7 @@ impl Emporio {
                 emporio_core::fl!("system-perms-portal-deny"),
             ),
         ];
-        let rows = PERMISSIONS
+        let mut rows = PERMISSIONS
             .iter()
             .zip(states.iter())
             .enumerate()
@@ -1411,7 +1412,11 @@ impl Emporio {
                 )
                 .into_any_element()
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // "Start at login" sits right after the Background permission.
+        if let Some(row) = self.autostart_row(id, t, cx) {
+            rows.insert(1, row);
+        }
         settings_group(
             &emporio_core::fl!("system-perms-portals"),
             Some(&emporio_core::fl!("system-perms-portals-hint")),

@@ -58,6 +58,8 @@ static ICONS: &[(&str, &[u8])] = &icons![
     "chevron-up",
     "bookmark",
     "bookmark-filled",
+    "star",
+    "star-filled",
     "user",
     "mark",
     "wordmark",

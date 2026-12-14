@@ -400,6 +400,7 @@ impl From<AppJson> for App {
                     .unwrap_or_else(|| crate::fl!("core-eol-default"))
             }),
             age_rating: None,
+            ..App::default()
         }
     }
 }

@@ -449,6 +449,22 @@ explore-no-match-body = Controlla l’ortografia oppure sfoglia le categorie.
 explore-best-match = Migliore corrispondenza
 ## end explore
 
+## preinstall: apps the distributor recommends (Installed page)
+preinstall-title = Consigliate dal sistema: { $count } { $count ->
+    [one] app
+   *[other] app
+}
+preinstall-and-more = { $count ->
+    [one] { $names } e un’altra
+   *[other] { $names } e altre { $count }
+}
+preinstall-install-all = Installa tutte
+preinstall-queued = In coda
+preinstall-installing = Installazione in corso…
+preinstall-progress = Installazione… { $percent }%
+preinstall-job = Installazione delle app consigliate dal sistema
+## end preinstall
+
 ## page: app page, safety card, add-ons, details, file install confirmation
 page-url-homepage = Sito web
 page-url-bug-tracker = Segnala un problema
@@ -584,6 +600,38 @@ page-addons-show-all = { $count ->
 }
 ## end page
 
+## mime: default app for file types and links, on the app page
+mime-title = App predefinita per
+mime-browser = Browser web
+mime-email = Email
+mime-pdf = Documenti PDF
+mime-documents = Documenti
+mime-images = Immagini
+mime-video = Video
+mime-audio = Audio
+mime-text = File di testo
+mime-archives = Archivi
+mime-other = Altri tipi di file
+mime-make-default = Rendi predefinita
+mime-is-default = Predefinita
+mime-saving = Salvataggio…
+mime-status-default = { $count ->
+    [one] Predefinita per questo tipo
+   *[other] Predefinita per tutti i { $count } tipi
+}
+mime-status-partial = { $set ->
+    [one] Predefinita per { $set } tipo su { $count }
+   *[other] Predefinita per { $set } tipi su { $count }
+}
+mime-status-partial-others = { $set ->
+    [one] Predefinita per { $set } tipo su { $count }; gli altri si aprono con { $apps }
+   *[other] Predefinita per { $set } tipi su { $count }; gli altri si aprono con { $apps }
+}
+mime-status-others = Si apre con { $apps }
+mime-status-none = Nessuna app predefinita
+mime-error = Impossibile cambiare l’app predefinita: { $detail }
+## end mime
+
 ## lists: Installed, Updates, Activity
 lists-scope-user = Utente
 lists-scope-system = Sistema
@@ -685,6 +733,13 @@ lists-failed = Non riuscito
 lists-cancelled = Annullato
 lists-cancelled-detail = Annullato prima del termine.
 ## end lists
+
+## sysapps: apps that ship with the operating system
+sysapps-title = Incluse nel sistema
+sysapps-source = Sistema operativo
+sysapps-updated-with-os = Aggiornata con il sistema operativo
+sysapps-launch-failed = Impossibile avviare { $name }.
+## end sysapps
 
 ## system: Permissions, Repositories, Account, Bookmarks, Curated
 system-try-again = Riprova
@@ -840,6 +895,12 @@ system-curated-show-more = { $count ->
 system-curated-article-failed = Impossibile caricare questo articolo.
 ## end system
 
+## autostart: avvio all'accesso
+autostart-title = Avvia all'accesso
+autostart-hint = Avvia l'app quando accedi al desktop
+autostart-failed = Impossibile cambiare l'avvio all'accesso di { $name }: { $error }
+## end autostart
+
 ## os: aggiornamenti del sistema operativo
 os-name-fallback = Sistema operativo
 os-class-sysext = Estensione di sistema
@@ -939,6 +1000,27 @@ os-status-interrupted = { $name } { $version }: download interrotto
 os-status-restart = { $name } { $version }: riavvio necessario
 os-status-none = Tutto è aggiornato.
 ## end os
+
+## ext: estensioni di sistema e di configurazione
+ext-title = Estensioni
+ext-refresh = Aggiorna
+ext-refreshing = Aggiornamento…
+ext-busy-tip = Un'altra modifica è in corso.
+ext-empty = Nessuna estensione installata. Le immagini delle estensioni di sistema vanno in /var/lib/extensions, quelle delle estensioni di configurazione in /var/lib/confexts.
+ext-version = Versione { $version }
+ext-source-sysupdate = Aggiornata con il sistema
+ext-source-manual = Aggiunta a mano
+ext-source-system = Parte del sistema
+ext-merged = Attiva
+ext-not-merged = Non attiva
+ext-disabled = Disattivata
+ext-error-title = Impossibile gestire le estensioni.
+ext-error-tool = { $tool } non è riuscito: { $detail }
+ext-error-denied = Non hai il permesso di modificare le estensioni.
+ext-error-exists = Impossibile spostare { $name }: esiste già un file con questo nome.
+ext-error-failed = La modifica non è riuscita: { $detail }
+ext-error-exit = La modifica non è riuscita (codice di uscita { $code }).
+## end ext
 
 ## firmware
 fw-job-install = Aggiornamento di { $name } alla { $version }
@@ -1138,3 +1220,45 @@ lists-verb-verifying = Verifica
 lists-verb-refreshed = Controllato
 lists-verb-refreshing = Controllo
 ## end firmware
+
+## reviews: valutazioni e recensioni da ODRS
+reviews-title = Recensioni
+reviews-strip-label = Valutazione
+reviews-count = { $count ->
+    [one] { $count } recensione
+   *[other] { $count } recensioni
+}
+reviews-sort-helpful = Più utili
+reviews-sort-newest = Più recenti
+reviews-none = Ancora nessuna recensione. Scrivi tu la prima.
+reviews-source = Valutazioni e recensioni arrivano dall’Open Desktop Ratings Service (odrs.gnome.org), condiviso con GNOME Software.
+reviews-by = di { $author }
+reviews-version = versione { $version }
+reviews-helpful = Utile
+reviews-not-helpful = Non utile
+reviews-report = Segnala
+reviews-remove = Elimina
+reviews-yours = La tua recensione
+reviews-voted = Hai già votato questa recensione
+reviews-working = Attendi…
+reviews-show-all = Mostra tutte le { $count } recensioni
+reviews-show-fewer = Mostra meno
+reviews-failed = Il servizio ha rifiutato la richiesta: { $detail }
+reviews-write = Scrivi una recensione
+reviews-dialog-title = Recensisci { $name }
+reviews-dialog-rating = Valutazione
+reviews-dialog-name = Nome
+reviews-dialog-name-placeholder = Mostrato con la recensione
+reviews-dialog-summary = Titolo
+reviews-dialog-summary-placeholder = Poche parole
+reviews-dialog-text = Recensione
+reviews-dialog-text-placeholder = Che cosa ne pensi di questa app?
+reviews-dialog-note = La recensione è pubblica. Viene mostrata con questo nome, la tua lingua, la tua distribuzione e la versione dell’app.
+reviews-send = Invia recensione
+reviews-sending = Invio…
+reviews-problem-stars = Scegli da 1 a 5 stelle.
+reviews-problem-name = Inserisci un nome.
+reviews-problem-short = Il titolo e la recensione devono avere almeno { $min } caratteri ciascuno.
+reviews-problem-long = Il titolo può avere fino a { $summary } caratteri e la recensione fino a { $text }.
+reviews-problem-markup = Il titolo e la recensione non possono contenere “<”.
+## end reviews

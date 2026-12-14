@@ -1,5 +1,5 @@
 //! The app page: header band with the primary tag, metadata strip, screenshot carousel, and
-//! two columns (About, What's new, Safety, Add-ons | Details, Links). The same page is the
+//! two columns (About, What's new, Safety, Add-ons, Reviews | Details, Links). The same page is the
 //! confirmation for apps opened from a `.flatpakref` or `.flatpak` file.
 
 use std::{sync::Arc, time::Duration};
@@ -12,6 +12,8 @@ use gpui::{
     ObjectFit, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
     StyledImage, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, relative,
 };
+
+mod system;
 
 use crate::{
     app::{Emporio, Page},
@@ -272,10 +274,15 @@ impl Emporio {
             Some(Load::Ready(base)) => {
                 // The offering the page shows: the one picked in the source selector.
                 let app = self.store.update(cx, |s, _| s.page_app(&base));
-                (
-                    self.app_body(&app, window, t, cx),
-                    self.uninstall_dialog(&app, window, t, cx),
-                )
+                if app.system {
+                    (self.sysapp_body(&app, window, t, cx), None)
+                } else {
+                    (
+                        self.app_body(&app, window, t, cx),
+                        self.uninstall_dialog(&app, window, t, cx)
+                            .or_else(|| self.review_dialog(&app, window, t, cx)),
+                    )
+                }
             }
         };
         div()
@@ -485,6 +492,12 @@ impl Emporio {
         left = left.child(self.safety_section(app, &info, t, cx));
         if let Some(addons) = self.addons_section(app, &info, t, cx) {
             left = left.child(addons);
+        }
+        if let Some(mime) = self.mime_section(app, t, cx) {
+            left = left.child(mime);
+        }
+        if let Some(reviews) = self.reviews_section(app, t, cx) {
+            left = left.child(reviews);
         }
         let mut aside = div().flex().flex_col().gap_4().min_w_0();
         let details = self.details(app, t, cx);
@@ -1682,6 +1695,8 @@ impl Emporio {
         if let Some(age) = self.age_cell(app, cx, t) {
             cells.push(age);
         }
+        // ODRS's rating, which arrives last of all.
+        cells.extend(self.rating_cell(app, cx, t));
         if cells.is_empty() {
             return None;
         }
@@ -2078,6 +2093,7 @@ impl Emporio {
             Some(r) if store.origin_of(r) == Origin::File => emporio_core::fl!("page-source-file"),
             Some(r) => format!("{} · {}", title_of(&r.origin), r.branch),
             None if from_file => emporio_core::fl!("page-source-file"),
+            None if app.system => emporio_core::fl!("sysapps-source"),
             None => format!("{} · {}", title_of(&app.remote), app.branch()),
         };
         let scope = match &installed {

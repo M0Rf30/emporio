@@ -30,6 +30,12 @@ finish-args:
   - --filesystem=/var/lib/flatpak:ro
   # The Permissions page writes the user's override files, as `flatpak override --user` does.
   - --filesystem=xdg-data/flatpak/overrides:create
+  # "Start at login": the user's autostart entries, as the Background portal writes them.
+  - --filesystem=xdg-config/autostart:create
+  # Default apps: the user's mimeapps.list, rewritten in place. A file grant has no `:create` (it would make a directory); a missing file is made on the host.
+  - --filesystem=xdg-config/mimeapps.list
+  # Names of the apps in ~/.local/share/applications that a default can point at.
+  - --filesystem=xdg-data/applications:ro
   # Portal permissions of installed apps (camera, background, ...).
   - --talk-name=org.freedesktop.impl.portal.PermissionStore
   # Distributor configuration: /run/host/etc/emporio/config.yaml and the files it names.

@@ -72,6 +72,11 @@ pub enum Op {
         branch: String,
         scope: Scope,
     },
+    /// `flatpak preinstall -y --system`: installs what the distributor's preinstall list wants
+    /// and the system installation lacks (see [`crate::preinstall`]), and removes what an
+    /// earlier run installed and the list no longer names. `refs` holds `id//branch` of the
+    /// apps expected to come, for display and per-app state; flatpak decides what it installs.
+    Preinstall { refs: Vec<String> },
     /// `flatpak remote-add --if-not-exists <name> <source>`: `source` is a `.flatpakrepo`
     /// URL or path.
     RemoteAdd {
@@ -217,6 +222,10 @@ impl Op {
             Op::Update { ids, scope } => ids.iter().any(|entry| {
                 let (id, branch) = split_update_id(entry);
                 key.matches(*scope, id, branch)
+            }),
+            Op::Preinstall { refs } => refs.iter().any(|entry| {
+                let (id, branch) = split_update_id(entry);
+                key.matches(Scope::System, id, branch)
             }),
             Op::RemoteAdd { .. }
             | Op::RemoteDelete { .. }
@@ -490,7 +499,17 @@ pub(crate) fn flatpak_command(args: &[String], tied: bool) -> Command {
     command_for(crate::install::sandboxed(), args, tied)
 }
 
+/// `program <args>` on the host: through `flatpak-spawn --host` inside a sandbox, started
+/// directly otherwise. Not tied to this process; the program keeps the user's locale.
+pub(crate) fn host_command(program: &str, args: &[String]) -> Command {
+    program_for(crate::install::sandboxed(), program, args, false)
+}
+
 fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
+    program_for(sandboxed, "flatpak", args, tied)
+}
+
+fn program_for(sandboxed: bool, program: &str, args: &[String], tied: bool) -> Command {
     let mut command = if sandboxed {
         let mut c = Command::new("flatpak-spawn");
         c.arg("--host");
@@ -503,10 +522,10 @@ fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
                 "--env=LANGUAGE=",
             ]);
         }
-        c.arg("flatpak");
+        c.arg(program);
         c
     } else {
-        Command::new("flatpak")
+        Command::new(program)
     };
     command.args(args);
     if tied {
@@ -614,6 +633,9 @@ fn argv(op: &Op) -> Vec<String> {
             args.extend(["--".into(), format!("{id}//{branch}")]);
             args
         }
+        // Not `--noninteractive`: that one prints nothing, and the progress is parsed from the
+        // lines `-y` leaves.
+        Op::Preinstall { .. } => vec!["preinstall".into(), "-y".into(), "--system".into()],
         Op::RemoteAdd {
             name,
             source,
@@ -990,15 +1012,32 @@ pub fn launch(id: &str, scope: Scope) -> Result<()> {
         "--".to_string(),
         id.to_string(),
     ];
-    let mut child = flatpak_command(&args, false)
+    start_detached(flatpak_command(&args, false)).map_err(|e| match e {
+        Detached::Spawn(e) => spawn_error(e),
+        Detached::Exited(stderr) => failure(&stderr),
+    })
+}
+
+/// Why [`start_detached`] gave up.
+pub(crate) enum Detached {
+    /// The program could not be started.
+    Spawn(std::io::Error),
+    /// It exited with an error within the grace period; what it wrote to stderr.
+    Exited(Vec<u8>),
+}
+
+/// Starts `command` detached from our stdio, waiting up to [`LAUNCH_GRACE`] for an early
+/// failure.
+pub(crate) fn start_detached(mut command: Command) -> Result<(), Detached> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(spawn_error)?;
+        .map_err(Detached::Spawn)?;
     let deadline = Instant::now() + LAUNCH_GRACE;
     while Instant::now() < deadline {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child.try_wait().map_err(Detached::Spawn)? {
             if status.success() {
                 return Ok(());
             }
@@ -1006,7 +1045,7 @@ pub fn launch(id: &str, scope: Scope) -> Result<()> {
             if let Some(mut pipe) = child.stderr.take() {
                 pipe.read_to_end(&mut stderr).ok();
             }
-            return Err(failure(&stderr));
+            return Err(Detached::Exited(stderr));
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -1323,6 +1362,13 @@ mod tests {
             }),
             ["update", "-y", "--user", "--", "a", "b"]
         );
+        let preinstall = Op::Preinstall {
+            refs: vec!["org.x.App//stable".into()],
+        };
+        assert_eq!(argv(&preinstall), ["preinstall", "-y", "--system"]);
+        assert!(preinstall.touches(&RefKey::new(Scope::System, "org.x.App", "stable")));
+        assert!(!preinstall.touches(&RefKey::new(Scope::System, "org.x.App", "beta")));
+        assert!(!preinstall.touches(&RefKey::new(Scope::User, "org.x.App", "stable")));
         let mut uninstall = Op::Uninstall {
             id: "org.x.App".into(),
             branch: "beta".into(),

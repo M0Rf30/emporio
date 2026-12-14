@@ -343,6 +343,9 @@ impl Emporio {
         if !st.others.is_empty() {
             body = body.child(self.components_section(st, t, cx));
         }
+        if let Some(section) = self.extensions_section(st, t, cx) {
+            body = body.child(section);
+        }
         self.page_column(class, body).into_any_element()
     }
 
