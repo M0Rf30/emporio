@@ -88,6 +88,8 @@ fn date_long(unix: i64) -> String {
 }
 
 /// `GPL-3.0+ AND LGPL-3.0+` as the headline `GPL-3.0+` and the remainder `and LGPL-3.0+`.
+/// A bare list without operators (`GPL-2.0-only MIT BSD-3-Clause`, as Kodi ships it) is
+/// read the same way, its remainder joined by commas.
 fn license_parts(license: &str) -> (String, Option<String>) {
     let license = license.trim();
     if license.starts_with("LicenseRef-proprietary") {
@@ -98,6 +100,19 @@ fn license_parts(license: &str) -> (String, Option<String>) {
             return (
                 first.trim().to_string(),
                 Some(emporio_core::fl!("page-license-and", rest = rest.trim())),
+            );
+        }
+    }
+    let mut words = license.split_whitespace();
+    let is_bare_list = !words.clone().any(|w| {
+        matches!(w.to_ascii_uppercase().as_str(), "OR" | "WITH") || w.contains(['(', ')'])
+    });
+    if is_bare_list && let Some(first) = words.next() {
+        let rest = words.collect::<Vec<_>>().join(", ");
+        if !rest.is_empty() {
+            return (
+                first.to_string(),
+                Some(emporio_core::fl!("page-license-and", rest = rest)),
             );
         }
     }
@@ -178,6 +193,7 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
         .min_w_0()
         .child(
             div()
+                .truncate()
                 .text_size(text::MICRO)
                 .font_weight(weight::STRONG)
                 .text_color(t.muted)
@@ -185,7 +201,11 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
         )
         .child(value)
         .children(sub.map(|s| {
+            // Zero width, stretched to the cell: the sub-line never widens its cell, so a
+            // long one ("and GPL-2.0-or-later, LGPL-2.1-or-later, …") cannot starve the rest.
             div()
+                .w(px(0.))
+                .min_w_full()
                 .truncate()
                 .text_size(text::XS)
                 .text_color(t.muted)
@@ -194,12 +214,16 @@ pub(crate) fn cell(label: &str, value: AnyElement, sub: Option<String>, t: &Them
 }
 
 pub(crate) fn strip_value(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+    strip_text(value, color).num()
+}
+
+/// A strip value that is words, not figures: tabular spacing would space out its letters.
+fn strip_text(value: impl Into<SharedString>, color: Rgba) -> gpui::Div {
     div()
         .truncate()
         .text_size(text::LG)
         .font_weight(weight::STRONG)
         .text_color(color)
-        .num()
         .child(value.into())
 }
 
@@ -1568,7 +1592,7 @@ impl Emporio {
                         .items_center()
                         .gap_2()
                         .child(widgets::icon(icon, 20., color))
-                        .child(strip_value(info.safety.rating.label(), color))
+                        .child(strip_text(info.safety.rating.label(), color))
                         .into_any_element(),
                     Some(sub),
                     t,
@@ -1626,7 +1650,7 @@ impl Emporio {
             let (head, rest) = license_parts(license);
             cells.push(cell(
                 &emporio_core::fl!("page-strip-license"),
-                strip_value(head, t.fg).into_any_element(),
+                strip_text(head, t.fg).into_any_element(),
                 rest,
                 t,
             ));
