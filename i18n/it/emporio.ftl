@@ -599,6 +599,8 @@ page-strip-flags = { $count ->
 }
 page-shot-prev = Schermata precedente
 page-shot-next = Schermata successiva
+page-shot-open = Mostra a grandezza piena
+page-shot-close = Chiudi
 page-about = Informazioni
 page-show-more = Mostra altro
 page-show-less = Mostra meno

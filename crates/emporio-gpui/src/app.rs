@@ -178,8 +178,10 @@ pub struct Emporio {
     /// The keyboard shortcuts dialog is open.
     pub shortcuts_open: bool,
     pub focus: FocusHandle,
-    /// Selected screenshot on the app page.
-    pub shot: usize,
+    /// The app page's screenshot strip.
+    pub shots: gpui::ScrollHandle,
+    /// The screenshot shown full size over the app page.
+    pub zoom: Option<usize>,
     pub show_runtimes: bool,
     /// Filter, sort, selection and open menus of Installed, Updates and Activity.
     pub lists: crate::lists::Lists,
@@ -280,7 +282,8 @@ impl Emporio {
             expect_query: None,
             shortcuts_open: false,
             focus,
-            shot: 0,
+            shots: gpui::ScrollHandle::new(),
+            zoom: None,
             show_runtimes: false,
             lists: crate::lists::Lists::new(cx),
             expanded: HashSet::new(),
@@ -342,7 +345,7 @@ impl Emporio {
             Page::Bookmarks => self.store.update(cx, |s, cx| s.reload_favorites(cx)),
             Page::App(id) => {
                 self.store.update(cx, |s, cx| s.open_app(id, cx));
-                self.shot = 0;
+                self.reset_shots();
             }
             _ => {}
         }
@@ -378,7 +381,7 @@ impl Emporio {
             s.reset_source(id);
             s.open_app(id, cx)
         });
-        self.shot = 0;
+        self.reset_shots();
         self.push(Page::App(id.to_string()), cx);
     }
 
@@ -389,7 +392,7 @@ impl Emporio {
             s.choose_source_of(key);
             s.open_app(&key.id, cx)
         });
-        self.shot = 0;
+        self.reset_shots();
         self.push(Page::App(key.id.clone()), cx);
     }
 
@@ -559,7 +562,9 @@ impl Emporio {
             || self.firmware_dialog_open(cx)
             || match self.page() {
                 Page::App(id) => {
-                    self.uninstall_dialog_open(id, cx) || self.review_dialog_open(id, cx)
+                    self.zoom.is_some()
+                        || self.uninstall_dialog_open(id, cx)
+                        || self.review_dialog_open(id, cx)
                 }
                 _ => false,
             }
@@ -576,7 +581,9 @@ impl Emporio {
             self.system_ui.restart_confirm = false;
             true
         } else if let Page::App(id) = self.page().clone() {
-            if self.uninstall_dialog_open(&id, cx) {
+            if self.zoom.take().is_some() {
+                true
+            } else if self.uninstall_dialog_open(&id, cx) {
                 self.close_uninstall_dialog(&id, cx);
                 true
             } else if self.review_dialog_open(&id, cx) {
@@ -788,6 +795,8 @@ impl Render for Emporio {
             .on_key_down(cx.listener(|this, ev, window, cx| {
                 if !this.dialog_open(cx) {
                     this.list_key(ev, window, cx);
+                    this.shot_key(ev, window, cx);
+                } else if this.zoom.is_some() {
                     this.shot_key(ev, window, cx);
                 }
             }))

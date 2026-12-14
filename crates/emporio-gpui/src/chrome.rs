@@ -651,27 +651,29 @@ impl Emporio {
         } else {
             search.w(px(480.))
         };
-        let back = (self.stack.len() > 1).then(|| {
-            widgets::icon_button(
-                "back",
-                "back",
-                &emporio_core::fl!("shell-back"),
-                Some(keys::BACK),
-                t,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-        });
-        // Only once Back has left a page, as in a browser without the disabled twin.
-        let forward = self.can_go_forward().then(|| {
-            widgets::icon_button(
+        // Always there, dimmed with nowhere to go, so that the search field never moves.
+        let (back_tip, forward_tip) = (
+            emporio_core::fl!("shell-back"),
+            emporio_core::fl!("shell-forward"),
+        );
+        let back = if self.stack.len() > 1 {
+            widgets::icon_button("back", "back", &back_tip, Some(keys::BACK), t)
+                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+        } else {
+            widgets::icon_button_disabled("back", "back", &back_tip, Some(keys::BACK), t)
+        };
+        let forward = if self.can_go_forward() {
+            widgets::icon_button("forward", "forward", &forward_tip, Some(keys::FORWARD), t)
+                .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
+        } else {
+            widgets::icon_button_disabled(
                 "forward",
                 "forward",
-                &emporio_core::fl!("shell-forward"),
+                &forward_tip,
                 Some(keys::FORWARD),
                 t,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
-        });
+        };
         let install = widgets::icon_button(
             "install-file",
             "file-plus",
@@ -702,8 +704,8 @@ impl Emporio {
             .h(px(metric::H_TOPBAR))
             .px(px(class.page_pad()))
             .bg(t.panel)
-            .children(back)
-            .children(forward)
+            .child(back)
+            .child(forward)
             .child(search)
             .children((class != WidthClass::Compact).then(|| div().flex_1()))
             .child(install)
