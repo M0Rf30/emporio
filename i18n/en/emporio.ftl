@@ -1005,6 +1005,7 @@ ext-error-denied = You aren't allowed to change the extensions.
 ext-error-exists = Couldn't move { $name }: a file with that name is already there.
 ext-error-failed = The change failed: { $detail }
 ext-error-exit = The change failed (exit code { $code }).
+ext-error-missing = { $tool } is not installed on this system.
 ## end ext
 
 ## firmware

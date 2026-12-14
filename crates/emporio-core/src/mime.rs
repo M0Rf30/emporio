@@ -861,10 +861,15 @@ pub fn set_default(desktop_id: &str, types: &[String]) -> Result<()> {
     set_default_in(&Layout::detect()?, desktop_id, types)
 }
 
+/// Held across the read-modify-write of the user's lists: the UI sets defaults of several
+/// groups from separate threads, and an unserialized pair would drop one of the changes.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn set_default_in(layout: &Layout, desktop_id: &str, types: &[String]) -> Result<()> {
     if !valid_desktop_id(desktop_id) || types.is_empty() || !types.iter().all(|t| valid_mime(t)) {
         return Err(Error::Parse(format!("{desktop_id}: {types:?}")));
     }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let user = layout.user_list();
     let mut targets: Vec<(PathBuf, bool)> = layout
         .desktops
@@ -1284,6 +1289,29 @@ Setting = value
             s(&["gedit.desktop"])
         );
         assert_eq!(f.defaults("x-unknown/thing"), s(&["thing.desktop"]));
+    }
+
+    #[test]
+    fn concurrent_set_default_calls_keep_both_changes() {
+        let fx = Fixture::new("concurrent", &[]);
+        let path = fx.root.join("home/.config/mimeapps.list");
+        put(&path, LIST_TEXT);
+        for round in 0..20 {
+            std::thread::scope(|scope| {
+                let layout = &fx.layout;
+                let a = scope.spawn(move || {
+                    set_default_in(layout, &format!("a{round}.desktop"), &s(&["x/a"]))
+                });
+                let b = scope.spawn(move || {
+                    set_default_in(layout, &format!("b{round}.desktop"), &s(&["x/b"]))
+                });
+                a.join().unwrap().unwrap();
+                b.join().unwrap().unwrap();
+            });
+            let f = MimeApps::parse(&fs::read_to_string(&path).unwrap());
+            assert_eq!(f.defaults("x/a")[0], format!("a{round}.desktop"));
+            assert_eq!(f.defaults("x/b")[0], format!("b{round}.desktop"));
+        }
     }
 
     #[test]

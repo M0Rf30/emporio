@@ -186,13 +186,19 @@ impl Emporio {
             );
             let locked = busy.is_some();
             let on = e.enabled != switching;
-            let (kind, file, enable) = (e.kind, file.clone(), !e.enabled);
+            let (kind, file, files, enable) = (e.kind, file.clone(), e.files.clone(), !e.enabled);
             row = row.opacity(if switching { 0.6 } else { 1.0 }).child(
                 widgets::switch(("ext-switch", ix), on, t).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if !locked {
                             this.store.update(cx, |s, cx| {
-                                s.set_extension_enabled(kind, file.clone(), enable, cx)
+                                s.set_extension_enabled(
+                                    kind,
+                                    file.clone(),
+                                    files.clone(),
+                                    enable,
+                                    cx,
+                                )
                             });
                         }
                     },

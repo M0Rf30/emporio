@@ -48,6 +48,9 @@ pub struct Reviews {
     ratings: HashMap<String, Load<Option<Histogram>>>,
     list: HashMap<String, Load<Arc<Vec<Review>>>>,
     failed_at: HashMap<String, Instant>,
+    /// The newest fetch of each app's list: an answer of an older one (asked before a vote,
+    /// a removal or a new review) would overwrite the fresher list, so it is dropped.
+    list_gen: HashMap<String, u64>,
     /// Reviews with a vote, report or removal on its way.
     pending: HashSet<i64>,
     /// What went wrong with the last of those, for the section.
@@ -64,6 +67,7 @@ impl Default for Reviews {
             ratings: HashMap::new(),
             list: HashMap::new(),
             failed_at: HashMap::new(),
+            list_gen: HashMap::new(),
             pending: HashSet::new(),
             notice: None,
             dialog: None,
@@ -73,6 +77,13 @@ impl Default for Reviews {
 }
 
 impl Reviews {
+    /// Starts a new generation of `id`'s list; the answers of the earlier ones are stale.
+    fn next_gen(&mut self, id: &str) -> u64 {
+        let gen_ = self.list_gen.entry(id.to_string()).or_insert(0);
+        *gen_ += 1;
+        *gen_
+    }
+
     fn retry(&self, key: &str) -> bool {
         self.failed_at
             .get(key)
@@ -145,6 +156,7 @@ impl Store {
             return state.clone();
         }
         self.reviews.list.insert(id.to_string(), Load::Loading);
+        let generation = self.reviews.next_gen(id);
         let odrs = self.reviews.odrs.clone();
         let (id, version) = (id.to_string(), version.to_string());
         cx.spawn(async move |this, cx| {
@@ -154,6 +166,9 @@ impl Store {
                 .spawn(async move { odrs.reviews(&asked.0, &asked.1) })
                 .await;
             this.update(cx, |s, cx| {
+                if s.reviews.list_gen.get(&id) != Some(&generation) {
+                    return;
+                }
                 let state = match loaded {
                     Ok(list) => Load::Ready(Arc::new(list)),
                     Err(e) => {
@@ -214,6 +229,12 @@ impl Store {
 
     /// Shows what ODRS accepted: the vote counted, or the review gone.
     fn review_acted(&mut self, id: &str, review: &Review, vote: Option<Vote>) {
+        // A fetch still running was asked before this and would undo it: forget it, and drop
+        // a list that was only loading so that it is asked again.
+        self.reviews.next_gen(id);
+        if matches!(self.reviews.list.get(id), Some(Load::Loading)) {
+            self.reviews.list.remove(id);
+        }
         if let Some(Load::Ready(list)) = self.reviews.list.get_mut(id) {
             let mut reviews = (**list).clone();
             match vote {
@@ -271,6 +292,7 @@ impl Store {
                         // The list is fetched again with the new review in it, and the
                         // cached histogram, which has a day's delay, counts it already.
                         s.reviews.list.remove(&id);
+                        s.reviews.next_gen(&id);
                         let h = match s.reviews.ratings.get(&id) {
                             Some(Load::Ready(Some(h))) => *h,
                             _ => Histogram::default(),

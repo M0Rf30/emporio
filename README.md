@@ -17,10 +17,11 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
 - Ratings and reviews from the [Open Desktop Ratings Service](https://odrs.gnome.org) that GNOME
   Software uses: the average rating next to the app's facts, the reviews with a histogram,
   voting on and reporting them, and writing your own. Opening an app page asks odrs.gnome.org
-  for its reviews with the app's id and version, your language, your distribution's name and
-  the anonymous user hash GNOME Software uses too (a hash of this computer's machine id and
-  your user name, from which neither can be recovered), so your votes and your review count
-  once across both; ODRS sees your IP address as any server does. The ratings of all apps
+  for its reviews with the app's id and version, your language and your distribution's name,
+  and nothing that identifies you; ODRS sees your IP address as any server does. Only when
+  you send, vote on, report or remove a review, the anonymous user hash GNOME Software uses
+  too is sent (a hash of this computer's machine id and your user name, from which neither
+  can be recovered), so your votes and your review count once across both. The ratings of all apps
   are downloaded once, with no identity, and kept for a few days. A review is sent only when
   you press Send. Without a connection the rating and the reviews are left out.
 - An app offered by several remotes, branches or installations keeps every source: the page

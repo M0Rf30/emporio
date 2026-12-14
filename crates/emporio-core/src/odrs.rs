@@ -3,13 +3,17 @@
 //!
 //! - `GET /ratings`: every app's star histogram in one JSON object, cached on disk and kept
 //!   until [`RATINGS_TTL`] has passed;
-//! - `POST /fetch`: the reviews of one app, personalised by `user_hash`;
+//! - `POST /fetch`: the reviews of one app, anonymous: it is sent without `user_hash`;
 //! - `POST /submit`, `/upvote`, `/downvote`, `/report` and `/remove`.
 //!
 //! `user_hash` is GNOME Software's: the SHA-1 of `gnome-software[<user name>:<machine-id>]`, so
 //! the votes and the review made here and there count as one person's. It identifies the
 //! account on this machine to ODRS and nothing else; neither the user name nor the machine id
-//! can be recovered from it. Every call blocks.
+//! can be recovered from it. It is sent only when the user submits, votes, reports or removes
+//! something (a vote needs the per-app key ODRS derives for a hash, which only a request that
+//! carries it returns, so that one action asks once for it first). Reading reviews sends none;
+//! the user's own review is found by comparing the reviewers' hashes ODRS lists with the local
+//! one. Every call blocks.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -156,14 +160,14 @@ pub struct Review {
     /// This user already voted on it or reported it.
     pub voted: bool,
     reviewer: Option<String>,
-    /// What ODRS wants to see with a vote or a removal.
-    skey: Option<String>,
+    /// This computer has a user hash, so votes and removals can be signed.
+    actionable: bool,
 }
 
 impl Review {
     /// Whether the user can vote, report or remove it.
     pub fn actionable(&self) -> bool {
-        self.skey.is_some()
+        self.actionable
     }
 }
 
@@ -200,7 +204,8 @@ fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The reviews in an answer of `/fetch`, one per reviewer. `me` is the asker's `user_hash`.
+/// The reviews in an answer of `/fetch`, one per reviewer. `me` is this computer's `user_hash`, only compared with the
+/// reviewers', never sent.
 /// An app without reviews is answered with one placeholder entry that only carries the
 /// asker's key; it has no `review_id` and is dropped.
 fn parse_reviews(json: &[u8], me: Option<&str>) -> Result<Vec<Review>> {
@@ -238,7 +243,7 @@ fn parse_reviews(json: &[u8], me: Option<&str>) -> Result<Vec<Review>> {
             mine: me == Some(reviewer.as_str()),
             voted: r.vote_id.is_some(),
             reviewer: Some(reviewer),
-            skey: non_empty(r.user_skey),
+            actionable: me.is_some(),
         });
     }
     Ok(reviews)
@@ -525,12 +530,11 @@ impl Odrs {
         Ok(table)
     }
 
-    /// The reviews of an app, most helpful first (ODRS's own ranking for this reader, who is
-    /// told by `user_hash`). `version` is the app's current version.
+    /// The reviews of an app, most helpful first (ODRS's own ranking for an anonymous reader). `version` is the app's current version.
     pub fn reviews(&self, id: &str, version: &str) -> Result<Vec<Review>> {
         let who = self.who();
         let id = id.strip_suffix(".desktop").unwrap_or(id);
-        let mut request = json!({
+        let request = json!({
             "app_id": id,
             "locale": who.locale,
             "distro": who.distro,
@@ -538,22 +542,41 @@ impl Odrs {
             "limit": FETCH_LIMIT,
             "compat_ids": [format!("{id}.desktop")],
         });
-        if let Some(hash) = &who.user_hash {
-            request["user_hash"] = json!(hash);
-        }
+        let body = self.fetch(&request)?;
+        parse_reviews(&body, who.user_hash.as_deref())
+    }
+
+    fn fetch(&self, request: &Value) -> Result<Vec<u8>> {
         let mut resp = self
             .agent
             .post(&format!("{BASE}/fetch"))
-            .send_json(&request)
+            .send_json(request)
             .map_err(http_error)?;
         check_status(&mut resp)?;
-        let body = resp
-            .body_mut()
+        resp.body_mut()
             .with_config()
             .limit(MAX_REVIEWS_BYTES)
             .read_to_vec()
-            .map_err(http_error)?;
-        parse_reviews(&body, who.user_hash.as_deref())
+            .map_err(http_error)
+    }
+
+    /// The key ODRS derives for this user and `app_id`, which a vote or removal must show.
+    /// Only an answer to a request carrying the hash has it.
+    fn skey(&self, hash: &str, app_id: &str) -> Result<String> {
+        let body = self.fetch(&json!({
+            "app_id": app_id,
+            "locale": self.who().locale,
+            "distro": self.who().distro,
+            "version": "unknown",
+            "limit": 1,
+            "user_hash": hash,
+        }))?;
+        let items: Vec<ReviewJson> = serde_json::from_slice(&body)
+            .map_err(|e| Error::Parse(format!("ODRS reviews: {e}")))?;
+        items
+            .into_iter()
+            .find_map(|r| non_empty(r.user_skey))
+            .ok_or_else(|| Error::Http("ODRS gave no key for this review".into()))
     }
 
     /// Publishes a review. The server refuses a second review of an app by the same user.
@@ -598,10 +621,7 @@ impl Odrs {
     /// The body that names a review in a vote or removal.
     fn about(&self, review: &Review) -> Result<Value> {
         let hash = self.signed_in()?;
-        let skey = review
-            .skey
-            .as_deref()
-            .ok_or_else(|| Error::Http("ODRS gave no key for this review".into()))?;
+        let skey = self.skey(hash, &review.app_id)?;
         Ok(json!({
             "user_hash": hash,
             "user_skey": skey,
@@ -717,7 +737,7 @@ mod tests {
         assert!(
             reviews
                 .iter()
-                .all(|r| !r.mine && !r.voted && r.actionable())
+                .all(|r| !r.mine && !r.voted && !r.actionable())
         );
         // Without a key there is nothing to vote with.
         let json = br#"[{"review_id": 1, "user_hash": "h", "summary": "ok", "rating": 100}]"#;

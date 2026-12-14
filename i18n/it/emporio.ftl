@@ -1020,6 +1020,7 @@ ext-error-denied = Non hai il permesso di modificare le estensioni.
 ext-error-exists = Impossibile spostare { $name }: esiste già un file con questo nome.
 ext-error-failed = La modifica non è riuscita: { $detail }
 ext-error-exit = La modifica non è riuscita (codice di uscita { $code }).
+ext-error-missing = { $tool } non è installato su questo sistema.
 ## end ext
 
 ## firmware

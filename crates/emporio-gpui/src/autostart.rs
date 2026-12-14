@@ -1,7 +1,7 @@
 //! The "Start at login" switch of an app's Permissions page (see [`emporio_core::autostart`]).
 //! Reads and writes run on the background executor.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use emporio_core::{InstalledRef, autostart};
 use gpui::{AnyElement, Context, IntoElement, SharedString, StatefulInteractiveElement};
@@ -18,6 +18,8 @@ use crate::{
 #[derive(Default)]
 pub struct State {
     apps: HashMap<String, Load<bool>>,
+    /// Apps whose write is running: a second toggle would race it for the same files.
+    writing: HashSet<String>,
 }
 
 impl Store {
@@ -50,6 +52,9 @@ impl Store {
     /// Turns "start at login" of the installed app `r` on or off.
     fn set_autostart(&mut self, r: InstalledRef, on: bool, cx: &mut Context<Self>) {
         let id = r.id.clone();
+        if !self.perms.autostart.writing.insert(id.clone()) {
+            return;
+        }
         self.perms
             .autostart
             .apps
@@ -60,6 +65,7 @@ impl Store {
                 .spawn(async move { autostart::set_enabled(&r, on) })
                 .await;
             this.update(cx, |s, cx| {
+                s.perms.autostart.writing.remove(&id);
                 if let Err(e) = written {
                     s.notice = Some(emporio_core::fl!(
                         "autostart-failed",

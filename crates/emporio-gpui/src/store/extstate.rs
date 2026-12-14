@@ -66,6 +66,7 @@ impl Store {
         &mut self,
         kind: Kind,
         file: String,
+        files: Vec<String>,
         enable: bool,
         cx: &mut Context<Self>,
     ) {
@@ -75,7 +76,7 @@ impl Store {
         };
         self.change_extensions(
             busy,
-            move || extensions::set_enabled(kind, &file, enable),
+            move || extensions::set_enabled(kind, &files, enable),
             cx,
         );
     }

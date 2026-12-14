@@ -15,6 +15,10 @@ use crate::{InstalledRef, Result};
 
 const GROUP: &str = "Desktop Entry";
 
+/// Set on the files emporio writes, to tell them from the user's own entries: only those are
+/// ours to delete.
+const CREATED_KEY: &str = "X-Emporio-Created";
+
 /// Where autostart entries live: the user's directory and the system ones, in precedence order.
 #[derive(Clone, Debug)]
 pub struct Dirs {
@@ -149,6 +153,7 @@ fn entry_text(id: &str, name: &str, command: Option<&str>, hidden: bool) -> Stri
         keys.push(("Exec".to_string(), exec));
     }
     keys.push(("X-Flatpak".to_string(), id.to_string()));
+    keys.push((CREATED_KEY.to_string(), "true".to_string()));
     KeyFile {
         groups: vec![(GROUP.to_string(), keys)],
     }
@@ -164,10 +169,32 @@ fn write_user(dirs: &Dirs, file: &str, text: &str) -> io::Result<()> {
     fs::rename(&tmp, dirs.user.join(file))
 }
 
+/// Whether the user's `file` was written by emporio.
+fn created_by_us(dirs: &Dirs, file: &str) -> bool {
+    fs::read_to_string(dirs.user.join(file))
+        .is_ok_and(|t| KeyFile::parse(&t).get(GROUP, CREATED_KEY) == Some("true"))
+}
+
+/// Marks the user's own `file` `Hidden=true`, keeping everything else in it.
+fn hide_in_place(dirs: &Dirs, file: &str) -> io::Result<()> {
+    let mut keyfile = KeyFile::parse(&fs::read_to_string(dirs.user.join(file))?);
+    match keyfile.groups.iter_mut().find(|(g, _)| g == GROUP) {
+        Some((_, keys)) => match keys.iter_mut().find(|(k, _)| k == "Hidden") {
+            Some((_, v)) => *v = "true".to_string(),
+            None => keys.push(("Hidden".to_string(), "true".to_string())),
+        },
+        None => keyfile.groups.push((
+            GROUP.to_string(),
+            vec![("Hidden".to_string(), "true".to_string())],
+        )),
+    }
+    write_user(dirs, file, &keyfile.serialize())
+}
+
 /// Makes `id` start at login (`enabled`) or not. Enabling writes `<id>.desktop`; disabling
-/// removes the user's entries for the app, and hides each system one with a same-named
-/// `Hidden=true` entry, which is also how an entry the user's list has over a system one
-/// is turned off.
+/// removes the entries emporio wrote, hides the user's own ones with `Hidden=true` in place,
+/// and hides each system one with a same-named `Hidden=true` entry, which is also how an entry
+/// the user's list has over a system one is turned off.
 pub fn set_enabled_in(
     dirs: &Dirs,
     id: &str,
@@ -189,6 +216,8 @@ pub fn set_enabled_in(
     for file in files {
         if system_entry(dirs, &file).is_some() {
             write_user(dirs, &file, &entry_text(id, name, command, true))?;
+        } else if !created_by_us(dirs, &file) {
+            hide_in_place(dirs, &file)?;
         } else {
             match fs::remove_file(dirs.user.join(&file)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -310,7 +339,11 @@ mod tests {
         assert!(is_enabled_in(&d, ID));
         assert!(!is_enabled_in(&d, "org.example.Other"));
         set_enabled_in(&d, ID, "Example", None, false).unwrap();
-        assert!(!d.user.join("portal-made.desktop").exists());
+        // Not written by emporio: kept, hidden in place.
+        let text = fs::read_to_string(d.user.join("portal-made.desktop")).unwrap();
+        let kf = KeyFile::parse(&text);
+        assert_eq!(kf.get(GROUP, "Hidden"), Some("true"));
+        assert_eq!(kf.get(GROUP, "Exec"), Some("x"));
         assert!(!is_enabled_in(&d, ID));
     }
 

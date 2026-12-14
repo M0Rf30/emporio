@@ -113,6 +113,10 @@ pub struct Extension {
     /// that holds it: the thing a switch moves. `None` for an image elsewhere (`/usr/lib`,
     /// `/etc`, `/run`), which is not ours to move.
     pub file: Option<String>,
+    /// Every entry a switch moves together: a `foo.raw` symlink and the `foo_1.2.raw` it points
+    /// at, so that neither is left behind active or dangling. Contains `file`; empty when
+    /// `file` is `None`.
+    pub files: Vec<String>,
 }
 
 /// Who put an extension there.
@@ -196,29 +200,35 @@ fn read_kind(kind: Kind) -> Result<Option<Vec<Extension>>, String> {
     Ok(Some(extensions))
 }
 
-/// Switches a manually added extension: moves `file` between the directory systemd searches
-/// and the disabled one, then refreshes, as one privileged command.
-pub fn set_enabled(kind: Kind, file: &str, enable: bool) -> Result<(), String> {
+/// Switches a manually added extension: moves `files` (see [`Extension::files`]) between the
+/// directory systemd searches and the disabled one, then refreshes, as one privileged command.
+pub fn set_enabled(kind: Kind, files: &[String], enable: bool) -> Result<(), String> {
     let (from, to) = if enable {
         (kind.disabled_dir(), kind.dir())
     } else {
         (kind.dir(), kind.disabled_dir())
     };
+    let mut args = vec![from, to, kind.tool()];
+    args.extend(files.iter().map(String::as_str));
     privileged(
-        // $1 source, $2 destination, $3 tool. Refusing to overwrite is the script's, so that
-        // the check and the move are one step as root.
-        r#"mkdir -p -- "${2%/*}" || exit
-if [ -e "$2" ] || [ -L "$2" ]; then exit 70; fi
-mv -- "$1" "$2" || exit
-exec "$3" refresh"#,
-        &[
-            &format!("{from}/{file}"),
-            &format!("{to}/{file}"),
-            kind.tool(),
-        ],
+        // $1 source dir, $2 destination dir, $3 tool, then the entries. Refusing to overwrite
+        // is the script's, so that the check and the moves are one step as root, and nothing
+        // is moved when the tool is missing. Entries move together, in the given order; links
+        // are relative, so they stay valid as long as their target moves too.
+        r#"from=$1 to=$2 tool=$3; shift 3
+command -v "$tool" >/dev/null 2>&1 || exit 71
+mkdir -p -- "$to" || exit
+for f; do if [ -e "$to/$f" ] || [ -L "$to/$f" ]; then exit 70; fi; done
+for f; do mv -- "$from/$f" "$to/$f" || exit; done
+exec "$tool" refresh"#,
+        &args,
     )
     .map_err(|e| match e {
-        Failure::Exit(EXISTS, _) => crate::fl!("ext-error-exists", name = file),
+        Failure::Exit(EXISTS, _) => crate::fl!(
+            "ext-error-exists",
+            name = files.first().map(String::as_str).unwrap_or_default()
+        ),
+        Failure::Exit(MISSING_TOOL, _) => crate::fl!("ext-error-missing", tool = kind.tool()),
         other => other.describe(),
     })
 }
@@ -226,10 +236,13 @@ exec "$3" refresh"#,
 /// Unmerges and merges both kinds again, for images changed by hand.
 pub fn refresh() -> Result<(), String> {
     privileged(
-        r#"rc=0; for t in "$@"; do "$t" refresh || rc=$?; done; exit $rc"#,
+        r#"ran=0; for t in "$@"; do command -v "$t" >/dev/null 2>&1 || continue; ran=1; "$t" refresh || exit $?; done; [ $ran -eq 1 ] || exit 71"#,
         &[Kind::Sysext.tool(), Kind::Confext.tool()],
     )
-    .map_err(|e| e.describe())
+    .map_err(|e| match e {
+        Failure::Exit(MISSING_TOOL, _) => crate::fl!("ext-error-missing", tool = Kind::Sysext.tool()),
+        other => other.describe(),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -328,6 +341,7 @@ fn build(
     let mut out: Vec<Extension> = groups
         .into_iter()
         .map(|(path, names)| {
+            let names_all = names.clone();
             let is_merged = names.iter().any(|n| merged.contains(n));
             let name = names
                 .into_iter()
@@ -342,9 +356,11 @@ fn build(
                 .to_owned();
             let (title, version) = title_version(&name, &file_stem);
             let (title, version) = (title.to_owned(), version.map(str::to_owned));
-            let file = (!is_system_path(&path))
-                .then(|| managed.iter().find(|f| stem(f) == name).cloned())
-                .flatten();
+            let (file, files) = if is_system_path(&path) {
+                (None, Vec::new())
+            } else {
+                movable_group(kind, &path, &names_all, managed)
+            };
             Extension {
                 kind,
                 title,
@@ -354,25 +370,74 @@ fn build(
                 merged: is_merged,
                 enabled: true,
                 file,
+                files,
             }
         })
         .collect();
+    // A parked symlink and its target are listed separately (nothing resolves them any more);
+    // versions of one name go back together so that a link is never restored dangling.
+    let mut parked: Vec<(&str, Vec<&String>)> = Vec::new();
     for file in disabled {
-        let name = stem(file);
-        let (title, version) = split_version(name);
+        let title = split_version(stem(file)).0;
+        match parked.iter_mut().find(|(t, _)| *t == title) {
+            Some((_, files)) => files.push(file),
+            None => parked.push((title, vec![file])),
+        }
+    }
+    for (title, files) in parked {
+        let name = files
+            .iter()
+            .map(|f| stem(f))
+            .min_by_key(|n| n.len())
+            .unwrap_or_default();
+        let version = files.iter().find_map(|f| split_version(stem(f)).1);
+        let key = files.iter().find(|f| stem(f) == name).unwrap_or(&files[0]);
         out.push(Extension {
             kind,
             name: name.to_owned(),
             title: title.to_owned(),
             version: version.map(str::to_owned),
-            path: format!("{}/{file}", kind.disabled_dir()),
+            path: format!("{}/{key}", kind.disabled_dir()),
             merged: false,
             enabled: false,
-            file: Some(file.clone()),
+            file: Some((*key).clone()),
+            files: files.iter().map(|f| (*f).clone()).collect(),
         });
     }
     out.sort_by_cached_key(|e| (e.kind, e.title.to_lowercase(), e.name.clone()));
     out
+}
+
+/// The entry a switch is keyed by and every entry it moves, for an image resolving to `path`
+/// and known as `names`; `(None, [])` when it is not ours to move: a symlink in the managed
+/// directory whose target lives elsewhere would stay active after its link is moved away.
+fn movable_group(
+    kind: Kind,
+    path: &str,
+    names: &[String],
+    managed: &[String],
+) -> (Option<String>, Vec<String>) {
+    let mut files: Vec<String> = managed
+        .iter()
+        .filter(|f| names.iter().any(|n| n == stem(f)))
+        .cloned()
+        .collect();
+    let Some((parent, base)) = path.rsplit_once('/') else {
+        return (None, Vec::new());
+    };
+    let target_here = parent.ends_with(kind.dir()) && managed.iter().any(|f| f == base);
+    if target_here && !files.iter().any(|f| f == base) {
+        files.push(base.to_owned());
+    }
+    let Some(key) = files.first().cloned() else {
+        return (None, Vec::new());
+    };
+    // A link was found but its target is not in the directory: moving the link alone would
+    // not stop the image.
+    if !target_here {
+        return (None, Vec::new());
+    }
+    (Some(key), files)
 }
 
 /// `VERSION_ID` of a directory image's `extension-release.<name>`, the kind's own key first.
@@ -498,6 +563,9 @@ impl Failure {
 
 /// Exit code the move script uses for "destination exists".
 const EXISTS: i32 = 70;
+/// Exit code the scripts use for "the systemd tool is not installed": `sh` itself would say 127,
+/// which is also what `pkexec` says when it is denied.
+const MISSING_TOOL: i32 = 71;
 
 /// Runs `sh -c script sh args…` as root on the host: `run0`, else `pkexec`.
 fn privileged(script: &str, args: &[&str]) -> Result<(), Failure> {
@@ -568,6 +636,45 @@ mod tests {
         );
         assert!(!dir.merged);
         assert_eq!(dir.file.as_deref(), Some("dirext"));
+    }
+
+    #[test]
+    fn a_symlink_moves_with_its_target_in_the_managed_directory() {
+        let ext = build(
+            Kind::Sysext,
+            parse_list(LIST).unwrap(),
+            &[],
+            &names(&["dirext", "foo.raw", "foo_1.2.raw", "other.raw"]),
+            &[],
+        );
+        assert_eq!(ext[1].files, names(&["foo.raw", "foo_1.2.raw"]));
+        assert_eq!(ext[0].files, names(&["dirext"]));
+    }
+
+    #[test]
+    fn a_symlink_to_elsewhere_is_not_toggleable() {
+        let list = parse_list(
+            r#"[{"name":"foo","type":"raw","path":"/opt/images/foo_1.2.raw","time":1}]"#,
+        )
+        .unwrap();
+        let ext = build(Kind::Sysext, list, &[], &names(&["foo.raw"]), &[]);
+        assert_eq!(ext[0].file, None);
+        assert!(ext[0].files.is_empty());
+        assert_eq!(ext[0].source(&[]), Source::System);
+    }
+
+    #[test]
+    fn parked_versions_of_a_name_come_back_together() {
+        let ext = build(
+            Kind::Sysext,
+            Vec::new(),
+            &[],
+            &[],
+            &names(&["foo.raw", "foo_1.2.raw"]),
+        );
+        assert_eq!(ext.len(), 1);
+        assert_eq!(ext[0].files, names(&["foo.raw", "foo_1.2.raw"]));
+        assert_eq!(ext[0].file.as_deref(), Some("foo.raw"));
     }
 
     #[test]
