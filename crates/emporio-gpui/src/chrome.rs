@@ -86,7 +86,9 @@ impl Emporio {
             .installed
             .iter()
             .filter(|r| r.kind == RefKind::App)
-            .count();
+            .count()
+            // The OS apps the Installed page lists too, so the badge matches its header.
+            + store.system_apps().count();
         let updates = store.updates.len();
         let active = store.jobs.iter().filter(|j| j.active()).count();
         let count = |n: usize| (n > 0).then_some(n);

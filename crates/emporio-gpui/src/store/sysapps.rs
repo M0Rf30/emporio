@@ -49,6 +49,7 @@ impl Store {
                     .collect();
                 s.sysapps.apps = apps.into_iter().map(Arc::new).collect();
                 s.lists_rev += 1;
+                s.resolve_failed_apps();
                 cx.notify();
             })
             .ok();

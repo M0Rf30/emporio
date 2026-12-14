@@ -865,6 +865,7 @@ impl Store {
         self.categories = self.visible_categories();
         self.catalog_loading = false;
         self.lists_rev += 1;
+        self.resolve_failed_apps();
         self.refresh_local(cx);
         cx.notify();
     }
@@ -903,6 +904,7 @@ impl Store {
                 if s.local_generation == generation {
                     s.local = local;
                     s.lists_rev += 1;
+                    s.resolve_failed_apps();
                     cx.notify();
                 }
             })
@@ -1187,7 +1189,12 @@ impl Store {
                     Err(_) if s.refs.contains_key(&key) => {
                         Load::Ready(Arc::new(s.refs[&key].info.to_app()))
                     }
-                    Err(e) => Load::Failed(e.to_string()),
+                    // Another remote, an installed deploy or the OS lists it: the catalogs
+                    // may have finished loading while Flathub answered.
+                    Err(e) => match s.known_app(&key) {
+                        Some(app) => Load::Ready(Arc::new(app.clone())),
+                        None => Load::Failed(e.to_string()),
+                    },
                 };
                 s.apps.insert(key, state);
                 cx.notify();
@@ -1195,6 +1202,24 @@ impl Store {
             .ok();
         })
         .detach();
+    }
+
+    /// Turns pages that failed to load, typically an id Flathub does not have opened before
+    /// the catalogs of the other remotes, the installed deploys or the OS apps were read,
+    /// into the app those now describe. Called whenever one of those finishes loading.
+    pub(super) fn resolve_failed_apps(&mut self) {
+        let failed: Vec<String> = self
+            .apps
+            .iter()
+            .filter(|(_, load)| matches!(load, Load::Failed(_)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in failed {
+            if let Some(app) = self.known_app(&id) {
+                let app = Arc::new(app.clone());
+                self.apps.insert(id, Load::Ready(app));
+            }
+        }
     }
 
     /// Reads a flatpakref (downloading it when remote) or a `.flatpak` bundle file and makes
