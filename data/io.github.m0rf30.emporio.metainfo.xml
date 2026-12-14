@@ -78,6 +78,19 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.1" date="2026-12-14">
+      <description>
+        <p>New: opening or dropping a .flatpakrepo file or link fills in the Add repository form.</p>
+        <p>Fixed:</p>
+        <ul>
+          <li>Making an app the default for several kinds of files in quick succession no longer loses some of the changes.</li>
+          <li>Switching off a system extension installed as a versioned image with a link now really switches it off.</li>
+          <li>Reading reviews no longer sends your anonymous ODRS identifier; it is sent only when you write, vote on or remove a review.</li>
+          <li>Turning off "Start at login" hides login entries you wrote yourself instead of deleting them.</li>
+          <li>A missing systemd-sysext is reported as such, not as a denied password prompt.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-14">
       <description>
         <p>New:</p>
