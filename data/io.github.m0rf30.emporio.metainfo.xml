@@ -78,6 +78,16 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.11.0" date="2026-12-14">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Click a screenshot to see it full size; arrows, Left and Right move through the others, Escape closes it.</li>
+          <li>The screenshot strip scrolls sideways with a touchpad swipe, its arrows or Left and Right; captions show on hover.</li>
+          <li>Back and Forward stay in the top bar, dimmed when there is nowhere to go, so the search field no longer moves.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-12-14">
       <description>
         <p>New:</p>
