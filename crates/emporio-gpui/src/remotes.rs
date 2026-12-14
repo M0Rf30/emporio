@@ -3,7 +3,9 @@
 //! queue as a `flatpak remote-*` command, so the system installation asks polkit as usual.
 
 use emporio_core::{
-    Remote, Scope, fwupd,
+    Remote, Scope,
+    flatpakref::Source,
+    fwupd,
     transaction::{FLATHUB_REPO, Op, remote_name_from_source, valid_remote_name},
 };
 use gpui::{
@@ -12,7 +14,7 @@ use gpui::{
 };
 
 use crate::{
-    app::Emporio,
+    app::{Emporio, Page},
     input,
     perms::{setting_row, settings_group, settings_scroll, settings_skeleton},
     system::when,
@@ -57,7 +59,33 @@ pub fn is_flathub_url(url: &str) -> bool {
     url.contains("dl.flathub.org")
 }
 
+/// Whether an opened file or link is a `.flatpakrepo` (`application/vnd.flatpak.repo`),
+/// which adds a repository rather than showing an app.
+pub fn is_repo_file(source: &Source) -> bool {
+    let name = match source {
+        Source::Path(path) => path.to_string_lossy(),
+        Source::Url(url) => url.split(['?', '#']).next().unwrap_or(url).into(),
+    };
+    name.to_ascii_lowercase().ends_with(".flatpakrepo")
+}
+
 impl Emporio {
+    /// Shows the Repositories page with `source` filled in as the address and the name it
+    /// suggests, so the user picks the installation and presses Add: a repository decides
+    /// what gets installed and signed, so opening the file alone never adds it.
+    pub fn open_repo_file(&mut self, source: Source, cx: &mut Context<Self>) {
+        let address = match source {
+            Source::Path(path) => path.to_string_lossy().into_owned(),
+            Source::Url(url) => url,
+        };
+        let name = remote_name_from_source(&address).unwrap_or_default();
+        self.remote_source
+            .update(cx, |s, cx| s.emplace(&address, cx));
+        self.remote_name.update(cx, |s, cx| s.emplace(&name, cx));
+        self.clear_search(cx);
+        self.navigate(Page::Remotes, cx);
+    }
+
     pub fn render_remotes(
         &mut self,
         window: &Window,
@@ -546,4 +574,26 @@ fn group(scope: Scope, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
         rows
     };
     settings_group(&scope_title(scope), None, rows, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_files_are_told_from_refs_and_bundles() {
+        let path = |p: &str| Source::Path(p.into());
+        let url = |u: &str| Source::Url(u.into());
+        assert!(is_repo_file(&path("/home/u/Scaricati/m0rf30.flatpakrepo")));
+        assert!(is_repo_file(&path("/run/user/1000/doc/abcd/X.FLATPAKREPO")));
+        assert!(is_repo_file(&url(
+            "https://m0rf30.github.io/flatpak/m0rf30.flatpakrepo"
+        )));
+        assert!(is_repo_file(&url("https://x.org/r.flatpakrepo?ref=1#top")));
+        assert!(!is_repo_file(&path("/tmp/app.flatpakref")));
+        assert!(!is_repo_file(&path("/tmp/app.flatpak")));
+        assert!(!is_repo_file(&url(
+            "https://x.org/a.flatpakref?r=.flatpakrepo"
+        )));
+    }
 }

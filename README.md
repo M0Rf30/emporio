@@ -46,7 +46,8 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
 - A "Start at login" switch for each installed app, which also recognises apps that already
   asked to start at login themselves.
 - Manage repositories: add one from a `.flatpakrepo` (or Flathub in one click), switch
-  remotes off and on, remove them.
+  remotes off and on, remove them. Opening a `.flatpakrepo` file or link fills in the form,
+  and you choose the installation and press Add.
 - Install, update and remove through a queue with progress; Activity keeps the session's
   history, with Retry for failed jobs; launch installed apps.
 - Follows the system's light or dark preference, live. With the Settings portal of

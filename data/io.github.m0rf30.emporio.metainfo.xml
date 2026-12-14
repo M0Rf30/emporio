@@ -58,6 +58,8 @@
   </branding>
   <provides>
     <mediatype>application/vnd.flatpak.ref</mediatype>
+    <mediatype>application/vnd.flatpak.repo</mediatype>
+    <mediatype>application/vnd.flatpak</mediatype>
     <mediatype>application/vnd.ms-cab-compressed</mediatype>
     <mediatype>x-scheme-handler/flatpak+https</mediatype>
     <mediatype>x-scheme-handler/appstream</mediatype>

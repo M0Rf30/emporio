@@ -267,7 +267,7 @@ impl Emporio {
         cx.notify();
     }
 
-    fn clear_search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
         if !self.search.read(cx).as_str().is_empty() {
             self.search.update(cx, |s, cx| s.emplace("", cx));
         }
@@ -346,6 +346,7 @@ impl Emporio {
                 self.store
                     .update(cx, |s, cx| s.inspect_firmware_file(path, cx));
             }
+            source if crate::remotes::is_repo_file(&source) => self.open_repo_file(source, cx),
             source => self.open_flatpakref(source, cx),
         }
     }
@@ -384,12 +385,15 @@ impl Emporio {
         .detach();
     }
 
-    /// Opens the first dropped `.flatpakref`, `.flatpak` or firmware `.cab` file.
+    /// Opens the first dropped `.flatpakref`, `.flatpakrepo`, `.flatpak` or firmware `.cab`
+    /// file.
     fn open_dropped(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
         let file = dropped.paths().iter().find(|p| {
             crate::firmware::is_firmware_file(p)
                 || p.extension().is_some_and(|e| {
-                    e.eq_ignore_ascii_case("flatpakref") || e.eq_ignore_ascii_case("flatpak")
+                    ["flatpakref", "flatpakrepo", "flatpak"]
+                        .iter()
+                        .any(|x| e.eq_ignore_ascii_case(x))
                 })
         });
         match file {
