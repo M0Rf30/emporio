@@ -78,6 +78,18 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.10.0" date="2026-12-14">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Back and forward through the pages you opened with Alt+Left and Alt+Right or the mouse's side buttons; Alt+Up and Alt+Down move between sidebar pages.</li>
+          <li>Escape closes the dialog or menu on top before going back; / starts a search and Enter opens the best match.</li>
+          <li>A list of every keyboard shortcut, with F1 or Ctrl+?.</li>
+          <li>Settings: light or dark style, text size, language, running in the background, and an About section.</li>
+          <li>A refined logo in the sidebar, which also leads to the first page.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-12-14">
       <description>
         <p>New: opening or dropping a .flatpakrepo file or link fills in the Add repository form.</p>
