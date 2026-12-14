@@ -11,14 +11,10 @@ use crate::system::{OsMark, os_mark};
 use crate::{
     app::{Emporio, Page},
     input,
+    shortcuts::keys,
     theme::{Theme, WidthClass, clear, metric, space, text, weight},
     widgets::{self, Kind, Tone},
 };
-
-/// `Ctrl 1` .. `Ctrl 9`, shown in the tooltips of the first nine pages.
-const JUMP_KEYS: [&str; 9] = [
-    "Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4", "Ctrl 5", "Ctrl 6", "Ctrl 7", "Ctrl 8", "Ctrl 9",
-];
 
 pub struct NavItem {
     icon: &'static str,
@@ -39,7 +35,15 @@ pub struct NavGroup {
 /// Wordmark proportions: the SVG is 3944×1020; the i-dot is drawn on top in the accent.
 const WORDMARK_H: f32 = 17.0;
 const WORDMARK_W: f32 = WORDMARK_H * 3944.0 / 1020.0;
+/// The mark's SVG is cropped to the tag, 62×101.
+const MARK_H: f32 = 22.0;
+const MARK_W: f32 = MARK_H * 62.0 / 101.0;
+/// The nav items' icon column, which the mark is centred in.
+const ICON_COL: f32 = 16.0;
 
+/// The mark and, in the sidebar, the wordmark. The mark is centred in the nav items' icon
+/// column and the wordmark starts where their labels do, so the brand lines up with the list
+/// below it; the tag's foot rests on the wordmark's descender line.
 fn brand(wordmark: bool, t: &Theme) -> impl IntoElement {
     let (w, h) = (WORDMARK_W, WORDMARK_H);
     let r = 74.5 / 3944.0 * w;
@@ -66,16 +70,39 @@ fn brand(wordmark: bool, t: &Theme) -> impl IntoElement {
         );
     div()
         .flex()
-        .items_center()
-        .gap(px(10.))
+        .items_end()
+        .gap_3()
         .child(
-            gpui::svg()
-                .path("icons/mark.svg")
-                .size(px(28.))
+            div()
+                .flex()
                 .flex_none()
-                .text_color(t.accent),
+                .justify_center()
+                .w(px(ICON_COL))
+                .child(
+                    gpui::svg()
+                        .path("icons/mark.svg")
+                        .w(px(MARK_W))
+                        .h(px(MARK_H))
+                        .flex_none()
+                        .text_color(t.accent),
+                ),
         )
         .children(wordmark.then_some(word))
+}
+
+/// The sidebar page `delta` entries from `current` among `len`, wrapping around. From a page
+/// without an entry (the account), forward starts at the first and backward at the last.
+fn cycle(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let len = len as isize;
+    let from = match current {
+        Some(c) => c as isize,
+        None if delta > 0 => -1,
+        None => len,
+    };
+    Some((from + delta).rem_euclid(len) as usize)
 }
 
 impl Emporio {
@@ -195,6 +222,14 @@ impl Emporio {
                         mark: None,
                         dot: false,
                     },
+                    NavItem {
+                        icon: "sliders",
+                        label: emporio_core::fl!("shell-nav-settings"),
+                        page: Page::Settings,
+                        count: None,
+                        mark: None,
+                        dot: false,
+                    },
                 ],
             },
         ]
@@ -210,6 +245,45 @@ impl Emporio {
             .map(|i| i.page);
         if let Some(page) = page {
             self.navigate(page, cx);
+        }
+    }
+
+    /// The brand, which leads to the first page as `Alt+Home` does.
+    fn home_link(
+        &self,
+        id: &'static str,
+        wordmark: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let el = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .h(px(40.))
+            .px_3()
+            .rounded(px(metric::RADIUS_SM))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.jump(0, cx)))
+            .child(brand(wordmark, t));
+        widgets::with_shortcut(
+            widgets::focusable(el, t),
+            emporio_core::fl!("shell-home"),
+            keys::HOME,
+        )
+    }
+
+    /// Goes to the sidebar page `delta` entries from the current one, wrapping around.
+    pub fn cycle_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let pages: Vec<Page> = self
+            .nav_groups(cx)
+            .into_iter()
+            .flat_map(|g| g.items)
+            .map(|i| i.page)
+            .collect();
+        let current = pages.iter().position(|p| self.is_active(p));
+        if let Some(next) = cycle(current, pages.len(), delta) {
+            self.navigate(pages[next].clone(), cx);
         }
     }
 
@@ -247,8 +321,7 @@ impl Emporio {
                     .items_center()
                     .flex_none()
                     .h(px(metric::H_TOPBAR))
-                    .px_3()
-                    .child(brand(true, t)),
+                    .child(self.home_link("brand", true, t, cx)),
             );
         for group in groups {
             col = col.child(
@@ -286,8 +359,8 @@ impl Emporio {
                     .children(item.count.map(|n| widgets::badge(n, t)))
                     .children(item.dot.then(|| attention_dot(t, 0.)));
                 let el = widgets::focusable(el, t);
-                col = col.child(match JUMP_KEYS.get(ix) {
-                    Some(keys) => widgets::with_shortcut(el, item.label.clone(), keys),
+                col = col.child(match keys::JUMP.get(ix) {
+                    Some(caps) => widgets::with_shortcut(el, item.label.clone(), caps),
                     None => widgets::with_tooltip(el, item.label.clone()),
                 });
                 ix += 1;
@@ -323,7 +396,7 @@ impl Emporio {
                     .justify_center()
                     .flex_none()
                     .h(px(metric::H_TOPBAR))
-                    .child(brand(false, t)),
+                    .child(self.home_link("brand-rail", false, t, cx)),
             );
         for (g, group) in groups.into_iter().enumerate() {
             if g > 0 {
@@ -359,8 +432,8 @@ impl Emporio {
                             .bg(t.fg_2)
                     }));
                 let el = widgets::focusable(el, t);
-                col = col.child(match JUMP_KEYS.get(ix) {
-                    Some(keys) => widgets::with_shortcut(el, item.label.clone(), keys),
+                col = col.child(match keys::JUMP.get(ix) {
+                    Some(caps) => widgets::with_shortcut(el, item.label.clone(), caps),
                     None => widgets::with_tooltip(el, item.label.clone()),
                 });
                 ix += 1;
@@ -438,6 +511,7 @@ impl Emporio {
                     | Page::Account
                     | Page::Permissions(_)
                     | Page::Remotes
+                    | Page::Settings
                     | Page::System
                     | Page::Firmware
                     | Page::FirmwareDevice(_)
@@ -570,7 +644,7 @@ impl Emporio {
                 t,
             )));
         if !focused && empty && class != WidthClass::Compact {
-            search = search.child(widgets::kbd("Ctrl F", t));
+            search = search.child(widgets::kbd(keys::SEARCH, t));
         }
         let search = if class == WidthClass::Compact {
             search.flex_1()
@@ -582,16 +656,27 @@ impl Emporio {
                 "back",
                 "back",
                 &emporio_core::fl!("shell-back"),
-                Some("Esc"),
+                Some(keys::BACK),
                 t,
             )
             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+        });
+        // Only once Back has left a page, as in a browser without the disabled twin.
+        let forward = self.can_go_forward().then(|| {
+            widgets::icon_button(
+                "forward",
+                "forward",
+                &emporio_core::fl!("shell-forward"),
+                Some(keys::FORWARD),
+                t,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
         });
         let install = widgets::icon_button(
             "install-file",
             "file-plus",
             &emporio_core::fl!("shell-install-file"),
-            Some("Ctrl O"),
+            Some(keys::INSTALL_FILE),
             t,
         )
         .on_click(cx.listener(|this, _, _, cx| this.choose_file_to_open(cx)));
@@ -599,7 +684,7 @@ impl Emporio {
             "refresh",
             "refresh",
             &emporio_core::fl!("shell-refresh"),
-            Some("Ctrl R"),
+            Some(keys::REFRESH),
             t,
         )
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
@@ -618,6 +703,7 @@ impl Emporio {
             .px(px(class.page_pad()))
             .bg(t.panel)
             .children(back)
+            .children(forward)
             .child(search)
             .children((class != WidthClass::Compact).then(|| div().flex_1()))
             .child(install)
@@ -786,7 +872,8 @@ impl Emporio {
             .children(self.status_banner(class, t, cx))
             .child(page)
             .children(self.restart_dialog(window, t, cx))
-            .children(self.firmware_dialogs(window, t, cx));
+            .children(self.firmware_dialogs(window, t, cx))
+            .children(self.shortcuts_dialog(window, t, cx));
         match class {
             WidthClass::Expanded => div()
                 .flex()
@@ -860,5 +947,24 @@ fn attention_dot(t: &Theme, inset: f32) -> gpui::Div {
         dot.absolute().top(px(inset)).left(px(inset))
     } else {
         dot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cycle;
+
+    #[test]
+    fn page_cycling_wraps_both_ways() {
+        assert_eq!(cycle(Some(0), 5, 1), Some(1));
+        assert_eq!(cycle(Some(4), 5, 1), Some(0));
+        assert_eq!(cycle(Some(0), 5, -1), Some(4));
+    }
+
+    #[test]
+    fn page_cycling_from_a_page_without_an_entry_starts_at_an_end() {
+        assert_eq!(cycle(None, 5, 1), Some(0));
+        assert_eq!(cycle(None, 5, -1), Some(4));
+        assert_eq!(cycle(None, 0, 1), None);
     }
 }

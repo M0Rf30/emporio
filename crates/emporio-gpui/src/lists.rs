@@ -138,6 +138,11 @@ struct Cols {
 }
 
 impl Lists {
+    /// Closes the row menu; says whether one was open.
+    pub fn close_menu(&mut self) -> bool {
+        self.menu.take().is_some()
+    }
+
     pub fn new(cx: &mut Context<Emporio>) -> Self {
         let filter = input::new_state(cx);
         let subscriptions = vec![cx.subscribe(&filter, |_, _, _: &TextChanged, cx| cx.notify())];

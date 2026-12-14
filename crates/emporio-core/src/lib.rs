@@ -56,6 +56,7 @@ pub mod odrs;
 pub mod overrides;
 pub mod permissions;
 pub mod portal;
+pub mod prefs;
 pub mod preinstall;
 pub mod provider;
 pub mod refresh;

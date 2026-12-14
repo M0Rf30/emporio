@@ -35,6 +35,13 @@ pub struct SystemUi {
     pub restart_confirm: bool,
 }
 
+impl SystemUi {
+    /// Closes the header and row menus; says whether one was open.
+    pub fn close_menus(&mut self) -> bool {
+        std::mem::take(&mut self.menu) | self.row_menu.take().is_some()
+    }
+}
+
 /// What draws the OS where an app icon would go.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OsMark {

@@ -117,16 +117,26 @@ pub fn dispatch(command: Command, cx: &mut App) {
 }
 
 /// Whether the process is meant to stay without a window: it was started with
-/// `--no-window`, or the configuration says `run-in-background`.
+/// `--no-window`, or the user's setting says so, or without one the configuration says
+/// `run-in-background`.
 fn stays_running(cx: &App) -> bool {
-    cx.global::<Background>().0
-        || cx
-            .global::<AppStore>()
-            .0
-            .read(cx)
-            .dist
-            .config
-            .run_in_background
+    cx.global::<Background>().0 || background_enabled(cx)
+}
+
+/// Whether to keep running without a window: the user's setting, else the distributor's
+/// configuration.
+pub fn background_enabled(cx: &App) -> bool {
+    cx.global::<crate::settings::UserPrefs>()
+        .0
+        .run_in_background
+        .unwrap_or_else(|| {
+            cx.global::<AppStore>()
+                .0
+                .read(cx)
+                .dist
+                .config
+                .run_in_background
+        })
 }
 
 /// Whether the queue has a job that quitting would cut short.

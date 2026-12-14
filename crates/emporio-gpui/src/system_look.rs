@@ -14,7 +14,7 @@ const INTERFACE: &str = "org.gnome.desktop.interface";
 const PALETTE: &str = "io.github.m0rf30.Palette";
 
 /// Text scale limits, so that a stray value cannot make the UI unusable.
-const SCALE_RANGE: (f32, f32) = (0.5, 3.0);
+pub(crate) const SCALE_RANGE: (f32, f32) = (0.5, 3.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {

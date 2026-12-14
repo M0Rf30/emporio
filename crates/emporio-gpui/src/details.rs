@@ -102,6 +102,14 @@ impl Details {
         self.open.contains(key)
     }
 
+    /// Closes the app page's ⋯ menu and source picker; says whether one was open.
+    pub fn close_popovers(&mut self) -> bool {
+        let before = self.open.len();
+        self.open
+            .retain(|k| !k.starts_with("menu:") && !k.starts_with("sources:"));
+        self.open.len() != before
+    }
+
     pub fn set_open(&mut self, key: &str, open: bool) {
         if open {
             self.open.insert(key.to_string());

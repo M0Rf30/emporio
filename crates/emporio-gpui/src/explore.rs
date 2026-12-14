@@ -1912,6 +1912,17 @@ impl Emporio {
         }
     }
 
+    /// The best match among the results shown for the current query.
+    pub fn top_search_hit(&self, cx: &gpui::App) -> Option<String> {
+        let query = self.query(cx);
+        self.explore
+            .search
+            .as_ref()
+            .filter(|c| c.query == query)
+            .and_then(|c| c.hits.first())
+            .map(|(_, card)| card.id.clone())
+    }
+
     pub fn render_search(
         &mut self,
         window: &Window,

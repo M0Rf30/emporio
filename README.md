@@ -54,7 +54,14 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
 - Follows the system's light or dark preference, live. With the Settings portal of
   [xdg-desktop-portal-gpui](https://github.com/M0Rf30/xdg-desktop-portal-gpui) it also takes
   the desktop's palette (`io.github.m0rf30.Palette`), accent colour, text scale and fonts; `EMPORIO_THEME=light|dark`
-  keeps the built-in colours instead. Keyboard shortcuts (`Ctrl+1`…`Ctrl+9` open the first nine sidebar entries in order), search (`Ctrl+F`), install from file (`Ctrl+O`) and refresh (`Ctrl+R`).
+  keeps the built-in colours instead.
+- Settings (`Ctrl+,`): light or dark style, text size, language and running in the
+  background, saved in `~/.config/emporio/settings.json`, plus an About section.
+- Keyboard first: back and forward through the pages you opened (`Alt+←`/`Alt+→`, or the
+  mouse's side buttons), `Alt+↑`/`Alt+↓` for the previous and next sidebar page,
+  `Ctrl+1`…`Ctrl+9` for the first nine, `Alt+Home` for the first page, `/` or `Ctrl+F` to
+  search and `Enter` to open the best match, `Esc` to close a dialog or menu and else go back,
+  `Ctrl++`/`Ctrl+−`/`Ctrl+0` for the text size. `F1` or `Ctrl+?` lists every shortcut.
 - Bazaar-compatible distributor configuration: curated pages, blocklists, EOL overrides.
 - The apps your distribution recommends (its Flatpak preinstall list): the Installed page offers
   the ones this computer lacks, with one button to install them all.

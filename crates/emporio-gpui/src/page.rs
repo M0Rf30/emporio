@@ -8,9 +8,10 @@ use emporio_core::{
     App, Block, Scope, UrlKind, install::Origin, overrides::Target, transaction::Op,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledImage, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, relative,
+    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ObjectFit, ParentElement, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred, div, img, point,
+    prelude::FluentBuilder, px, relative,
 };
 
 mod system;
@@ -639,6 +640,57 @@ impl Emporio {
             );
         }
         Some(widgets::banner(tone, &notice, "", actions, pad, t).into_any_element())
+    }
+
+    pub fn uninstall_dialog_open(&self, id: &str, cx: &gpui::App) -> bool {
+        self.store
+            .read(cx)
+            .details
+            .is_open(&format!("uninstall:{id}"))
+    }
+
+    pub fn close_uninstall_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.set_flag(&format!("uninstall:{id}"), false, cx);
+    }
+
+    /// Left and Right show the previous and next screenshot of the app page, unless a
+    /// field is focused, where they move the caret.
+    pub fn shot_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        let Page::App(id) = self.page().clone() else {
+            return;
+        };
+        let k = &ev.keystroke;
+        let delta: isize = match k.key.as_str() {
+            "left" => -1,
+            "right" => 1,
+            _ => return,
+        };
+        if k.modifiers.modified()
+            || window
+                .context_stack()
+                .iter()
+                .any(|c| c.contains("InputState"))
+        {
+            return;
+        }
+        let Some(Load::Ready(base)) = self.store.read(cx).apps.get(&id).cloned() else {
+            return;
+        };
+        let n = self
+            .store
+            .update(cx, |s, _| s.page_app(&base))
+            .screenshots
+            .len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.shot.min(n - 1);
+        let next = cur.saturating_add_signed(delta).min(n - 1);
+        if next != cur {
+            self.shot = next;
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     fn set_flag(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {

@@ -732,7 +732,7 @@ pub(crate) fn settings_skeleton(title: &str, key: usize, n: usize, t: &Theme) ->
 }
 
 /// Segmented choice: one segment per option, the current one selected.
-fn segments<T: Copy + PartialEq + 'static>(
+pub(crate) fn segments<T: Copy + PartialEq + 'static>(
     id: &str,
     options: &[(T, String)],
     current: T,

@@ -247,6 +247,84 @@ pub struct FirmwareUi {
     pub agreement: Option<fwupd::Remote>,
 }
 
+impl FirmwareUi {
+    /// Closes the ⋯ menu; says whether it was open.
+    pub fn close_menu(&mut self) -> bool {
+        std::mem::take(&mut self.menu)
+    }
+}
+
+/// The firmware dialog [`Emporio::firmware_dialogs`] shows, most urgent first.
+#[derive(Clone, Copy)]
+enum FwDialog {
+    Request,
+    Confirm,
+    ConfirmAll,
+    Agreement,
+    File,
+}
+
+impl Emporio {
+    fn fw_dialog(&self, cx: &gpui::App) -> Option<FwDialog> {
+        let fw = &self.store.read(cx).firmware;
+        if fw.request.is_some() {
+            Some(FwDialog::Request)
+        } else if self.firmware_ui.confirm.is_some() {
+            Some(FwDialog::Confirm)
+        } else if !fw.confirm_all.is_empty() {
+            Some(FwDialog::ConfirmAll)
+        } else if self.firmware_ui.agreement.is_some() {
+            Some(FwDialog::Agreement)
+        } else if fw.file.is_some() {
+            Some(FwDialog::File)
+        } else {
+            None
+        }
+    }
+
+    pub fn firmware_dialog_open(&self, cx: &gpui::App) -> bool {
+        self.fw_dialog(cx).is_some()
+    }
+
+    /// Closes the shown firmware dialog, as a click beside it does.
+    pub fn close_firmware_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.fw_dialog(cx) {
+            Self::fw_closer(dialog)(self, cx);
+        }
+    }
+
+    fn fw_closer(dialog: FwDialog) -> fn(&mut Self, &mut Context<Self>) {
+        match dialog {
+            FwDialog::Request => |this, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.firmware.request = None;
+                    cx.notify();
+                })
+            },
+            FwDialog::Confirm => |this, cx| {
+                this.firmware_ui.confirm = None;
+                cx.notify();
+            },
+            FwDialog::ConfirmAll => |this, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.firmware.confirm_all.clear();
+                    cx.notify();
+                })
+            },
+            FwDialog::Agreement => |this, cx| {
+                this.firmware_ui.agreement = None;
+                cx.notify();
+            },
+            FwDialog::File => |this, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.firmware.file = None;
+                    cx.notify();
+                })
+            },
+        }
+    }
+}
+
 /// What the device says about itself, as `(icon, label, tone)`.
 fn device_tags(device: &Device) -> Vec<(Option<&'static str>, String, Tone)> {
     let f = device.flags;
@@ -2276,25 +2354,33 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let request = self.store.read(cx).firmware.request.clone();
-        if let Some(request) = request {
-            return vec![self.request_dialog(&request, window, t, cx)];
-        }
-        if let Some(confirm) = self.firmware_ui.confirm.clone() {
-            return vec![self.install_dialog(&confirm, window, t, cx)];
-        }
-        let all = self.store.read(cx).firmware.confirm_all.clone();
-        if !all.is_empty() {
-            return vec![self.install_all_dialog(&all, window, t, cx)];
-        }
-        if let Some(remote) = self.firmware_ui.agreement.clone() {
-            return vec![self.agreement_dialog(&remote, window, t, cx)];
-        }
-        let file = self.store.read(cx).firmware.file.clone();
-        if let Some(file) = file {
-            return vec![self.file_dialog(&file, window, t, cx)];
-        }
-        Vec::new()
+        let Some(dialog) = self.fw_dialog(cx) else {
+            return Vec::new();
+        };
+        const SHOWN: &str = "fw_dialog checked it";
+        let shown = match dialog {
+            FwDialog::Request => {
+                let request = self.store.read(cx).firmware.request.clone().expect(SHOWN);
+                self.request_dialog(&request, window, t, cx)
+            }
+            FwDialog::Confirm => {
+                let confirm = self.firmware_ui.confirm.clone().expect(SHOWN);
+                self.install_dialog(&confirm, window, t, cx)
+            }
+            FwDialog::ConfirmAll => {
+                let all = self.store.read(cx).firmware.confirm_all.clone();
+                self.install_all_dialog(&all, window, t, cx)
+            }
+            FwDialog::Agreement => {
+                let remote = self.firmware_ui.agreement.clone().expect(SHOWN);
+                self.agreement_dialog(&remote, window, t, cx)
+            }
+            FwDialog::File => {
+                let file = self.store.read(cx).firmware.file.clone().expect(SHOWN);
+                self.file_dialog(&file, window, t, cx)
+            }
+        };
+        vec![shown]
     }
 
     /// The picture of a request or release: a file, or a URL fetched into the cache.
@@ -2341,12 +2427,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.store.update(cx, |s, cx| {
-                s.firmware.request = None;
-                cx.notify();
-            });
-        };
+        let close = Self::fw_closer(FwDialog::Request);
         let mut body = vec![dialog_text(request.message.clone(), t)];
         if let Some(pic) = request
             .image
@@ -2381,10 +2462,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.firmware_ui.confirm = None;
-            cx.notify();
-        };
+        let close = Self::fw_closer(FwDialog::Confirm);
         let (device, release) = (&confirm.device, &confirm.release);
         let kind = install_kind(device, release);
         let title = match kind {
@@ -2447,12 +2525,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.store.update(cx, |s, cx| {
-                s.firmware.confirm_all.clear();
-                cx.notify();
-            });
-        };
+        let close = Self::fw_closer(FwDialog::ConfirmAll);
         let mut body = vec![dialog_text(emporio_core::fl!("fw-confirm-all-body"), t)];
         for (device, release) in all {
             let mut item = div().flex().flex_col().gap_2().child(
@@ -2521,10 +2594,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.firmware_ui.agreement = None;
-            cx.notify();
-        };
+        let close = Self::fw_closer(FwDialog::Agreement);
         let parsed = description_blocks(&remote.agreement);
         let body: Vec<AnyElement> = vec![
             div()
@@ -2578,12 +2648,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.store.update(cx, |s, cx| {
-                s.firmware.file = None;
-                cx.notify();
-            });
-        };
+        let close = Self::fw_closer(FwDialog::File);
         let (title, body, actions): (String, Vec<AnyElement>, Vec<AnyElement>) = match check {
             FileCheck::Failed { file, error } => (
                 emporio_core::fl!("fw-file-failed"),

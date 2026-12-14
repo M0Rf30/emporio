@@ -8,8 +8,11 @@ use gpui::{
     WindowAppearance, px, rgb,
 };
 
+use emporio_core::prefs::Style;
+
 use crate::{
     colour::{self, mix, opaque, readable, with_alpha},
+    settings::UserPrefs,
     system_look::{Scheme, SystemLook, SystemPalette},
 };
 
@@ -229,9 +232,10 @@ impl Theme {
         }
     }
 
-    /// The theme for `appearance`: `EMPORIO_THEME=light|dark` when set, otherwise the system's
-    /// look (see [`Theme::resolve`]).
-    pub fn pick(appearance: WindowAppearance, look: &SystemLook) -> Self {
+    /// The theme for `appearance`: `EMPORIO_THEME=light|dark` when set (a developer override),
+    /// then the user's light or dark `style`, otherwise the system's look (see
+    /// [`Theme::resolve`]).
+    pub fn pick(appearance: WindowAppearance, look: &SystemLook, style: Style) -> Self {
         let forced = match std::env::var("EMPORIO_THEME").as_deref() {
             Ok("light") => Some(false),
             Ok("dark") => Some(true),
@@ -241,7 +245,16 @@ impl Theme {
             appearance,
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        Self::resolve(forced, system_dark, look)
+        Self::resolve(forced.or_else(|| Self::chosen(style)), system_dark, look)
+    }
+
+    /// The user's explicit choice of dark (`true`) or light; `None` for the system's.
+    fn chosen(style: Style) -> Option<bool> {
+        match style {
+            Style::System => None,
+            Style::Light => Some(false),
+            Style::Dark => Some(true),
+        }
     }
 
     /// `forced` is an explicit choice of dark (`true`) or light, which keeps the built-in
@@ -346,7 +359,10 @@ impl Theme {
     /// changed; the caller redraws.
     pub fn refresh(appearance: WindowAppearance, cx: &mut App) -> bool {
         let look = cx.try_global::<SystemLook>().cloned().unwrap_or_default();
-        let theme = Self::pick(appearance, &look);
+        let style = cx
+            .try_global::<UserPrefs>()
+            .map_or(Style::System, |p| p.0.style);
+        let theme = Self::pick(appearance, &look, style);
         if cx.try_global::<Theme>() == Some(&theme) {
             return false;
         }
@@ -651,6 +667,13 @@ mod tests {
         };
         assert_eq!(Theme::resolve(Some(true), false, &system), Theme::dark());
         assert_eq!(Theme::resolve(Some(false), true, &system), Theme::light());
+    }
+
+    #[test]
+    fn the_users_style_forces_the_built_in_colours() {
+        assert_eq!(Theme::chosen(Style::System), None);
+        assert_eq!(Theme::chosen(Style::Light), Some(false));
+        assert_eq!(Theme::chosen(Style::Dark), Some(true));
     }
 
     #[test]

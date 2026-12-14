@@ -849,7 +849,11 @@ impl Emporio {
         });
     }
 
-    fn close_review_dialog(&mut self, cx: &mut Context<Self>) {
+    pub fn review_dialog_open(&self, id: &str, cx: &gpui::App) -> bool {
+        self.store.read(cx).reviews.dialog.as_deref() == Some(id)
+    }
+
+    pub fn close_review_dialog(&mut self, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| {
             // A review on its way is published whatever the dialog does.
             if s.reviews.sending != Submit::Busy {

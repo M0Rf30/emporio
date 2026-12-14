@@ -25,7 +25,9 @@ mod preinstall;
 mod remotes;
 mod reviews;
 mod safety;
+mod settings;
 mod shell;
+mod shortcuts;
 mod store;
 mod system;
 mod system_look;
@@ -53,7 +55,8 @@ fn main() {
         .init();
 
     // Before anything is printed, so that the usage and the errors are localised.
-    emporio_core::i18n::init_from_system();
+    let prefs = emporio_core::prefs::Prefs::load();
+    emporio_core::i18n::select(prefs.language.as_deref());
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cli = match Cli::parse(std::env::args().skip(1), &cwd) {
         Ok(Parsed::Run(cli)) => cli,
@@ -98,6 +101,7 @@ fn main() {
         .with_assets(assets::source())
         .run(move |cx: &mut App| {
             fonts::install(cx);
+            cx.set_global(settings::UserPrefs(prefs));
             system_look::start(cx);
             Theme::refresh(cx.window_appearance(), cx);
             input::bind_keys(cx);

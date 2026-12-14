@@ -46,6 +46,7 @@ static ICONS: &[(&str, &[u8])] = &icons![
     "updates",
     "activity",
     "back",
+    "forward",
     "verified",
     "search",
     "close",

@@ -354,6 +354,40 @@ shell-cli-usage =
       --version       show the version
 
     An already running instance receives the arguments and the new process exits.
+shell-forward = Forward
+shell-home = Home
+shell-keys-title = Keyboard shortcuts
+shell-keys-close = Close
+shell-keys-group-navigation = Moving around
+shell-keys-group-search = Search
+shell-keys-group-lists = Installed and Updates
+shell-keys-group-app = App page
+shell-keys-group-general = General
+shell-keys-back = Go back
+shell-keys-forward = Go forward
+shell-keys-home = Go to the first page
+shell-keys-prev-page = Previous page in the sidebar
+shell-keys-next-page = Next page in the sidebar
+shell-keys-jump = Open one of the first nine pages
+shell-keys-focus = Move between controls
+shell-keys-activate = Press the focused control
+shell-keys-close-dialog = Close a dialog or menu
+shell-keys-search = Search
+shell-keys-search-open = Open the best match
+shell-keys-list-move = Select the app above or below
+shell-keys-list-jump = Skip a page, or go to the first or last app
+shell-keys-list-open = Open the selected app
+shell-keys-list-tag = Run the selected app’s button
+shell-keys-shots = Previous or next screenshot
+shell-keys-install-file = Install from file
+shell-keys-refresh = Refresh
+shell-keys-settings = Settings
+shell-keys-text-bigger = Bigger text
+shell-keys-text-smaller = Smaller text
+shell-keys-text-reset = Text size of the system
+shell-keys-shortcuts = Keyboard shortcuts
+shell-keys-close-window = Close the window
+shell-keys-quit = Quit
 ## end shell
 
 ## explore: Explore, categories, collections, search
@@ -1248,3 +1282,38 @@ reviews-problem-short = The summary and the review need at least { $min } charac
 reviews-problem-long = The summary can have up to { $summary } characters and the review up to { $text }.
 reviews-problem-markup = The summary and the review cannot contain “<”.
 ## end reviews
+
+## settings: the user's own settings and the about section
+shell-nav-settings = Settings
+settings-title = Settings
+settings-save-failed = Your settings could not be saved: { $error }
+settings-appearance-title = Appearance
+settings-style = Style
+settings-style-hint = Light or dark colours
+settings-style-system = Follow system
+settings-style-light = Light
+settings-style-dark = Dark
+settings-text-size = Text size
+settings-text-size-hint = Ctrl+Plus and Ctrl+Minus change it from anywhere
+settings-text-follow = Follow system ({ $percent }%)
+settings-language-title = Language
+settings-language = Language
+settings-language-hint = Menus, buttons and messages
+settings-language-follow = Follow system
+settings-language-note = App descriptions come from the catalog and keep following the system language.
+settings-background-title = Background
+settings-background = Run in the background
+settings-background-hint = Keep checking for updates after the window is closed
+settings-keyboard-title = Keyboard
+settings-shortcuts = Keyboard shortcuts
+settings-shortcuts-hint = See every shortcut
+settings-shortcuts-show = Show
+settings-about-title = About emporio
+settings-about-tagline = A software center for Flatpak apps, OS and firmware updates
+settings-about-version = Version { $version }
+settings-about-author = Author
+settings-about-license = License
+settings-about-translations = Translations
+settings-about-website = Website
+settings-about-report = Report a problem
+## end settings

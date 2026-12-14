@@ -1,5 +1,5 @@
 //! Translations: Fluent files in the workspace-root `i18n/<lang>/emporio.ftl`, embedded in the
-//! binary. [`fl!`](crate::fl) looks a message up in the language picked by [`init_from_system`].
+//! binary. [`fl!`](crate::fl) looks a message up in the language picked by [`select`].
 
 use std::sync::LazyLock;
 
@@ -9,14 +9,45 @@ use i18n_embed::{
 };
 use rust_embed::RustEmbed;
 
-/// Selects the desktop's preferred languages (the locale environment), English as fallback.
-pub fn init_from_system() {
-    let requested = i18n_embed::DesktopLanguageRequester::requested_languages();
+/// Selects `language` (a tag such as `it`), or with `None` the desktop's preferred languages
+/// (the locale environment). English is the fallback either way.
+pub fn select(language: Option<&str>) {
+    let requested = match language.map(str::parse::<i18n_embed::unic_langid::LanguageIdentifier>) {
+        Some(Ok(tag)) => vec![tag],
+        Some(Err(e)) => {
+            log::warn!("unknown language {language:?}: {e}");
+            i18n_embed::DesktopLanguageRequester::requested_languages()
+        }
+        None => i18n_embed::DesktopLanguageRequester::requested_languages(),
+    };
     if let Err(e) = localizer().select(&requested) {
         log::error!("loading translations: {e}");
     }
     // Newly loaded bundles start with isolation marks; see `LANGUAGE_LOADER`.
     LANGUAGE_LOADER.set_use_isolating(false);
+}
+
+/// The tags of the embedded translations, English first.
+pub fn available_languages() -> Vec<String> {
+    let mut tags: Vec<String> = LANGUAGE_LOADER
+        .available_languages(&Localizations)
+        .unwrap_or_default()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    tags.sort_by_key(|t| (t != "en", t.clone()));
+    tags
+}
+
+/// A language's own name, which is what a language picker shows whatever the current
+/// language is; the tag when there is no name for it.
+pub fn language_name(tag: &str) -> String {
+    match tag {
+        "en" => "English",
+        "it" => "Italiano",
+        other => other,
+    }
+    .to_owned()
 }
 
 fn localizer() -> Box<dyn Localizer> {

@@ -354,6 +354,40 @@ shell-cli-usage =
       --version       mostra la versione
 
     Un’istanza già in esecuzione riceve gli argomenti e il nuovo processo termina.
+shell-forward = Avanti
+shell-home = Pagina iniziale
+shell-keys-title = Scorciatoie da tastiera
+shell-keys-close = Chiudi
+shell-keys-group-navigation = Spostarsi
+shell-keys-group-search = Ricerca
+shell-keys-group-lists = Installate e Aggiornamenti
+shell-keys-group-app = Pagina dell’app
+shell-keys-group-general = Generali
+shell-keys-back = Torna indietro
+shell-keys-forward = Vai avanti
+shell-keys-home = Vai alla prima pagina
+shell-keys-prev-page = Pagina precedente della barra laterale
+shell-keys-next-page = Pagina successiva della barra laterale
+shell-keys-jump = Apri una delle prime nove pagine
+shell-keys-focus = Passa da un controllo all’altro
+shell-keys-activate = Premi il controllo selezionato
+shell-keys-close-dialog = Chiudi una finestra di dialogo o un menu
+shell-keys-search = Cerca
+shell-keys-search-open = Apri il risultato migliore
+shell-keys-list-move = Seleziona l’app sopra o sotto
+shell-keys-list-jump = Salta una pagina, o vai alla prima o all’ultima app
+shell-keys-list-open = Apri l’app selezionata
+shell-keys-list-tag = Usa il pulsante dell’app selezionata
+shell-keys-shots = Schermata precedente o successiva
+shell-keys-install-file = Installa da file
+shell-keys-refresh = Aggiorna
+shell-keys-settings = Impostazioni
+shell-keys-text-bigger = Testo più grande
+shell-keys-text-smaller = Testo più piccolo
+shell-keys-text-reset = Dimensione del testo del sistema
+shell-keys-shortcuts = Scorciatoie da tastiera
+shell-keys-close-window = Chiudi la finestra
+shell-keys-quit = Esci
 ## end shell
 
 ## explore: Explore, categories, collections, search
@@ -1263,3 +1297,38 @@ reviews-problem-short = Il titolo e la recensione devono avere almeno { $min } c
 reviews-problem-long = Il titolo può avere fino a { $summary } caratteri e la recensione fino a { $text }.
 reviews-problem-markup = Il titolo e la recensione non possono contenere “<”.
 ## end reviews
+
+## settings: le impostazioni dell'utente e le informazioni sull'app
+shell-nav-settings = Impostazioni
+settings-title = Impostazioni
+settings-save-failed = Impossibile salvare le impostazioni: { $error }
+settings-appearance-title = Aspetto
+settings-style = Stile
+settings-style-hint = Colori chiari o scuri
+settings-style-system = Segui il sistema
+settings-style-light = Chiaro
+settings-style-dark = Scuro
+settings-text-size = Dimensione del testo
+settings-text-size-hint = Ctrl+Più e Ctrl+Meno la cambiano da qualsiasi pagina
+settings-text-follow = Segui il sistema ({ $percent }%)
+settings-language-title = Lingua
+settings-language = Lingua
+settings-language-hint = Menu, pulsanti e messaggi
+settings-language-follow = Segui il sistema
+settings-language-note = Le descrizioni delle app arrivano dal catalogo e continuano a seguire la lingua del sistema.
+settings-background-title = Esecuzione in background
+settings-background = Resta in esecuzione in background
+settings-background-hint = Continua a cercare aggiornamenti dopo la chiusura della finestra
+settings-keyboard-title = Tastiera
+settings-shortcuts = Scorciatoie da tastiera
+settings-shortcuts-hint = Mostra tutte le scorciatoie
+settings-shortcuts-show = Mostra
+settings-about-title = Informazioni su emporio
+settings-about-tagline = Un centro software per app Flatpak, aggiornamenti del sistema e del firmware
+settings-about-version = Versione { $version }
+settings-about-author = Autore
+settings-about-license = Licenza
+settings-about-translations = Traduzioni
+settings-about-website = Sito web
+settings-about-report = Segnala un problema
+## end settings

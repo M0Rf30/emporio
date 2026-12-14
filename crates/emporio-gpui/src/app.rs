@@ -15,14 +15,13 @@ use emporio_core::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, PathPromptOptions, Pixels, Render, Styled, Subscription, Window,
-    actions, div, px,
+    KeyBinding, MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render,
+    Styled, Subscription, Window, actions, div, px,
 };
 
 use crate::{
     input::{self, InputState, TextChanged},
     store::Store,
-    system_look::SystemLook,
     theme::{Theme, WidthClass, metric, text, ui_font, weight},
     widgets,
 };
@@ -31,12 +30,25 @@ actions!(
     emporio,
     [
         Quit,
+        CloseWindow,
         FocusSearch,
+        /// Escape: closes the dialog or menu on top, else goes back.
+        Cancel,
         Back,
+        Forward,
+        /// The first sidebar page.
+        Home,
+        PrevPage,
+        NextPage,
         InstallFromFile,
         Refresh,
         FocusNext,
-        FocusPrev
+        FocusPrev,
+        ShowShortcuts,
+        OpenSettings,
+        TextBigger,
+        TextSmaller,
+        TextReset
     ]
 );
 
@@ -45,16 +57,39 @@ actions!(
 #[action(namespace = emporio, no_json)]
 pub struct Jump(pub usize);
 
+/// Keys of the window. The labels shown for them (tooltips, the shortcuts dialog) are in
+/// [`crate::shortcuts::keys`]; change both together.
 pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("Emporio");
+    // Printable keys only act while no field is focused, where they type instead.
+    let outside_fields = Some("Emporio && !InputState");
     cx.bind_keys([
         KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("ctrl-f", FocusSearch, Some("Emporio")),
-        KeyBinding::new("ctrl-o", InstallFromFile, Some("Emporio")),
-        KeyBinding::new("ctrl-r", Refresh, Some("Emporio")),
-        KeyBinding::new("escape", Back, Some("Emporio")),
-        KeyBinding::new("alt-left", Back, Some("Emporio")),
-        KeyBinding::new("tab", FocusNext, Some("Emporio")),
-        KeyBinding::new("shift-tab", FocusPrev, Some("Emporio")),
+        KeyBinding::new("ctrl-w", CloseWindow, ctx),
+        KeyBinding::new("ctrl-f", FocusSearch, ctx),
+        KeyBinding::new("/", FocusSearch, outside_fields),
+        KeyBinding::new("ctrl-o", InstallFromFile, ctx),
+        KeyBinding::new("ctrl-r", Refresh, ctx),
+        KeyBinding::new("f5", Refresh, ctx),
+        KeyBinding::new("escape", Cancel, ctx),
+        KeyBinding::new("alt-left", Back, ctx),
+        KeyBinding::new("alt-right", Forward, ctx),
+        KeyBinding::new("alt-home", Home, ctx),
+        KeyBinding::new("alt-up", PrevPage, ctx),
+        KeyBinding::new("alt-down", NextPage, ctx),
+        KeyBinding::new("ctrl-pageup", PrevPage, ctx),
+        KeyBinding::new("ctrl-pagedown", NextPage, ctx),
+        KeyBinding::new("tab", FocusNext, ctx),
+        KeyBinding::new("shift-tab", FocusPrev, ctx),
+        KeyBinding::new("ctrl-?", ShowShortcuts, ctx),
+        KeyBinding::new("ctrl-shift-/", ShowShortcuts, ctx),
+        KeyBinding::new("f1", ShowShortcuts, ctx),
+        KeyBinding::new("ctrl-,", OpenSettings, ctx),
+        KeyBinding::new("ctrl-=", TextBigger, ctx),
+        KeyBinding::new("ctrl-+", TextBigger, ctx),
+        KeyBinding::new("ctrl-shift-=", TextBigger, ctx),
+        KeyBinding::new("ctrl--", TextSmaller, ctx),
+        KeyBinding::new("ctrl-0", TextReset, ctx),
     ]);
     cx.bind_keys(
         [
@@ -93,6 +128,8 @@ pub enum Page {
     Permissions(overrides::Target),
     /// The configured remotes, with add, remove and switch on/off.
     Remotes,
+    /// The user's own settings: look, text size, language, background.
+    Settings,
     Category(String),
     /// A whole Flathub collection: "See all" of an Explore shelf.
     Collection(emporio_core::flathub::Collection),
@@ -133,6 +170,13 @@ pub struct Emporio {
     /// The remote whose removal (with what is installed from it) waits for a second click.
     pub remote_confirm: Option<(emporio_core::Scope, String)>,
     pub stack: Vec<Page>,
+    /// Pages Back left, the next one last, for Forward. A `Search` entry keeps its query.
+    forward: Vec<(Page, Option<String>)>,
+    /// The query a navigation step just put into the search field: its `TextChanged` is not
+    /// the user typing, which would start a new history.
+    expect_query: Option<String>,
+    /// The keyboard shortcuts dialog is open.
+    pub shortcuts_open: bool,
     pub focus: FocusHandle,
     /// Selected screenshot on the app page.
     pub shot: usize,
@@ -168,30 +212,30 @@ impl Emporio {
         let subscriptions = vec![
             window.observe_window_appearance(|window, cx| Theme::sync(window, cx)),
             cx.observe(&store, |this, store, cx| {
-                // The curated config may have gone away with a reload.
-                if !store.read(cx).dist.has_curated() && matches!(this.stack[0], Page::Curated) {
+                let s = store.read(cx);
+                let gone = |p: &Page| match p {
+                    // The curated config may have gone away with a reload.
+                    Page::Curated => !s.dist.has_curated(),
+                    // Bookmarks belong to a signed-in user.
+                    Page::Bookmarks => s.accounts.user.is_none(),
+                    // The OS has no update system any more. (Only once known: a page
+                    // opened from a notification at startup waits for it.)
+                    Page::System => s.system.absent(),
+                    // fwupd went away.
+                    Page::Firmware | Page::FirmwareDevice(_) => s.firmware.absent(),
+                    _ => false,
+                };
+                if this.stack.iter().any(gone) {
                     this.stack = vec![Page::Explore];
-                }
-                // Bookmarks belong to a signed-in user.
-                if store.read(cx).accounts.user.is_none() && this.stack.contains(&Page::Bookmarks) {
-                    this.stack = vec![Page::Explore];
-                }
-                // The OS has no update system any more.
-                // (Only once known: a page opened from a notification at startup waits for it.)
-                if store.read(cx).system.absent() && this.stack.contains(&Page::System) {
-                    this.stack = vec![Page::Explore];
-                }
-                // fwupd went away.
-                if store.read(cx).firmware.absent()
-                    && this
-                        .stack
-                        .iter()
-                        .any(|p| matches!(p, Page::Firmware | Page::FirmwareDevice(_)))
-                {
-                    this.stack = vec![Page::Explore];
+                    this.forward.clear();
+                } else if this.forward.iter().any(|(p, _)| gone(p)) {
+                    this.forward.clear();
                 }
                 cx.notify();
             }),
+            // A focused control that went away with its page leaves nothing focused, and
+            // the window's keys only reach the views on the focus path.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             // The hero turns only while the window has the focus.
             cx.observe_window_activation(window, |this, window, _| {
                 this.explore.set_active(window.is_window_active())
@@ -232,6 +276,9 @@ impl Emporio {
             remote_scope: emporio_core::Scope::User,
             remote_confirm: None,
             stack: vec![first],
+            forward: Vec::new(),
+            expect_query: None,
+            shortcuts_open: false,
             focus,
             shot: 0,
             show_runtimes: false,
@@ -262,6 +309,11 @@ impl Emporio {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let expected = self.expect_query.take();
+        if expected.as_deref() != Some(self.search.read(cx).as_str()) {
+            // A new query: the pages Back left belonged to the old one.
+            self.forward.clear();
+        }
         let searching = !self.query(cx).is_empty();
         sync_search_page(&mut self.stack, searching);
         cx.notify();
@@ -273,18 +325,35 @@ impl Emporio {
         }
     }
 
+    /// Puts `query` into the search field as a step of the history, not as typing.
+    fn restore_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.search.read(cx).as_str() != query {
+            self.expect_query = Some(query.to_string());
+            self.search.update(cx, |s, cx| s.emplace(query, cx));
+        }
+    }
+
+    /// What showing `page` again needs: files that may have changed, the app loaded.
+    fn entering(&mut self, page: &Page, cx: &mut Context<Self>) {
+        match page {
+            // Another tool may have changed the file since it was read.
+            Page::Permissions(target) => self.store.update(cx, |s, _| s.reload_permissions(target)),
+            // Bookmarks may have changed on flathub.org since they were last read.
+            Page::Bookmarks => self.store.update(cx, |s, cx| s.reload_favorites(cx)),
+            Page::App(id) => {
+                self.store.update(cx, |s, cx| s.open_app(id, cx));
+                self.shot = 0;
+            }
+            _ => {}
+        }
+    }
+
     /// Replaces the whole stack (sidebar navigation).
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
-        if let Page::Permissions(target) = &page {
-            // Another tool may have changed the file since it was read.
-            self.store.update(cx, |s, _| s.reload_permissions(target));
-        }
-        if page == Page::Bookmarks {
-            // Bookmarks may have changed on flathub.org since they were last read.
-            self.store.update(cx, |s, cx| s.reload_favorites(cx));
-        }
+        self.entering(&page, cx);
+        self.close_popovers(cx);
         self.stack = vec![page];
-        self.more_open = false;
+        self.forward.clear();
         self.clear_search(cx);
         cx.notify();
     }
@@ -294,8 +363,11 @@ impl Emporio {
         self.store.update(cx, |s, cx| s.refresh(cx));
     }
 
+    /// Opens `page` over the current one; Forward has nowhere to go after a new step.
     pub fn push(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.close_popovers(cx);
         self.stack.push(page);
+        self.forward.clear();
         cx.notify();
     }
 
@@ -429,11 +501,132 @@ impl Emporio {
         window.focus(&self.focus, cx);
     }
 
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// Leaves the page for the one it was opened from; Forward returns to it.
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.stack.len() > 1 && self.stack.pop() == Some(Page::Search) {
-            self.clear_search(cx);
+        if self.stack.len() < 2 {
+            return;
+        }
+        let page = self.stack.pop().expect("checked above");
+        let query = (page == Page::Search).then(|| self.search.read(cx).as_str().to_string());
+        if query.is_some() {
+            self.restore_query("", cx);
+        }
+        self.forward.push((page, query));
+        self.close_popovers(cx);
+        if let Some(page) = self.stack.last().cloned() {
+            self.entering(&page, cx);
         }
         cx.notify();
+    }
+
+    /// Opens again the page Back left.
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        let Some((page, query)) = self.forward.pop() else {
+            return;
+        };
+        if let Some(query) = query {
+            self.restore_query(&query, cx);
+        }
+        self.entering(&page, cx);
+        self.close_popovers(cx);
+        self.stack.push(page);
+        cx.notify();
+    }
+
+    /// Closes the menus and popovers, and the More sheet; says whether one was open.
+    pub fn close_popovers(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut closed = self.lists.close_menu();
+        closed |= self.system_ui.close_menus();
+        closed |= self.firmware_ui.close_menu();
+        closed |= std::mem::take(&mut self.more_open);
+        closed |= self.remote_confirm.take().is_some();
+        closed |= self.store.update(cx, |s, _| s.details.close_popovers());
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Whether a dialog is up. Keys that would leave the page wait for it to close, as the
+    /// mouse does behind its scrim.
+    pub fn dialog_open(&self, cx: &App) -> bool {
+        self.shortcuts_open
+            || self.system_ui.restart_confirm
+            || self.firmware_dialog_open(cx)
+            || match self.page() {
+                Page::App(id) => {
+                    self.uninstall_dialog_open(id, cx) || self.review_dialog_open(id, cx)
+                }
+                _ => false,
+            }
+    }
+
+    /// Closes the dialog on top as a click beside it does; says whether one was open.
+    pub fn close_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if std::mem::take(&mut self.shortcuts_open) {
+            true
+        } else if self.firmware_dialog_open(cx) {
+            self.close_firmware_dialog(cx);
+            true
+        } else if self.system_ui.restart_confirm {
+            self.system_ui.restart_confirm = false;
+            true
+        } else if let Page::App(id) = self.page().clone() {
+            if self.uninstall_dialog_open(&id, cx) {
+                self.close_uninstall_dialog(&id, cx);
+                true
+            } else if self.review_dialog_open(&id, cx) {
+                self.close_review_dialog(cx);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Escape: the dialog, else a menu, else the page.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.close_dialog(cx) && !self.close_popovers(cx) {
+            self.go_back(cx);
+        }
+    }
+
+    /// Runs a key's step unless a dialog holds the window.
+    fn unless_dialog(
+        &mut self,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if !self.dialog_open(cx) {
+            step(self, cx);
+        }
+    }
+
+    pub fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.close_popovers(cx);
+        self.shortcuts_open = true;
+        cx.notify();
+    }
+
+    /// Enter in the search field opens the best match.
+    fn open_top_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if *self.page() != Page::Search {
+            return;
+        }
+        if let Some(id) = self.top_search_hit(cx) {
+            window.focus(&self.focus, cx);
+            self.open_app(&id, cx);
+        }
     }
 
     pub fn enqueue(&mut self, op: Op, title: String, cx: &mut Context<Self>) {
@@ -500,8 +693,8 @@ impl Emporio {
 impl Render for Emporio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        // The system's text scale: every size in rems follows it.
-        window.set_rem_size(px(text::REM * cx.global::<SystemLook>().text_scale));
+        // The text scale, the user's or else the system's: every size in rems follows it.
+        window.set_rem_size(px(text::REM * crate::settings::text_scale(cx)));
         let page = match self.page().clone() {
             Page::Explore => self.render_explore(window, &t, cx),
             Page::Curated => self.render_curated(window, &t, cx),
@@ -520,29 +713,84 @@ impl Render for Emporio {
             Page::Account => self.render_account(window, &t, cx),
             Page::Permissions(target) => self.render_permissions(&target, window, &t, cx),
             Page::Remotes => self.render_remotes(window, &t, cx),
+            Page::Settings => self.render_settings(window, &t, cx),
         };
         let class = WidthClass::of(window);
         let shell = self.shell(class, page, window, &t, cx);
         div()
             .key_context("Emporio")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.unless_dialog(cx, Self::go_back)))
+            .on_action(
+                cx.listener(|this, _: &Forward, _, cx| this.unless_dialog(cx, Self::go_forward)),
+            )
+            .on_action(cx.listener(|this, _: &Home, _, cx| {
+                this.unless_dialog(cx, |this, cx| this.jump(0, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PrevPage, _, cx| {
+                this.unless_dialog(cx, |this, cx| this.cycle_page(-1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &NextPage, _, cx| {
+                this.unless_dialog(cx, |this, cx| this.cycle_page(1, cx))
+            }))
+            .on_action(cx.listener(|this, jump: &Jump, _, cx| {
+                this.unless_dialog(cx, |this, cx| this.jump(jump.0, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.unless_dialog(cx, |this, cx| this.navigate(Page::Settings, cx))
+            }))
+            // The mouse's back and forward buttons.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.unless_dialog(cx, Self::go_back)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.unless_dialog(cx, Self::go_forward)),
+            )
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
             // A single-line field passes Tab up instead of inserting it.
             .on_action(|_: &input::Tab, window, cx| window.focus_next(cx))
             // Escape blurs a field and passes up; the window takes the focus, so that the
-            // key bindings stay reachable.
-            .on_action(
-                cx.listener(|this, _: &input::Escape, window, cx| window.focus(&this.focus, cx)),
-            )
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                input::focus(&this.search, window, cx)
+            // key bindings stay reachable. In a dialog's field it closes the dialog too.
+            .on_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                this.close_dialog(cx);
+                window.focus(&this.focus, cx)
             }))
-            .on_action(cx.listener(|this, _: &InstallFromFile, _, cx| this.choose_file_to_open(cx)))
+            .on_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                if input::is_focused(&this.search, window, cx) {
+                    this.open_top_hit(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if !this.dialog_open(cx) {
+                    this.close_popovers(cx);
+                    input::focus(&this.search, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &InstallFromFile, _, cx| {
+                this.unless_dialog(cx, Self::choose_file_to_open)
+            }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
-            .on_action(cx.listener(|this, jump: &Jump, _, cx| this.jump(jump.0, cx)))
-            .on_key_down(cx.listener(|this, ev, window, cx| this.list_key(ev, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
+                if this.shortcuts_open {
+                    this.close_dialog(cx);
+                } else {
+                    this.unless_dialog(cx, Self::show_shortcuts);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TextBigger, _, cx| this.step_text_size(1, cx)))
+            .on_action(cx.listener(|this, _: &TextSmaller, _, cx| this.step_text_size(-1, cx)))
+            .on_action(cx.listener(|this, _: &TextReset, _, cx| this.reset_text_size(cx)))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_key_down(cx.listener(|this, ev, window, cx| {
+                if !this.dialog_open(cx) {
+                    this.list_key(ev, window, cx);
+                    this.shot_key(ev, window, cx);
+                }
+            }))
             .on_drop(
                 cx.listener(|this, dropped: &ExternalPaths, _, cx| this.open_dropped(dropped, cx)),
             )
