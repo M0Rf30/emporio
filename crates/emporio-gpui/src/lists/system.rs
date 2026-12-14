@@ -71,7 +71,7 @@ impl Emporio {
             true
         });
         if known {
-            self.shot = 0;
+            self.reset_shots();
             self.push(Page::App(id.to_string()), cx);
         }
     }

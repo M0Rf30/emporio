@@ -600,6 +600,30 @@ pub fn icon_button(
     }
 }
 
+/// [`icon_button`] with nothing to do now, as Forward before Back was used: dimmed, out of
+/// the Tab order and deaf to clicks, but in its place, so that what follows stays put.
+pub fn icon_button_disabled(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    tip: &str,
+    keys: Option<&'static str>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(metric::H_CONTROL))
+        .opacity(0.4)
+        .child(icon(name, 16., t.muted));
+    match keys {
+        Some(keys) => with_shortcut(el, tip.to_string(), keys),
+        None => with_tooltip(el, tip.to_string()),
+    }
+}
+
 // ───────────────────────── badges, kbd, chips ─────────────────────────
 
 /// A key cap such as `Ctrl F`.

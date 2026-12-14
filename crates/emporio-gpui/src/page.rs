@@ -9,7 +9,7 @@ use emporio_core::{
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ObjectFit, ParentElement, Rgba, SharedString, Stateful,
+    MouseButton, ObjectFit, ParentElement, Rgba, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred, div, img, point,
     prelude::FluentBuilder, px, relative,
 };
@@ -28,6 +28,89 @@ use crate::{
 const ABOUT_SHOWN: usize = 3;
 /// How long a copy action says "Copied".
 const COPIED_FOR: Duration = Duration::from_millis(1500);
+/// The size of the screenshot viewer's round buttons.
+const VIEWER_ARROW: f32 = 40.;
+
+/// A round button over a picture, as the screenshot arrows.
+fn media_button(
+    id: &'static str,
+    icon: &'static str,
+    label: String,
+    size: f32,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    widgets::with_tooltip(
+        widgets::focusable(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(size))
+                .rounded_full()
+                .bg(t.media_ctrl)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .child(widgets::icon(icon, size / 2., t.media_ctrl_fg)),
+            t,
+        ),
+        label,
+    )
+}
+
+/// The left edge of what the screenshot strip shows, in the frame of its slides' bounds.
+fn strip_left(strip: &ScrollHandle) -> f32 {
+    f32::from(strip.bounds().left()) - f32::from(strip.offset().x)
+}
+
+/// The first of the `n` slides of the screenshot strip at least half in view, as last laid out.
+fn lead_shot(strip: &ScrollHandle, n: usize) -> usize {
+    let left = strip_left(strip);
+    (0..n)
+        .find(|&ix| {
+            strip
+                .bounds_for_item(ix)
+                .is_some_and(|b| f32::from(b.right()) - f32::from(b.size.width) / 2. > left)
+        })
+        .unwrap_or(0)
+}
+
+/// Whether the screenshot strip has more to its left and to its right. Before the first
+/// layout it only knows whether there are several.
+fn strip_ends(strip: &ScrollHandle, n: usize) -> (bool, bool) {
+    if strip.bounds_for_item(0).is_none() {
+        return (false, n > 1);
+    }
+    let x = f32::from(strip.offset().x);
+    let max = f32::from(strip.max_offset().x);
+    (x < -0.5, x > -max + 0.5)
+}
+
+/// Scrolls the screenshot strip so that the slide `delta` from the leading one leads;
+/// says whether it moved.
+fn strip_step(strip: &ScrollHandle, n: usize, delta: isize) -> bool {
+    let lead = lead_shot(strip, n);
+    let left = strip_left(strip);
+    let target = match strip.bounds_for_item(lead) {
+        // A leading slide cut at its left comes into view whole first.
+        Some(b) if delta < 0 && f32::from(b.left()) < left - 0.5 => lead,
+        _ => match lead.checked_add_signed(delta) {
+            Some(ix) if ix < n => ix,
+            _ => return false,
+        },
+    };
+    let Some(b) = strip.bounds_for_item(target) else {
+        return false;
+    };
+    let max = f32::from(strip.max_offset().x);
+    let x = (f32::from(strip.bounds().left()) - f32::from(b.left())).clamp(-max, 0.);
+    let offset = strip.offset();
+    if (x - f32::from(offset.x)).abs() < 0.5 {
+        return false;
+    }
+    strip.set_offset(point(px(x), offset.y));
+    true
+}
 
 fn url_label(kind: UrlKind) -> String {
     match kind {
@@ -276,11 +359,15 @@ impl Emporio {
                 // The offering the page shows: the one picked in the source selector.
                 let app = self.store.update(cx, |s, _| s.page_app(&base));
                 if app.system {
-                    (self.sysapp_body(&app, window, t, cx), None)
+                    (
+                        self.sysapp_body(&app, window, t, cx),
+                        self.shot_viewer(&app, window, t, cx),
+                    )
                 } else {
                     (
                         self.app_body(&app, window, t, cx),
-                        self.uninstall_dialog(&app, window, t, cx)
+                        self.shot_viewer(&app, window, t, cx)
+                            .or_else(|| self.uninstall_dialog(&app, window, t, cx))
                             .or_else(|| self.review_dialog(&app, window, t, cx)),
                     )
                 }
@@ -653,8 +740,15 @@ impl Emporio {
         self.set_flag(&format!("uninstall:{id}"), false, cx);
     }
 
-    /// Left and Right show the previous and next screenshot of the app page, unless a
-    /// field is focused, where they move the caret.
+    /// Back to the start of the screenshot strip, with the viewer closed: for another app or
+    /// source.
+    pub fn reset_shots(&mut self) {
+        self.shots = ScrollHandle::new();
+        self.zoom = None;
+    }
+
+    /// Left and Right show the previous and next screenshot of the app page (in the viewer
+    /// when it is open), unless a field is focused, where they move the caret.
     pub fn shot_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         let Page::App(id) = self.page().clone() else {
             return;
@@ -684,11 +778,20 @@ impl Emporio {
         if n == 0 {
             return;
         }
-        let cur = self.shot.min(n - 1);
-        let next = cur.saturating_add_signed(delta).min(n - 1);
-        if next != cur {
-            self.shot = next;
-            cx.notify();
+        match self.zoom {
+            Some(cur) => {
+                let cur = cur.min(n - 1);
+                let next = cur.saturating_add_signed(delta).min(n - 1);
+                if next != cur {
+                    self.zoom = Some(next);
+                    cx.notify();
+                }
+            }
+            None => {
+                if strip_step(&self.shots, n, delta) {
+                    cx.notify();
+                }
+            }
         }
         cx.stop_propagation();
     }
@@ -1031,7 +1134,7 @@ impl Emporio {
                             s.choose_source(&id, scope, &remote, &branch);
                             cx.notify();
                         });
-                        this.shot = 0;
+                        this.reset_shots();
                         this.set_flag(&close, false, cx);
                     })),
                 t,
@@ -1872,26 +1975,51 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let n = app.screenshots.len();
-        let cur = self.shot.min(n - 1);
         let height = if class == WidthClass::Compact {
             220.
         } else {
             metric::H_SHOT
         };
         let slide_max = self.content_width(window, class).min(metric::MEASURE);
+        let lead = lead_shot(&self.shots, n);
 
-        let mut track = div().flex().gap_4().overflow_hidden().h(px(height));
-        for (ix, shot) in app.screenshots.iter().enumerate().skip(cur).take(3) {
-            // The slide in view is loaded in full; the ones peeking in from the right at
-            // thumbnail size.
-            let url = if ix == cur {
-                shot.full.as_str()
-            } else {
-                shot.thumbnail.as_deref().unwrap_or(&shot.full)
-            };
-            let path = self.store.update(cx, |s, cx| s.image(url, cx));
-            let mut slide = div()
+        // Scrolled by the wheel, the touchpad, the arrows and Left and Right; a click opens
+        // the slide full size.
+        let mut track = div()
+            .id("shots")
+            .flex()
+            .gap_4()
+            .h(px(height))
+            .overflow_x_scroll()
+            // Only sideways swipes: the wheel keeps scrolling the page.
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.shots);
+        for (ix, shot) in app.screenshots.iter().enumerate() {
+            // Loaded once near the view: the slides seen so far and the next two.
+            let path = (ix <= lead + 2)
+                .then(|| self.store.update(cx, |s, cx| s.image(&shot.full, cx)))
+                .flatten();
+            let group = SharedString::from(format!("shot-{ix}"));
+            let caption = shot.caption.clone().map(|caption| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .px_3()
+                    .py_2()
+                    .bg(t.media_ctrl)
+                    .text_color(t.media_ctrl_fg)
+                    .text_size(text::XS)
+                    .truncate()
+                    .opacity(0.)
+                    .group_hover(group.clone(), |s| s.opacity(1.))
+                    .child(caption)
+            });
+            let slide = div()
                 .id(("shot", ix))
+                .group(group)
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1901,6 +2029,7 @@ impl Emporio {
                 .rounded(px(metric::RADIUS_LG))
                 .overflow_hidden()
                 .bg(t.art)
+                .cursor_pointer()
                 .child(match path {
                     Some(path) => img(path)
                         .h(px(height))
@@ -1911,88 +2040,208 @@ impl Emporio {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(slide_max))
+                        .w(px((height * 16. / 9.).min(slide_max)))
                         .h(px(height))
                         .child(widgets::icon("image", 48., t.art_fg))
                         .into_any_element(),
-                });
-            if ix != cur {
-                slide = slide
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shot = ix;
-                        cx.notify();
-                    }));
-            }
-            track = track.child(slide);
+                })
+                .children(caption);
+            track = track.child(
+                widgets::with_tooltip(
+                    widgets::focusable(slide, t),
+                    emporio_core::fl!("page-shot-open"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.zoom = Some(ix);
+                    cx.notify();
+                })),
+            );
         }
 
-        let arrow = |id: &'static str, icon: &'static str, label: String| {
-            widgets::with_tooltip(
-                widgets::focusable(
-                    div()
-                        .id(id)
-                        .absolute()
-                        .top(px(height / 2. - 18.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(36.))
-                        .rounded_full()
-                        .bg(t.media_ctrl)
-                        .cursor_pointer()
-                        .child(widgets::icon(icon, 18., t.media_ctrl_fg)),
-                    t,
-                ),
-                label,
-            )
+        // Each arrow while there is more that way; they float over the slides, so nothing
+        // moves when one goes.
+        let (prev, next) = strip_ends(&self.shots, n);
+        let arrow = |id: &'static str, icon: &'static str, label: String, delta: isize| {
+            media_button(id, icon, label, 36., t)
+                .absolute()
+                .top(px(height / 2. - 18.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if strip_step(&this.shots, n, delta) {
+                        cx.notify();
+                    }
+                }))
         };
-        let mut stage = div().relative().w_full().child(track);
-        if cur > 0 {
-            stage = stage.child(
-                arrow(
-                    "shot-prev",
-                    "chevron-left",
-                    emporio_core::fl!("page-shot-prev"),
-                )
-                .left(px(12.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.shot = cur - 1;
-                    cx.notify();
-                })),
-            );
-        }
-        if cur + 1 < n {
-            stage = stage.child(
-                arrow(
-                    "shot-next",
-                    "chevron-right",
-                    emporio_core::fl!("page-shot-next"),
-                )
-                .right(px(12.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.shot = cur + 1;
-                    cx.notify();
-                })),
-            );
-        }
-        let caption = app.screenshots[cur].caption.clone();
         div()
+            .relative()
+            .w_full()
+            .child(track)
+            .when(prev, |stage| {
+                stage.child(
+                    arrow(
+                        "shot-prev",
+                        "chevron-left",
+                        emporio_core::fl!("page-shot-prev"),
+                        -1,
+                    )
+                    .left(px(12.)),
+                )
+            })
+            .when(next, |stage| {
+                stage.child(
+                    arrow(
+                        "shot-next",
+                        "chevron-right",
+                        emporio_core::fl!("page-shot-next"),
+                        1,
+                    )
+                    .right(px(12.)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The screenshot viewer: the one picked in the strip as large as the window allows, its
+    /// caption, and the way to the others. A click beside it or Escape closes it.
+    fn shot_viewer(
+        &mut self,
+        app: &Arc<App>,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let n = app.screenshots.len();
+        let cur = self.zoom?.min(n.checked_sub(1)?);
+        let shot = &app.screenshots[cur];
+        let path = self.store.update(cx, |s, cx| s.image(&shot.full, cx));
+        let size = window.viewport_size();
+        // Room for the arrows at the sides, the close button above and the caption below.
+        let max_w = (f32::from(size.width) - 2. * (VIEWER_ARROW + 32.)).max(120.);
+        let max_h = (f32::from(size.height) - 128.).max(120.);
+        let picture = match path {
+            Some(path) => img(path)
+                .max_w(px(max_w))
+                .max_h(px(max_h))
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(metric::RADIUS_LG))
+                .into_any_element(),
+            None => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(max_w.min(640.)))
+                .h(px(max_h.min(360.)))
+                .rounded(px(metric::RADIUS_LG))
+                .bg(t.art)
+                .child(widgets::icon("image", 48., t.art_fg))
+                .into_any_element(),
+        };
+        let step = |id: &'static str, icon: &'static str, label: String, to: usize| {
+            media_button(id, icon, label, VIEWER_ARROW, t)
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.zoom = Some(to);
+                    cx.notify();
+                }))
+        };
+        // A missing arrow keeps its place, so that the picture stays put.
+        let gap = || div().flex_none().size(px(VIEWER_ARROW));
+        let prev = match cur.checked_sub(1) {
+            Some(to) => step(
+                "viewer-prev",
+                "chevron-left",
+                emporio_core::fl!("page-shot-prev"),
+                to,
+            )
+            .into_any_element(),
+            None => gap().into_any_element(),
+        };
+        let next = if cur + 1 < n {
+            step(
+                "viewer-next",
+                "chevron-right",
+                emporio_core::fl!("page-shot-next"),
+                cur + 1,
+            )
+            .into_any_element()
+        } else {
+            gap().into_any_element()
+        };
+        let close = media_button(
+            "viewer-close",
+            "close",
+            emporio_core::fl!("page-shot-close"),
+            VIEWER_ARROW,
+            t,
+        )
+        .absolute()
+        .top_4()
+        .right_4()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.zoom = None;
+            cx.notify();
+        }));
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .max_w(px(max_w))
+            .text_size(text::SM)
+            .text_color(t.media_ctrl_fg)
+            .children(
+                shot.caption
+                    .clone()
+                    .map(|caption| div().min_w_0().truncate().child(caption)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .mono()
+                    .opacity(0.7)
+                    .child(format!("{} / {n}", cur + 1)),
+            );
+        let viewer = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(stage)
+            .items_center()
+            .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_4()
-                    .text_size(text::XS)
-                    .text_color(t.muted)
-                    .child(div().flex_1().min_w_0().truncate().children(caption))
-                    .child(div().flex_none().mono().child(format!("{} / {n}", cur + 1))),
+                    .child(prev)
+                    .child(
+                        div()
+                            .id("viewer-picture")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(picture),
+                    )
+                    .child(next),
             )
-            .into_any_element()
+            .child(footer);
+        Some(
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    widgets::dialog_scrim("viewer-scrim", window, t)
+                        .relative()
+                        .bg(t.media_ctrl)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.zoom = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(viewer)
+                        .child(close),
+                ),
+            )
+            .priority(3)
+            .into_any_element(),
+        )
     }
 
     // Left column
