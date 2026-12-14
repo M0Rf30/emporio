@@ -76,6 +76,25 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.9.0" date="2026-12-14">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Apps that ship with the operating system are listed under Installed, found by search and can be opened.</li>
+          <li>Installed app pages show which links and files the app can open, and make it the default app in one click.</li>
+          <li>A "Start at login" switch for each installed app.</li>
+          <li>Apps recommended by your system (Flatpak preinstall) can be installed all at once.</li>
+          <li>System and configuration extensions are listed on the operating system page and can be switched off and on.</li>
+          <li>Ratings and reviews from the Open Desktop Ratings Service, shared with GNOME Software; you can vote on reviews and write your own.</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>Opening an app from another repository by its id (appstream: links, the command line, desktop search) no longer fails with "not found" when emporio has just started.</li>
+          <li>The Installed count in the sidebar includes the apps of the operating system, matching the list.</li>
+          <li>The details strip of an app page stays readable with long values, such as a long list of licenses.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.8.1" date="2026-12-13">
       <description>
         <p>Uninstalling an app offers to delete its settings and data only when it has some.</p>
