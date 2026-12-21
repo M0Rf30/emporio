@@ -136,7 +136,7 @@ uri=https://github.com/storytold/artcraft/releases/download/artcraft-v0.41.1/art
         assert!(!p.overridden);
         // Three well-known folders and the network: worth a note, nothing worse.
         let safety = safety::classify("ai.artcraft.app", p);
-        assert_eq!(safety.rating, Rating::PotentiallyUnsafe);
+        assert_eq!(safety.rating, Rating::Safe);
     }
 
     #[test]

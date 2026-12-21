@@ -472,10 +472,10 @@ pub fn classify(app_id: &str, p: &Permissions) -> Safety {
             crate::fl!("core-finding-x11-text"),
             vec![token_label(
                 "sockets",
-                if p.has_socket("x11") {
-                    "x11"
-                } else {
+                if p.has_socket("fallback-x11") {
                     "fallback-x11"
+                } else {
+                    "x11"
                 },
             )],
         ));
@@ -834,6 +834,19 @@ mod tests {
         assert_eq!(s.rating, Rating::Safe);
         assert_eq!(kinds(&s), [Kind::Audio, Kind::Network]);
         assert!(s.findings.iter().all(|f| f.severity == Severity::Low));
+    }
+
+    #[test]
+    fn built_wayland_app_with_x11_fallback_is_not_flagged_for_x11() {
+        // `flatpak build-finish --socket=wayland --socket=fallback-x11` also writes `x11`.
+        let s = classify(
+            "org.x.App",
+            &perms(
+                "[Context]\nshared=network;ipc;\nsockets=x11;wayland;pulseaudio;fallback-x11;\n",
+            ),
+        );
+        assert_eq!(s.rating, Rating::Safe);
+        assert!(!kinds(&s).contains(&Kind::X11));
     }
 
     #[test]

@@ -107,9 +107,15 @@ impl Permissions {
         self.features.iter().any(|s| s == name)
     }
 
-    /// Whether the app opens X11 windows: `x11`, or `fallback-x11` when there is no Wayland.
+    /// Whether the app opens X11 windows: `fallback-x11` when there is no Wayland, or `x11`
+    /// without `fallback-x11`. `flatpak build-finish` writes `x11` next to `fallback-x11` for
+    /// older Flatpak versions, and Flatpak drops it again while Wayland is available.
     pub fn uses_x11(&self) -> bool {
-        self.has_socket("x11") || (self.has_socket("fallback-x11") && !self.has_socket("wayland"))
+        if self.has_socket("fallback-x11") {
+            !self.has_socket("wayland")
+        } else {
+            self.has_socket("x11")
+        }
     }
 
     /// True when nothing is granted at all.
@@ -666,6 +672,11 @@ directory=lib/debug
         assert!(no_wayland.uses_x11());
         let plain = ctx("[Context]\nsockets=x11;wayland;\n").permissions();
         assert!(plain.uses_x11());
+        // What `flatpak build-finish --socket=fallback-x11 --socket=wayland` writes.
+        let built = ctx("[Context]\nsockets=x11;wayland;fallback-x11;\n").permissions();
+        assert!(!built.uses_x11());
+        let built_no_wayland = ctx("[Context]\nsockets=x11;fallback-x11;\n").permissions();
+        assert!(built_no_wayland.uses_x11());
     }
 
     #[test]
