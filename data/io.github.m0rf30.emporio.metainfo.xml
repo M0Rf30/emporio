@@ -78,6 +78,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.11.1" date="2026-12-21">
+      <description>
+        <p>Fixed: apps that use Wayland with an X11 fallback are no longer rated potentially unsafe for X11.</p>
+      </description>
+    </release>
     <release version="0.11.0" date="2026-12-14">
       <description>
         <p>New:</p>
