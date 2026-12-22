@@ -78,6 +78,17 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.11.2" date="2026-12-22">
+      <description>
+        <p>Fixed:</p>
+        <ul>
+          <li>Firmware updates install again: they always failed, claiming the download didn't match its checksum.</li>
+          <li>When a firmware update fails, the Firmware and Updates pages show why.</li>
+          <li>Menus and buttons fit long labels, such as the Italian ones.</li>
+          <li>Device names on the Firmware page stay visible in narrower windows.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.11.1" date="2026-12-21">
       <description>
         <p>Fixed: apps that use Wayland with an X11 fallback are no longer rated potentially unsafe for X11.</p>
