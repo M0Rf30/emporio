@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use super::{
-    Entry, GAP, Lists, ROW_H, ROW_IN, W_MORE, W_SIZE, W_SOURCE, W_TAG, W_VERSION, WhenBg, fixed,
-    subtitle,
+    Entry, GAP, Lists, ROW_H, ROW_IN, W_MORE, W_SIZE, W_SOURCE, W_VERSION, WhenBg, fixed, subtitle,
+    tag_cell,
 };
 use crate::{
     app::{Emporio, PAGE_PAD, Page},
@@ -193,9 +193,7 @@ impl Emporio {
                 ),
             );
         }
-        inner = inner
-            .child(fixed(W_TAG).flex().justify_end().child(tag))
-            .child(fixed(W_MORE));
+        inner = inner.child(tag_cell().child(tag)).child(fixed(W_MORE));
         if !selected {
             inner = inner.child(
                 div()

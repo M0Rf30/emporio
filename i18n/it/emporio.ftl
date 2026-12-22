@@ -1169,6 +1169,7 @@ fw-needs-activation = L'aggiornamento è installato ma non attivo
 fw-needs-activation-body = Attivalo per usare il nuovo firmware.
 fw-activate = Attiva
 fw-cannot-update = Questo dispositivo non può essere aggiornato ora
+fw-update-failed = Aggiornamento non installato:
 fw-menu-verify = Verifica il firmware
 fw-menu-store-checksums = Salva i checksum
 fw-menu-clear-results = Cancella l'ultimo risultato

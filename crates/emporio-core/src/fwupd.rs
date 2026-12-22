@@ -542,7 +542,7 @@ impl Props {
         }
     }
 
-    /// A string holding several values: `"a;b"`.
+    /// A string holding several values: `"a,b"`.
     fn split(&self, key: &str, separator: char) -> Vec<String> {
         self.string(key)
             .split(separator)
@@ -741,7 +741,7 @@ impl Device {
             version_bootloader: p.string("VersionBootloader"),
             version_format: VersionFormat::from_u32(p.u32("VersionFormat")),
             plugin: p.string("Plugin"),
-            protocols: p.split("Protocol", ';'),
+            protocols: p.split("Protocol", '|'),
             guids: p.strings("Guid"),
             instance_ids: p.strings("InstanceIds"),
             icons: p.strings("Icon"),
@@ -762,7 +762,7 @@ impl Device {
             install_duration: p.u32("InstallDuration"),
             serial: p.string("Serial"),
             branch: p.string("Branch"),
-            checksums: p.strings("Checksum"),
+            checksums: p.split("Checksum", ','),
             issues: p.strings("Issues"),
         }
     }
@@ -840,7 +840,7 @@ impl Release {
             homepage: p.string("Homepage"),
             details_url: p.string("DetailsUrl"),
             source_url: p.string("SourceUrl"),
-            checksums: p.strings("Checksum"),
+            checksums: p.split("Checksum", ','),
             flags: ReleaseFlags(flags),
             urgency: Urgency::from_u32(p.u32("Urgency")),
             issues: p.strings("Issues"),
@@ -2273,7 +2273,7 @@ mod tests {
             ("Size", v(16_777_216u64)),
             ("Created", v(1_796_000_000u64)),
             ("Locations", strs(&[location])),
-            ("Checksum", strs(&[checksum])),
+            ("Checksum", v(checksum.to_owned())),
             (
                 "TrustFlags",
                 v((ReleaseFlags::TRUSTED_PAYLOAD
@@ -2306,7 +2306,7 @@ mod tests {
                 v("UEFI System Resource Table device (updated via NVRAM)"),
             ),
             ("Plugin", v("uefi_capsule")),
-            ("Protocol", v("org.uefi.capsule;org.other")),
+            ("Protocol", v("org.uefi.capsule|org.other")),
             ("Version", v("73984")),
             ("VersionLowest", v("73728")),
             ("VersionFormat", v(12u32)),
@@ -2389,7 +2389,8 @@ mod tests {
         let release = Release::from_props(&Props::new(release_dict(
             "75.0",
             "https://fwupd.org/downloads/abc-System_Firmware.cab",
-            "2a8c5c2d1ec0a8b4b2cd0ad1d0e9e0b8c9e1b9a0",
+            "2a8c5c2d1ec0a8b4b2cd0ad1d0e9e0b8c9e1b9a0,\
+             ab841aa3738c3db11ceb41a99c5e86789ecde68dcfa20932b7cfa0ef67823c27",
         )));
         assert_eq!(release.version, "75.0");
         assert_eq!(release.remote_id, "lvfs");
@@ -2405,7 +2406,14 @@ mod tests {
         assert!(!release.flags.is_downgrade() && !release.flags.blocked());
         let job = release.to_firmware_release();
         assert_eq!(job.locations, release.locations);
-        assert_eq!(job.checksums, release.checksums);
+        // One string for every digest: each must be usable on its own.
+        assert_eq!(
+            job.checksums,
+            [
+                "2a8c5c2d1ec0a8b4b2cd0ad1d0e9e0b8c9e1b9a0",
+                "ab841aa3738c3db11ceb41a99c5e86789ecde68dcfa20932b7cfa0ef67823c27"
+            ]
+        );
         assert_eq!(job.version, "75.0");
     }
 

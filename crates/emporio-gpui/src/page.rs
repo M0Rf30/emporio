@@ -8,10 +8,10 @@ use emporio_core::{
     App, Block, Scope, UrlKind, install::Origin, overrides::Target, transaction::Op,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ObjectFit, ParentElement, Rgba, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred, div, img, point,
-    prelude::FluentBuilder, px, relative,
+    Anchor, AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ObjectFit, ParentElement, Rgba, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred, div,
+    img, point, prelude::FluentBuilder, px, relative,
 };
 
 mod system;
@@ -333,6 +333,7 @@ pub(crate) fn menu_item(
             .text_size(text::SM)
             .font_weight(weight::MEDIUM)
             .text_color(color)
+            .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
@@ -1441,12 +1442,9 @@ impl Emporio {
         let (cmd_copied, id_copied) = (copied("cmd"), copied("id"));
 
         let mut menu = div()
-            .absolute()
-            .top(px(metric::H_CONTROL + 4.))
-            .right_0()
             .flex()
             .flex_col()
-            .w(px(232.))
+            .min_w(px(232.))
             .p_1()
             .rounded(px(metric::RADIUS_MD))
             .bg(t.surface_2)
@@ -1568,7 +1566,21 @@ impl Emporio {
                 )
                 .priority(1),
             )
-            .child(deferred(menu).priority(2));
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(metric::H_CONTROL + 4.))
+                    .child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window()
+                                .child(menu),
+                        )
+                        .priority(2),
+                    ),
+            );
         wrap.into_any_element()
     }
 

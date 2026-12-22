@@ -364,6 +364,18 @@ impl Store {
             .min_by_key(|j| matches!(j.state, JobState::Queued))
     }
 
+    /// Why the last install on `device_id` failed; `None` once another one is queued.
+    pub fn firmware_failure(&self, device_id: &str) -> Option<&str> {
+        let last = self.jobs.iter().rev().find(|j| {
+            matches!(j.op, Op::FirmwareInstall { .. })
+                && firmware_op_device(&j.op) == Some(device_id)
+        })?;
+        match &last.state {
+            JobState::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Whether any firmware job runs or waits.
     pub fn firmware_busy(&self) -> bool {
         self.jobs.iter().any(|j| j.active() && j.op.is_firmware())
@@ -392,17 +404,7 @@ impl Store {
             });
         }
         let offer = self.firmware_offer(device_id).is_some();
-        if offer
-            && self
-                .jobs
-                .iter()
-                .rev()
-                .find(|j| {
-                    matches!(j.op, Op::FirmwareInstall { .. })
-                        && firmware_op_device(&j.op) == Some(device_id)
-                })
-                .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
-        {
+        if offer && self.firmware_failure(device_id).is_some() {
             return Some(TagState::Failed);
         }
         let state = self.firmware.state.as_ref()?;

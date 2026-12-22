@@ -659,6 +659,12 @@ fn fixed(w: f32) -> gpui::Div {
     div().flex_none().w(px(w))
 }
 
+/// The cell of a row's tag. Grows with a long label ("Riavvio necessario") instead of letting
+/// it run over the column before.
+fn tag_cell() -> gpui::Div {
+    div().flex().flex_none().justify_end().min_w(px(W_TAG))
+}
+
 impl Emporio {
     fn ref_icon(
         &mut self,
@@ -1143,9 +1149,7 @@ impl Emporio {
                     .into_any_element()
             }));
         }
-        inner = inner
-            .child(fixed(W_TAG).flex().justify_end().children(tag))
-            .child(more);
+        inner = inner.child(tag_cell().children(tag)).child(more);
         if !selected {
             inner = inner.child(
                 div()
@@ -1230,6 +1234,7 @@ impl Emporio {
                     .text_size(text::SM)
                     .text_color(color)
                     .cursor_pointer()
+                    .whitespace_nowrap()
                     .hover(move |s| s.bg(hover))
                     .child(widgets::icon(icon, 16., color))
                     .child(label.to_string())
@@ -1238,7 +1243,7 @@ impl Emporio {
             let mut menu = div()
                 .flex()
                 .flex_col()
-                .w(px(200.))
+                .min_w(px(200.))
                 .p_1()
                 .rounded(px(metric::RADIUS_MD))
                 .bg(t.surface_2)
@@ -1701,7 +1706,7 @@ impl Emporio {
             row = row.child(fixed(W_SIZE + 16.));
         }
         row = row
-            .child(fixed(W_TAG).flex().justify_end().child(tag))
+            .child(tag_cell().child(tag))
             .child(more)
             .child(
                 div()
@@ -1729,30 +1734,40 @@ impl Emporio {
     /// the tag. Pressing a row opens the device.
     fn firmware_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let cols = self.lists.cols;
-        let updates: Vec<(fwupd::Device, fwupd::Release, Option<TagState>)> = {
+        type Row = (
+            fwupd::Device,
+            fwupd::Release,
+            Option<TagState>,
+            Option<String>,
+        );
+        let updates: Vec<Row> = {
             let s = self.store.read(cx);
             s.firmware_updates()
                 .iter()
                 .map(|(d, r)| {
                     let tag = s.firmware_tag(&d.id, false);
-                    (d.clone(), r.clone(), tag)
+                    let failure = s.firmware_failure(&d.id).map(str::to_owned);
+                    (d.clone(), r.clone(), tag, failure)
                 })
                 .collect()
         };
         let mut rows = Vec::new();
-        for (ix, (d, r, tag)) in updates.into_iter().enumerate() {
+        for (ix, (d, r, tag, failure)) in updates.into_iter().enumerate() {
+            let failed = failure.is_some();
             let mut sub = div().flex().items_center().gap_2().min_w_0().child(
                 div()
                     .truncate()
                     .text_size(text::SM)
-                    .text_color(t.muted)
-                    .child(if d.vendor.is_empty() {
+                    .text_color(if failed { t.danger } else { t.muted })
+                    .child(if let Some(why) = failure {
+                        why
+                    } else if d.vendor.is_empty() {
                         emporio_core::fl!("fw-updates-sub")
                     } else {
                         emporio_core::fl!("fw-updates-sub-vendor", vendor = d.vendor.as_str())
                     }),
             );
-            if d.flags.needs_reboot() {
+            if d.flags.needs_reboot() && !failed {
                 sub = sub.child(widgets::status_badge(
                     Some("refresh"),
                     &emporio_core::fl!("fw-tag-reboot"),
@@ -1837,7 +1852,7 @@ impl Emporio {
                 );
             }
             row = row
-                .child(fixed(W_TAG).flex().justify_end().child(tag_el))
+                .child(tag_cell().child(tag_el))
                 .child(fixed(W_MORE))
                 .child(
                     div()
@@ -2045,9 +2060,7 @@ impl Emporio {
                     .children(u.download_size.map(widgets::bytes)),
             );
         }
-        row = row
-            .child(fixed(W_TAG).flex().justify_end().child(tag))
-            .child(more);
+        row = row.child(tag_cell().child(tag)).child(more);
         if !selected && !expanded {
             row = row.child(
                 div()
@@ -2375,6 +2388,8 @@ impl Emporio {
         };
         let scope = op_scope(&f.op);
         let (detail, detail_color, raw) = match &f.outcome {
+            // fwupd jobs already fail in words of our own.
+            Outcome::Failed(e) if f.op.is_firmware() => (e.clone(), t.fg_2, Some(e.clone())),
             Outcome::Failed(e) => (plain_error(e), t.fg_2, Some(e.clone())),
             Outcome::Cancelled => (emporio_core::fl!("lists-cancelled-detail"), t.muted, None),
             Outcome::Done => (
@@ -2485,7 +2500,7 @@ impl Emporio {
                     .num()
                     .child(clock(f.at)),
             )
-            .child(fixed(W_TAG).flex().justify_end().children(tag))
+            .child(tag_cell().children(tag))
             .into_any_element()
     }
 

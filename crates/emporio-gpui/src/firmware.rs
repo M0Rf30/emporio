@@ -993,19 +993,24 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let d = row.device;
-        let (tag, offer) = {
+        let (tag, offer, failure) = {
             let s = self.store.read(cx);
             (
                 s.firmware_tag(&d.id, false),
                 s.firmware_offer(&d.id).map(|r| r.version.clone()),
+                s.firmware_failure(&d.id).map(str::to_owned),
             )
         };
-        let sub = match problem_text(d).filter(|_| d.flags.updatable()) {
-            Some(problem) => div()
+        let note = problem_text(d)
+            .filter(|_| d.flags.updatable())
+            .map(|problem| (problem, t.warn))
+            .or(failure.map(|why| (why, t.danger)));
+        let sub = match note {
+            Some((note, color)) => div()
                 .truncate()
                 .text_size(text::SM)
-                .text_color(t.warn)
-                .child(problem),
+                .text_color(color)
+                .child(note),
             None => {
                 let line = [d.vendor.as_str(), d.summary.as_str()]
                     .into_iter()
@@ -1063,7 +1068,6 @@ impl Emporio {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
                             .child(
                                 div()
                                     .truncate()
@@ -1072,11 +1076,22 @@ impl Emporio {
                                     .text_color(t.fg)
                                     .child(d.name.clone()),
                             )
-                            .children(if class == WidthClass::Compact {
-                                Vec::new()
-                            } else {
-                                tag_badges(d, t)
-                            }),
+                            .children((class != WidthClass::Compact).then(|| {
+                                // One line in the room the name leaves: a badge that does not
+                                // fit wraps out of sight, whole, and the name stays. The empty
+                                // child lets the first badge wrap too; its gap is the space
+                                // after the name.
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .h(px(18.))
+                                    .overflow_hidden()
+                                    .child(div().h(px(18.)))
+                                    .children(tag_badges(d, t))
+                            })),
                     )
                     .child(sub),
             );
@@ -1092,7 +1107,7 @@ impl Emporio {
                 .flex()
                 .flex_none()
                 .justify_end()
-                .w(px(96.))
+                .min_w(px(96.))
                 .child(tag_el),
         )
         .child(widgets::icon("chevron-right", 14., t.meta))
@@ -1634,7 +1649,7 @@ impl Emporio {
     }
 
     /// What needs doing before the device can be updated: a lock, a pending activation, a
-    /// reason it cannot be updated now.
+    /// reason it cannot be updated now; else why the last update failed.
     fn device_banner(
         &mut self,
         device: &Device,
@@ -1700,6 +1715,19 @@ impl Emporio {
                     Tone::Warn,
                     &emporio_core::fl!("fw-cannot-update"),
                     &problem,
+                    Vec::new(),
+                    pad,
+                    t,
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(why) = self.store.read(cx).firmware_failure(&device.id) {
+            return Some(
+                widgets::banner(
+                    Tone::Danger,
+                    &emporio_core::fl!("fw-update-failed"),
+                    why,
                     Vec::new(),
                     pad,
                     t,
@@ -1796,7 +1824,7 @@ impl Emporio {
         let mut menu = div()
             .flex()
             .flex_col()
-            .w(px(256.))
+            .min_w(px(256.))
             .p_1()
             .rounded(px(metric::RADIUS_MD))
             .bg(t.surface_2)
