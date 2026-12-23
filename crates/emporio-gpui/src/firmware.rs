@@ -11,8 +11,8 @@ use std::{
 use emporio_core::{
     appstream::description_blocks,
     fwupd::{
-        self, Device, DeviceProblems, HistoryEntry, HsiLevel, HsiResult, Release, SecurityAttr,
-        UpdateState, Urgency, device_problems_text,
+        self, Device, HistoryEntry, HsiLevel, HsiResult, Release, SecurityAttr, UpdateState,
+        Urgency, device_problems_text,
     },
     transaction::Op,
 };
@@ -370,7 +370,7 @@ fn device_tags(device: &Device) -> Vec<(Option<&'static str>, String, Tone)> {
             Tone::Danger,
         ));
     }
-    if device.problems != DeviceProblems::default() && f.updatable() {
+    if problem_text(device).is_some() {
         tags.push((
             Some("warning"),
             emporio_core::fl!("fw-tag-problem"),
@@ -437,8 +437,11 @@ fn version_pair(old: &str, new: Option<&str>, t: &Theme) -> AnyElement {
     row.into_any_element()
 }
 
-/// The device's reason it cannot be updated now, in words.
+/// The device's reason it cannot be updated now, in words; `None` for a device that never can.
 fn problem_text(device: &Device) -> Option<String> {
+    if !device.flags.updatable() && !device.flags.updatable_hidden() {
+        return None;
+    }
     device_problems_text(device.problems).into_iter().next()
 }
 
@@ -1002,7 +1005,6 @@ impl Emporio {
             )
         };
         let note = problem_text(d)
-            .filter(|_| d.flags.updatable())
             .map(|problem| (problem, t.warn))
             .or(failure.map(|why| (why, t.danger)));
         let sub = match note {
@@ -1707,9 +1709,7 @@ impl Emporio {
                 .into_any_element(),
             );
         }
-        if device.flags.updatable()
-            && let Some(problem) = problem_text(device)
-        {
+        if let Some(problem) = problem_text(device) {
             return Some(
                 widgets::banner(
                     Tone::Warn,
@@ -2240,12 +2240,12 @@ impl Emporio {
             meta.push(r.remote_id.clone());
         }
         let busy = self.store.read(cx).firmware_job(&device.id).is_some();
-        let reason: Option<String> = if !device.flags.updatable() {
+        let reason: Option<String> = if let Some(p) = problem_text(device) {
+            Some(p)
+        } else if !device.flags.updatable() {
             Some(emporio_core::fl!("fw-not-updatable"))
         } else if r.flags.blocked() {
             Some(emporio_core::fl!("fw-release-blocked"))
-        } else if let Some(p) = problem_text(device) {
-            Some(p)
         } else if busy {
             Some(emporio_core::fl!("fw-busy"))
         } else {
@@ -2873,4 +2873,26 @@ fn device_strip(device: &Device, class: WidthClass, t: &Theme) -> AnyElement {
         t,
     ));
     strip_row(cells, class, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use emporio_core::fwupd::{DeviceFlags, DeviceProblems};
+
+    use super::*;
+
+    #[test]
+    fn a_problem_is_told_although_fwupd_hides_updatable() {
+        let device = |flags| Device {
+            flags,
+            problems: DeviceProblems::REQUIRE_AC_POWER,
+            ..Device::default()
+        };
+        let plug_in = emporio_core::fl!("core-firmware-problem-require-ac-power");
+        assert_eq!(
+            problem_text(&device(DeviceFlags::UPDATABLE_HIDDEN)),
+            Some(plug_in)
+        );
+        assert_eq!(problem_text(&device(DeviceFlags::INTERNAL)), None);
+    }
 }

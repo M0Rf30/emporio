@@ -151,7 +151,8 @@ impl DeviceFlags {
         self.contains(DeviceFlags::UPDATABLE)
     }
 
-    /// Updatable, but only when the user asks explicitly (`fwupdmgr install`).
+    /// Updatable once its [`DeviceProblems`] are solved: fwupd replaces `updatable` with this
+    /// while a device has one, and offers no releases for it.
     pub const fn updatable_hidden(self) -> bool {
         self.contains(DeviceFlags::UPDATABLE_HIDDEN)
     }
@@ -232,7 +233,7 @@ impl DeviceFlags {
 }
 
 flags! {
-    /// `FwupdDeviceProblem`: why an updatable device cannot be updated right now.
+    /// `FwupdDeviceProblem`: why a device cannot be updated right now.
     DeviceProblems {
         SYSTEM_POWER_TOO_LOW = 0, "system-power-too-low";
         UNREACHABLE = 1, "unreachable";
