@@ -6,7 +6,7 @@ use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use emporio_core::{
     App, Error,
-    account::{Account, Favorite, Pending, Provider, Restored, User},
+    account::{Account, Callback, Favorite, Pending, Provider, Restored, User},
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -22,9 +22,12 @@ use crate::{
     widgets::{self, Kind, TagSize, Tone},
 };
 
-/// Flathub renews the session with every request and drops it after 24 hours without one;
-/// a running process asks this often.
-const KEEP_ALIVE: Duration = Duration::from_secs(6 * 60 * 60);
+/// Flathub ends a session 24 hours after the sign-in; a running process checks this often.
+const VERIFY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long after the window got the focus the clipboard is read: Wayland compositors announce
+/// what it holds only after the focus.
+const CLIPBOARD_DELAY: Duration = Duration::from_millis(200);
+
 fn expired() -> String {
     emporio_core::fl!("system-account-expired")
 }
@@ -35,10 +38,10 @@ pub enum Flow {
     Idle,
     /// Flathub is preparing the flow for the named provider.
     Starting(String),
-    /// The browser was sent to the provider; the user pastes the address it ends on.
+    /// The browser was sent to the provider; the user brings back the address it ends on.
     Waiting(Arc<Pending>),
-    /// The pasted address is being exchanged for a session.
-    Completing(Arc<Pending>),
+    /// That address is being exchanged for a session.
+    Completing,
 }
 
 pub struct Accounts {
@@ -86,8 +89,8 @@ impl Accounts {
 }
 
 impl Store {
-    /// Reads the stored session, checks it with Flathub, loads the bookmarks, and keeps the
-    /// session alive for as long as the process runs.
+    /// Reads the stored session, checks it with Flathub, loads the bookmarks, and checks it
+    /// again now and then for as long as the process runs.
     pub fn start_account(&mut self, cx: &mut Context<Self>) {
         let account = self.accounts.account.clone();
         cx.spawn(async move |this, cx| {
@@ -125,7 +128,7 @@ impl Store {
                     }
                 }
                 first = false;
-                cx.background_executor().timer(KEEP_ALIVE).await;
+                cx.background_executor().timer(VERIFY_INTERVAL).await;
             }
         })
         .detach();
@@ -239,9 +242,13 @@ impl Store {
         .detach();
     }
 
-    pub fn reopen_sign_in(&self, cx: &mut Context<Self>) {
+    /// Opens the browser again, on a new flow: the one that is waiting may be too old for
+    /// Flathub to accept.
+    pub fn restart_sign_in(&mut self, cx: &mut Context<Self>) {
         if let Flow::Waiting(pending) = &self.accounts.flow {
-            cx.open_url(&pending.url);
+            let provider = pending.provider.clone();
+            self.accounts.flow = Flow::Idle;
+            self.begin_sign_in(provider, cx);
         }
     }
 
@@ -253,19 +260,53 @@ impl Store {
         }
     }
 
-    /// Exchanges the address the browser ended on for a session.
-    pub fn finish_sign_in(&mut self, pasted: String, cx: &mut Context<Self>) {
+    /// Finishes the sign-in with the address the user pasted.
+    pub fn finish_sign_in(&mut self, pasted: &str, cx: &mut Context<Self>) {
         let Flow::Waiting(pending) = self.accounts.flow.clone() else {
             return;
         };
+        match pending.callback(pasted) {
+            Ok(callback) => self.complete_sign_in(pending, callback, cx),
+            Err(e) => {
+                self.accounts.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Finishes the waiting sign-in if the clipboard holds the address its browser ended on;
+    /// says whether it did. Anything else in the clipboard is left alone.
+    pub fn sign_in_from_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        let Flow::Waiting(pending) = self.accounts.flow.clone() else {
+            return false;
+        };
+        let Some(callback) = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .and_then(|text| pending.callback(&text).ok())
+        else {
+            return false;
+        };
+        self.complete_sign_in(pending, callback, cx);
+        true
+    }
+
+    /// Exchanges what the browser came back with for a session.
+    fn complete_sign_in(
+        &mut self,
+        pending: Arc<Pending>,
+        callback: Callback,
+        cx: &mut Context<Self>,
+    ) {
         self.accounts.error = None;
-        self.accounts.flow = Flow::Completing(pending.clone());
+        self.accounts.flow = Flow::Completing;
         cx.notify();
         let account = self.accounts.account.clone();
+        let flow = pending.clone();
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_executor()
-                .spawn(async move { account.complete(&pending, &pasted) })
+                .spawn(async move { account.complete(&flow, &callback) })
                 .await;
             this.update(cx, |s, cx| {
                 match done {
@@ -276,10 +317,10 @@ impl Store {
                         s.reload_favorites(cx);
                     }
                     Err(e) => {
-                        // The flow cookie survives a refused code: the user may paste again.
-                        if let Flow::Completing(pending) = s.accounts.flow.clone() {
-                            s.accounts.flow = Flow::Waiting(pending);
-                        }
+                        s.accounts.flow = match e {
+                            Error::Auth(_) => Flow::Idle,
+                            _ => Flow::Waiting(pending),
+                        };
                         s.accounts.error = Some(e.to_string());
                     }
                 }
@@ -418,6 +459,24 @@ fn set_listed(list: &mut Vec<Favorite>, id: &str, listed: bool) {
 }
 
 impl Emporio {
+    /// The window got the focus: finishes a waiting sign-in if the user copied the address its
+    /// browser ended on.
+    pub fn back_from_browser(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.store.read(cx).accounts.flow, Flow::Waiting(_)) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLIPBOARD_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.store.update(cx, |s, cx| s.sign_in_from_clipboard(cx)) {
+                    this.signin_input.update(cx, |s, cx| s.emplace("", cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The sidebar footer: the user ("Signed in to Flathub"), or the way to sign in. In the
     /// rail only the picture shows.
     pub fn account_entry(&mut self, rail: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -739,7 +798,7 @@ impl Emporio {
                             .collect();
                         settings_group(
                             &emporio_core::fl!("system-account-sign-in-with"),
-                            None,
+                            Some(&emporio_core::fl!("system-account-sign-in-how")),
                             rows,
                             t,
                         )
@@ -764,7 +823,7 @@ impl Emporio {
                     t,
                 ))
             }
-            Flow::Completing(_) => {
+            Flow::Completing => {
                 body = body.child(settings_group(
                     &emporio_core::fl!("system-account-sign-in-with"),
                     None,
@@ -796,7 +855,7 @@ impl Emporio {
                         t,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.reopen_sign_in(cx))
+                        this.store.update(cx, |s, cx| s.restart_sign_in(cx))
                     }))
                     .into_any_element(),
                 ]
@@ -845,6 +904,7 @@ impl Emporio {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(text::BASE)
                         .text_color(t.fg_2)
                         .child(text),
@@ -860,7 +920,7 @@ impl Emporio {
                 typed
             };
             this.signin_input.update(cx, |s, cx| s.emplace("", cx));
-            this.store.update(cx, |s, cx| s.finish_sign_in(pasted, cx));
+            this.store.update(cx, |s, cx| s.finish_sign_in(&pasted, cx));
         };
         let steps = div()
             .flex()
@@ -909,7 +969,7 @@ impl Emporio {
                             t,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.reopen_sign_in(cx))
+                            this.store.update(cx, |s, cx| s.restart_sign_in(cx))
                         })),
                     )
                     .child(

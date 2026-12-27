@@ -1,10 +1,11 @@
 //! The Flathub account: sign-in, the stored session, and bookmarks (Flathub calls them
 //! favorites).
 //!
-//! Flathub has no API tokens. A login is the `session` cookie its backend sets (a signed
-//! Starlette session, valid for 24 hours **from the last request**: every authenticated
-//! response carries a fresh cookie, which is kept and stored again). Bazaar does the same
-//! thing inside an embedded WebKit view; emporio has no web view, so the flow is:
+//! Flathub has no API tokens. A login is the `session` cookie its backend sets: a signed
+//! Starlette session, valid for 24 hours. Only a response that changes the session carries a
+//! fresh cookie (which is kept and stored again); reading the user or the bookmarks does not, so
+//! in practice a session ends 24 hours after the sign-in. Bazaar does the same thing inside an
+//! embedded WebKit view; emporio has no web view, so the flow is:
 //!
 //! 1. [`Account::providers`] lists the login methods (`GET /auth/login`);
 //! 2. [`Account::begin`] (`GET /auth/login/{method}`) returns the provider's authorize URL and
@@ -12,10 +13,15 @@
 //! 3. the provider sends the browser to `https://flathub.org/login/{method}?code=…&state=…`
 //!    (the only redirect URI registered with the OAuth apps; it cannot be a loopback address
 //!    or a custom scheme). That page tries to finish the login with the *browser's* cookies,
-//!    which know nothing about this flow, so Flathub rejects it before using the code;
-//! 4. the user pastes that address into emporio and [`Account::complete`] POSTs the `code` and
-//!    `state` to `/auth/login/{method}` with the flow's cookie, which is exactly what the
-//!    Flathub site would have done. The reply's cookie is the signed-in session.
+//!    which know nothing about this flow, so Flathub rejects it before using the code and the
+//!    page says "Login failed";
+//! 4. the user copies that address, [`Pending::callback`] checks that it belongs to this flow,
+//!    and [`Account::complete`] POSTs the `code` and `state` to `/auth/login/{method}` with the
+//!    flow's cookie, which is exactly what the Flathub site would have done. The reply's cookie
+//!    is the signed-in session.
+//!
+//! A flow is good for 15 minutes and one code; after that, or once Flathub refused it, only a
+//! new [`Account::begin`] helps.
 //!
 //! The session is kept in the Secret Service keyring (through `oo7`, which uses the Secret
 //! portal inside a Flatpak sandbox), or, with no keyring, in a `0600` file under
@@ -75,6 +81,17 @@ pub struct Pending {
     state: String,
     /// The session cookie of the flow; it holds the expected `state`.
     cookie: String,
+}
+
+impl Pending {
+    /// Reads the address the browser ended up on; one of another sign-in is an error.
+    pub fn callback(&self, address: &str) -> Result<Callback> {
+        let callback = Callback::parse(address)?;
+        if callback.state != self.state {
+            return Err(Error::Auth(crate::fl!("core-auth-other-signin")));
+        }
+        Ok(callback)
+    }
 }
 
 /// What the provider sent the browser back with.
@@ -252,6 +269,19 @@ impl Reply {
         text.map_or_else(|| format!("HTTP {}", self.status), str::to_string)
     }
 
+    /// Why Flathub refused a sign-in, spelled out for the reasons a user can act on.
+    fn refusal(&self) -> String {
+        let detail = self.message();
+        match detail.as_str() {
+            "oauth-account-email-already-used" => crate::fl!("core-auth-email-used"),
+            "account_banned" | "account_unavailable" => crate::fl!("core-auth-account-unavailable"),
+            "gitlab-terms-not-accepted" => crate::fl!("core-auth-terms"),
+            // Flathub's flow (15 minutes) or the provider's code, which also works only once.
+            detail if detail.contains("expired") => crate::fl!("core-auth-expired"),
+            detail => crate::fl!("core-auth-refused-detail", detail = detail),
+        }
+    }
+
     fn json<T: for<'de> Deserialize<'de>>(&self) -> Result<T> {
         serde_json::from_str(&self.body)
             .map_err(|e| Error::Parse(format!("Flathub account reply: {e}")))
@@ -355,7 +385,7 @@ fn parse_redirect(body: &str) -> Result<(String, String)> {
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     session: String,
-    /// Unix time after which Flathub no longer accepts `session` unless a request renews it.
+    /// Unix time after which Flathub no longer accepts `session`.
     expires: Option<i64>,
     /// The user as last seen, so the sidebar is right before the network answers.
     user: Option<User>,
@@ -620,8 +650,8 @@ impl Account {
         }
     }
 
-    /// A call with the session cookie. The reply's cookie replaces the stored one (Flathub
-    /// renews it with every response); a 401 forgets the session.
+    /// A call with the session cookie. A cookie in the reply replaces the stored one; a 401
+    /// forgets the session.
     fn authed(&self, method: &'static str, path: String, json: Option<Value>) -> Result<Reply> {
         let cookie = self
             .lock()
@@ -721,13 +751,11 @@ impl Account {
         })
     }
 
-    /// Finishes the sign-in with what the browser came back with (see [`Callback::parse`]),
-    /// stores the session and returns the user.
-    pub fn complete(&self, pending: &Pending, pasted: &str) -> Result<User> {
-        let callback = Callback::parse(pasted)?;
-        if callback.state != pending.state {
-            return Err(Error::Auth(crate::fl!("core-auth-other-signin")));
-        }
+    /// Finishes the sign-in with what the browser came back with (see [`Pending::callback`]),
+    /// stores the session and returns the user. [`Error::Auth`] means this sign-in is over and
+    /// takes a new [`Account::begin`]; after any other error Flathub was not reached and the
+    /// same callback may be tried again.
+    pub fn complete(&self, pending: &Pending, callback: &Callback) -> Result<User> {
         let call = Call {
             method: "POST",
             path: format!("/auth/login/{}", pending.provider.method),
@@ -736,10 +764,7 @@ impl Account {
         };
         let reply = self.client.send(&call)?;
         if !reply.ok() {
-            return Err(Error::Auth(crate::fl!(
-                "core-auth-refused-detail",
-                detail = reply.message()
-            )));
+            return Err(Error::Auth(reply.refusal()));
         }
         let Some(CookieChange::Set(session, max_age)) = reply.cookie else {
             return Err(Error::Auth(crate::fl!("core-auth-no-session")));
@@ -757,7 +782,8 @@ impl Account {
             }
             Err(e) => {
                 self.forget();
-                Err(e)
+                // The code is spent.
+                Err(Error::Auth(e.to_string()))
             }
         }
     }
@@ -1052,8 +1078,8 @@ mod tests {
     }
 
     /// The whole flow against a local stand-in for the Flathub API: the flow cookie goes
-    /// back with the code, the new session is stored, every response renews it, and a sign-out
-    /// forgets it.
+    /// back with the code, the new session is stored, a renewed cookie replaces it, a reply
+    /// without one keeps it, and a sign-out forgets it.
     #[test]
     fn sign_in_favorites_and_sign_out() {
         let dir = std::env::temp_dir().join(format!("emporio-account-flow-{}", std::process::id()));
@@ -1073,7 +1099,7 @@ mod tests {
             http("200 OK", Some("session=sess2; Max-Age=86400; path=/"), user),
             http(
                 "200 OK",
-                Some("session=sess3; Max-Age=86400; path=/"),
+                None,
                 r#"[{"app_id":"org.gimp.GIMP","created_at":"2025-01-31T10:00:00"}]"#,
             ),
             http("200 OK", Some("session=sess4; Max-Age=86400; path=/"), ""),
@@ -1090,18 +1116,13 @@ mod tests {
         assert_eq!(pending.state, "ST1");
         assert!(!account.signed_in());
         assert!(matches!(
-            account.complete(
-                &pending,
-                "https://flathub.org/login/github?code=c&state=OTHER"
-            ),
+            pending.callback("https://flathub.org/login/github?code=c&state=OTHER"),
             Err(Error::Auth(_))
         ));
-        let user = account
-            .complete(
-                &pending,
-                "https://flathub.org/login/github?code=c0de&state=ST1",
-            )
+        let callback = pending
+            .callback("https://flathub.org/it/login/github?code=c0de&state=ST1")
             .unwrap();
+        let user = account.complete(&pending, &callback).unwrap();
         assert_eq!(user.name, "Mx");
         assert!(account.signed_in());
         assert_eq!(account.favorites().unwrap()[0].app_id, "org.gimp.GIMP");
@@ -1119,7 +1140,7 @@ mod tests {
             ("POST /auth/login/github HTTP/1.1", Some("session=flow1"))
         );
         assert_eq!(seen[1].2, r#"{"code":"c0de","state":"ST1"}"#);
-        // Each request after the sign-in sends the cookie the previous reply renewed.
+        // Each request after the sign-in sends the last cookie a reply set.
         assert_eq!(
             line(2),
             ("GET /auth/userinfo HTTP/1.1", Some("session=sess1"))
@@ -1129,7 +1150,7 @@ mod tests {
             line(4),
             (
                 "POST /favorites/org.gimp.GIMP/add HTTP/1.1",
-                Some("session=sess3")
+                Some("session=sess2")
             )
         );
         assert_eq!(
@@ -1143,6 +1164,70 @@ mod tests {
             line(6),
             ("POST /auth/logout HTTP/1.1", Some("session=sess5"))
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The store offers a new sign-in after `Error::Auth` and the same address again after
+    /// anything else.
+    #[test]
+    fn a_refused_sign_in_is_over_and_an_unreachable_flathub_is_not() {
+        let dir =
+            std::env::temp_dir().join(format!("emporio-account-refused-{}", std::process::id()));
+        let pending = Pending {
+            provider: Provider {
+                method: "github".into(),
+                name: "GitHub".into(),
+            },
+            url: "https://github.com/login/oauth/authorize?state=ST1".into(),
+            state: "ST1".into(),
+            cookie: "flow1".into(),
+        };
+        let callback = pending.callback("code=c0de&state=ST1").unwrap();
+        // What flathub.org answers; it drops the flow's cookie with the refusal.
+        let drop_flow = Some("session=null; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        let (base, server) = serve(vec![
+            http(
+                "500 Internal Server Error",
+                drop_flow,
+                r#"{"state":"error","error":"github login flow had an error: 'The code passed is incorrect or expired.'"}"#,
+            ),
+            http(
+                "400 Bad Request",
+                drop_flow,
+                r#"{"state":"error","error":"Login token has expired, please try again"}"#,
+            ),
+            http(
+                "409 Conflict",
+                drop_flow,
+                r#"{"state":"error","error":"oauth-account-email-already-used"}"#,
+            ),
+            http(
+                "400 Bad Request",
+                drop_flow,
+                r#"{"state":"error","error":"something new"}"#,
+            ),
+        ]);
+        let reachable = account(&base, &dir);
+        for expected in [
+            "already used",
+            "already used",
+            "e-mail address",
+            "something new",
+        ] {
+            match reachable.complete(&pending, &callback) {
+                Err(Error::Auth(message)) => {
+                    assert!(message.contains(expected), "{message}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(!reachable.signed_in());
+        }
+        server.join().unwrap();
+        let unreachable = account("http://127.0.0.1:9", &dir);
+        assert!(matches!(
+            unreachable.complete(&pending, &callback),
+            Err(Error::Http(_))
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 

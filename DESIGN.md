@@ -294,19 +294,26 @@ code, and a pure-Rust app has no web view to intercept it as Bazaar does. The fl
    that remembers the flow; emporio opens the URL in the browser.
 2. After authorizing, the browser lands on `https://flathub.org/login/{provider}?code=…&state=…`.
    The browser has no matching flow cookie, so Flathub answers its own request with an error
-   before the code is used. This page is expected to show a failure.
-3. The user pastes that address into emporio (an empty field reads the clipboard). emporio
-   checks the host is `flathub.org`, then POSTs `{code, state}` to `/auth/login/{provider}` with
-   the flow cookie, which returns the signed-in `session` cookie, and reads `/auth/userinfo`
-   (display name, login, avatar).
+   before the code is used. This page always says "Login failed"; the account page warns about
+   it before the browser opens.
+3. The user copies that address and comes back. When the window gets the focus, an address in
+   the clipboard with this flow's `state` finishes the sign-in; it can also be pasted (an empty
+   field reads the clipboard). emporio checks the host is `flathub.org`, then POSTs
+   `{code, state}` to `/auth/login/{provider}` with the flow cookie, which returns the signed-in
+   `session` cookie, and reads `/auth/userinfo` (display name, login, avatar).
+
+A flow is good for 15 minutes and one code. "Open the browser again" therefore starts a new one,
+and a refusal by Flathub leads back to the list of providers; only when Flathub could not be
+reached does the paste step stay, to try the same address again.
 
 The e-mail login of Flathub is not offered: its endpoints reject any request whose `Origin` is
 not flathub.org.
 
-**Session.** The `session` cookie is a signed Starlette cookie, valid 24 hours since the last
-request: every authenticated response carries a renewed cookie, which emporio stores again, and
-the running app verifies the session every 6 hours. After a day without use, or after
-`401 not_logged_in`, the session is dropped and a notice asks to sign in again. It is stored in
+**Session.** The `session` cookie is a signed Starlette cookie, valid 24 hours. Flathub only
+sends a new one when a request changes the session, which reading the user or the bookmarks does
+not, so a session ends 24 hours after the sign-in; a cookie that does come is stored again. The
+running app verifies the session every 6 hours. Once it is over, or after `401 not_logged_in`,
+the session is dropped and a notice asks to sign in again. It is stored in
 the Secret Service keyring (`oo7`, pure Rust; attributes `application=io.github.m0rf30.emporio`,
 `service=flathub-session`; inside a Flatpak oo7 uses the Secret portal). Without a keyring it
 falls back to `$XDG_DATA_HOME/emporio/flathub-session.json`, written 0600 and atomically.

@@ -239,8 +239,12 @@ impl Emporio {
             // the window's keys only reach the views on the focus path.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             // The hero turns only while the window has the focus.
-            cx.observe_window_activation(window, |this, window, _| {
-                this.explore.set_active(window.is_window_active())
+            cx.observe_window_activation(window, |this, window, cx| {
+                let active = window.is_window_active();
+                this.explore.set_active(active);
+                if active {
+                    this.back_from_browser(cx);
+                }
             }),
             cx.subscribe(&search, |this, _, _: &TextChanged, cx| {
                 this.search_changed(cx)
