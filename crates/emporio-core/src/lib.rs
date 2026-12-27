@@ -69,6 +69,17 @@ pub mod transaction;
 
 pub use model::*;
 
+/// `bytes` in lowercase hex, as checksums are written.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
 /// Every fallible call in this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -84,7 +95,7 @@ pub enum Error {
     /// Flathub refused or could not finish a sign-in; carries a message for the user.
     Auth(String),
     /// A call that needs a Flathub session was made without one, or Flathub no longer
-    /// accepts the stored session (it lasts 24 hours from the last request).
+    /// accepts the stored session (it lasts 24 hours from the sign-in).
     Unauthorized,
     /// The system bus, systemd-sysupdated, logind or systemd failed a request; carries a
     /// message for the user.

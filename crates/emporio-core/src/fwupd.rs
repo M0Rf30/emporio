@@ -1677,7 +1677,7 @@ impl Watch {
 /// The lowercase hex SHA-256 of a (small) file.
 fn sha256_file(path: &Path) -> Result<String> {
     use sha2::Digest;
-    Ok(format!("{:x}", sha2::Sha256::digest(std::fs::read(path)?)))
+    Ok(crate::hex(&sha2::Sha256::digest(std::fs::read(path)?)))
 }
 
 /// A file name for a cached download: the last component of the URL's path, or `fallback`.
@@ -1772,9 +1772,9 @@ impl Check {
     fn matches(self) -> bool {
         use sha2::Digest;
         let actual = match self.state {
-            CheckState::Sha1(h) => format!("{:x}", h.finalize()),
-            CheckState::Sha256(h) => format!("{:x}", h.finalize()),
-            CheckState::Sha512(h) => format!("{:x}", h.finalize()),
+            CheckState::Sha1(h) => crate::hex(&h.finalize()),
+            CheckState::Sha256(h) => crate::hex(&h.finalize()),
+            CheckState::Sha512(h) => crate::hex(&h.finalize()),
         };
         actual == self.expected
     }
@@ -2608,8 +2608,8 @@ mod tests {
     #[test]
     fn the_strongest_checksum_is_the_one_checked() {
         let data = b"firmware";
-        let sha1 = format!("{:x}", sha1::Sha1::digest(data));
-        let sha256 = format!("{:x}", sha2::Sha256::digest(data));
+        let sha1 = crate::hex(&sha1::Sha1::digest(data));
+        let sha256 = crate::hex(&sha2::Sha256::digest(data));
         let check = |checksums: &[&str], body: &[u8]| {
             let checksums: Vec<String> = checksums.iter().map(|c| (*c).to_owned()).collect();
             Check::for_checksums(&checksums).map(|mut c| {
@@ -3194,7 +3194,7 @@ mod tests {
         FirmwareRelease {
             version: "75.0".into(),
             locations: vec![format!("{}/firmware.cab", mock.http.base)],
-            checksums: vec![format!("{:x}", sha2::Sha256::digest(body))],
+            checksums: vec![crate::hex(&sha2::Sha256::digest(body))],
             size: body.len() as u64,
             flags: ReleaseFlags::TRUSTED_PAYLOAD,
         }
@@ -3477,7 +3477,7 @@ mod tests {
         let mock = mock(slow);
         let release = FirmwareRelease {
             locations: vec![format!("{}/firmware.cab", mock.http.base)],
-            checksums: vec![format!("{:x}", sha2::Sha256::digest(b"slow"))],
+            checksums: vec![crate::hex(&sha2::Sha256::digest(b"slow"))],
             size: 5_000_000,
             ..FirmwareRelease::default()
         };
@@ -3510,7 +3510,7 @@ mod tests {
     fn a_payload_that_fails_its_checksum_is_refused() {
         let mock = mock_with(b"tampered");
         let release = FirmwareRelease {
-            checksums: vec![format!("{:x}", sha2::Sha256::digest(b"genuine"))],
+            checksums: vec![crate::hex(&sha2::Sha256::digest(b"genuine"))],
             ..release_of(&mock, b"tampered")
         };
         let mut running = transaction::spawn_firmware(
@@ -3705,10 +3705,7 @@ mod tests {
         // The daemon already has this signature: the metadata is unchanged and is not
         // handed over, even when forced (the daemon would refuse it as not newer).
         let unchanged = Remote {
-            checksum_sig: format!(
-                "{:x}",
-                <sha2::Sha256 as sha2::Digest>::digest(b"remote-sig")
-            ),
+            checksum_sig: crate::hex(&sha2::Sha256::digest(b"remote-sig")),
             ..old.clone()
         };
         assert!(!mock.client.refresh_metadata(&unchanged, true).unwrap());

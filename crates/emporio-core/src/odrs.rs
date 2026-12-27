@@ -323,10 +323,9 @@ struct Identity {
 /// The salted hash GNOME Software calls the user hash. `machine_id` is the file's text as it
 /// is, newline included: that is what GNOME Software hashes.
 fn user_hash_of(user: &str, machine_id: &str) -> String {
-    format!(
-        "{:x}",
-        Sha1::digest(format!("gnome-software[{user}:{machine_id}]"))
-    )
+    crate::hex(&Sha1::digest(format!(
+        "gnome-software[{user}:{machine_id}]"
+    )))
 }
 
 /// `/etc/machine-id`, the host's (`/run/host/etc/machine-id`) when sandboxed.
