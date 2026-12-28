@@ -78,6 +78,22 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.11.4" date="2026-12-28">
+      <description>
+        <p>New: uninstalling from the Installed list asks first and can also delete the app's settings and data.</p>
+        <p>Fixed:</p>
+        <ul>
+          <li>Signing in to Flathub: the steps are readable in full, copying the address finishes the sign-in by itself, and a refusal says why.</li>
+          <li>Telegram, Bitwarden and other apps whose ID ends in .desktop can be installed.</li>
+          <li>Removing a repository also uninstalls its apps, as the button says, instead of leaving them without updates.</li>
+          <li>A crafted .flatpakref or .flatpak file can no longer show a different app or other permissions than it installs.</li>
+          <li>Permission changes keep what Flatseal or flatpak override changed meanwhile, and Start at login keeps your own entry.</li>
+          <li>One broken blocklist no longer disables the others.</li>
+          <li>Restart after a firmware update works on every system, waits for running installs, and becomes a shutdown where the firmware needs one.</li>
+          <li>Tab stays inside dialogs, and clicks no longer reach what is behind a menu.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.11.3" date="2026-12-23">
       <description>
         <p>Fixed: when a device can't be updated right now, the Firmware page says why, for example that the charger must be plugged in.</p>
