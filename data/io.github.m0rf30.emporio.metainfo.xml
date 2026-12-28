@@ -78,6 +78,16 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.12.0" date="2026-12-28">
+      <description>
+        <p>New: operating system updates on systems that use rpm-ostree, such as Fedora Silverblue, Kinoite and Universal Blue.</p>
+        <ul>
+          <li>The OS page shows the running, installed and newest versions, and updates with progress.</li>
+          <li>A banner offers the restart when an update is installed.</li>
+          <li>Where checking for updates needs an administrator, emporio only checks when you ask it to.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.11.4" date="2026-12-28">
       <description>
         <p>New: uninstalling from the Installed list asks first and can also delete the app's settings and data.</p>
