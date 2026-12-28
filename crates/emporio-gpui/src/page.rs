@@ -5,7 +5,11 @@
 use std::{sync::Arc, time::Duration};
 
 use emporio_core::{
-    App, Block, Scope, UrlKind, install::Origin, overrides::Target, transaction::Op,
+    App, Block, RefKey, Scope, UrlKind,
+    flatpakref::valid_id,
+    install::Origin,
+    overrides::Target,
+    transaction::{Op, valid_remote_name},
 };
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement,
@@ -368,7 +372,6 @@ impl Emporio {
                     (
                         self.app_body(&app, window, t, cx),
                         self.shot_viewer(&app, window, t, cx)
-                            .or_else(|| self.uninstall_dialog(&app, window, t, cx))
                             .or_else(|| self.review_dialog(&app, window, t, cx)),
                     )
                 }
@@ -730,17 +733,6 @@ impl Emporio {
         Some(widgets::banner(tone, &notice, "", actions, pad, t).into_any_element())
     }
 
-    pub fn uninstall_dialog_open(&self, id: &str, cx: &gpui::App) -> bool {
-        self.store
-            .read(cx)
-            .details
-            .is_open(&format!("uninstall:{id}"))
-    }
-
-    pub fn close_uninstall_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.set_flag(&format!("uninstall:{id}"), false, cx);
-    }
-
     /// Back to the start of the screenshot strip, with the viewer closed: for another app or
     /// source.
     pub fn reset_shots(&mut self) {
@@ -751,7 +743,7 @@ impl Emporio {
     /// Left and Right show the previous and next screenshot of the app page (in the viewer
     /// when it is open), unless a field is focused, where they move the caret.
     pub fn shot_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
-        let Page::App(id) = self.page().clone() else {
+        let (Page::App(id) | Page::File(id)) = self.page().clone() else {
             return;
         };
         let k = &ev.keystroke;
@@ -839,7 +831,7 @@ impl Emporio {
                 .text_color(t.fg)
                 .child(app.name.clone()),
         );
-        if app.verified {
+        if app.verified && !self.store.read(cx).foreign_ref(&app.id) {
             title = title.child(widgets::with_tooltip(
                 div()
                     .id("verified")
@@ -953,7 +945,7 @@ impl Emporio {
             .map(|r| {
                 format!(
                     "{} · {} ({})",
-                    scope_key(r.scope),
+                    scope_label(r.scope),
                     self.remote_title(&r.origin, cx),
                     r.branch
                 )
@@ -1466,7 +1458,10 @@ impl Emporio {
                 })),
             );
         }
-        if !from_file {
+        // The id comes from a remote's appstream and this is pasted into a shell: offered
+        // only when nothing in it can be more than a name.
+        let safe = valid_id(&app.id) && valid_id(app.branch()) && valid_remote_name(&app.remote);
+        if !from_file && safe {
             let command = if app.branch() == "stable" {
                 format!("flatpak install {} {}", app.remote, app.id)
             } else {
@@ -1530,11 +1525,9 @@ impl Emporio {
                 })),
             );
         }
-        if installed.is_some() && !busy {
-            let (confirm, close) = (format!("uninstall:{}", app.id), key.clone());
-            // Deleting the data is opted into on each opening, never remembered.
-            let data = format!("uninstall-data:{}", app.id);
-            let app_id = app.id.clone();
+        if let Some(r) = installed.as_ref().filter(|_| !busy) {
+            let (ask, name) = (RefKey::new(r.scope, &r.id, &r.branch), app.name.clone());
+            let close = key.clone();
             menu = menu.child(div().my_1().h(px(1.)).bg(t.border)).child(
                 menu_item(
                     "menu-uninstall",
@@ -1545,10 +1538,7 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_flag(&close, false, cx);
-                    this.set_flag(&data, false, cx);
-                    this.store
-                        .update(cx, |s, cx| s.check_user_data(&app_id, cx));
-                    this.set_flag(&confirm, true, cx);
+                    this.ask_uninstall(ask.clone(), name.clone(), cx);
                 })),
             );
         }
@@ -1601,148 +1591,6 @@ impl Emporio {
             layer = layer.bg(tint);
         }
         layer
-    }
-
-    /// The confirmation of Uninstall: a dialog over a scrim.
-    fn uninstall_dialog(
-        &mut self,
-        app: &Arc<App>,
-        window: &Window,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let key = format!("uninstall:{}", app.id);
-        let store = self.store.read(cx);
-        if !store.details.is_open(&key) {
-            return None;
-        }
-        let r = store.installed_app(&store.page_key(app)).cloned()?;
-        // Shown once the check of `~/.var/app/<id>` answers, which takes a moment at most.
-        let has_data = store.details.user_data(&app.id)?;
-        let data_key = format!("uninstall-data:{}", app.id);
-        let delete_data = has_data && store.details.is_open(&data_key);
-        let cancel_key = key.clone();
-        let cancel = widgets::button(
-            "uninstall-cancel",
-            &emporio_core::fl!("page-cancel"),
-            Kind::Default,
-            None,
-            t,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.set_flag(&cancel_key, false, cx)));
-        let (id, branch, scope, title) = (
-            app.id.clone(),
-            r.branch.clone(),
-            r.scope,
-            emporio_core::fl!("page-job-removing", name = app.name.as_str()),
-        );
-        let confirm_key = key.clone();
-        let (solid, solid_on) = (t.danger, t.panel);
-        let confirm = widgets::focusable(
-            div()
-                .id("uninstall-confirm")
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(metric::H_CONTROL))
-                .px(px(14.))
-                .rounded(px(metric::RADIUS_SM))
-                .bg(solid)
-                .text_color(solid_on)
-                .text_size(text::SM)
-                .font_weight(weight::STRONG)
-                .cursor_pointer()
-                .hover(move |s| s.opacity(0.9))
-                .child(emporio_core::fl!("page-uninstall-confirm")),
-            t,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_flag(&confirm_key, false, cx);
-            this.enqueue(
-                Op::Uninstall {
-                    id: id.clone(),
-                    branch: branch.clone(),
-                    scope,
-                    delete_data,
-                },
-                title.clone(),
-                cx,
-            );
-        }));
-        let dialog = div()
-            .id("uninstall-dialog")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w_full()
-            .max_w(px(480.))
-            .p_5()
-            .rounded(px(metric::RADIUS_LG))
-            .bg(t.surface)
-            .shadow(t.shadow_dialog.to_vec())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(text::LG)
-                    .font_weight(weight::STRONG)
-                    .text_color(t.fg)
-                    .child(emporio_core::fl!(
-                        "page-uninstall-title",
-                        name = app.name.as_str()
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(text::BASE)
-                    .text_color(t.fg_2)
-                    .child(if !has_data {
-                        emporio_core::fl!("page-uninstall-body-no-data")
-                    } else if delete_data {
-                        emporio_core::fl!("page-uninstall-body-data", id = app.id.as_str())
-                    } else {
-                        emporio_core::fl!("page-uninstall-body", id = app.id.as_str())
-                    }),
-            )
-            .when(has_data, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(text::BASE)
-                        .text_color(t.fg)
-                        .child(widgets::switch("uninstall-data", delete_data, t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_flag(&data_key, !delete_data, cx)
-                            }),
-                        ))
-                        .child(emporio_core::fl!("page-uninstall-delete-data")),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_2()
-                    .child(cancel)
-                    .child(confirm),
-            );
-        let close = key;
-        Some(
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    widgets::dialog_scrim("uninstall-scrim", window, t)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.set_flag(&close, false, cx)),
-                        )
-                        .child(dialog),
-                ),
-            )
-            .priority(3)
-            .into_any_element(),
-        )
     }
 
     // Metadata strip
@@ -2077,6 +1925,8 @@ impl Emporio {
             media_button(id, icon, label, 36., t)
                 .absolute()
                 .top(px(height / 2. - 18.))
+                // Not a click on the slide underneath too.
+                .occlude()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if strip_step(&this.shots, n, delta) {
                         cx.notify();
@@ -2237,7 +2087,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    widgets::dialog_scrim("viewer-scrim", window, t)
+                    self.modal_scrim("viewer-scrim", window, t)
                         .relative()
                         .bg(t.media_ctrl)
                         .on_mouse_down(

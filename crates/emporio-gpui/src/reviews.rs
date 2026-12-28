@@ -1040,7 +1040,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    widgets::dialog_scrim("review-scrim", window, t)
+                    self.modal_scrim("review-scrim", window, t)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| this.close_review_dialog(cx)),

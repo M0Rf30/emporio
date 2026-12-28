@@ -267,7 +267,7 @@ enum FwDialog {
 impl Emporio {
     fn fw_dialog(&self, cx: &gpui::App) -> Option<FwDialog> {
         let fw = &self.store.read(cx).firmware;
-        if fw.request.is_some() {
+        if fw.shown_request().is_some() {
             Some(FwDialog::Request)
         } else if self.firmware_ui.confirm.is_some() {
             Some(FwDialog::Confirm)
@@ -297,7 +297,7 @@ impl Emporio {
         match dialog {
             FwDialog::Request => |this, cx| {
                 this.store.update(cx, |s, cx| {
-                    s.firmware.request = None;
+                    s.firmware.dismiss_request();
                     cx.notify();
                 })
             },
@@ -1807,11 +1807,10 @@ impl Emporio {
     /// The ⋯ menu: verify, store checksums, forget the last result, copy the device id.
     fn device_menu(&mut self, device: &Device, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let button =
-            widgets::icon_button("fw-more", "dots", &emporio_core::fl!("page-more"), None, t)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.firmware_ui.menu = !this.firmware_ui.menu;
-                    cx.notify();
-                }));
+            widgets::icon_button("fw-more", "dots", &emporio_core::fl!("page-more"), None, t);
+        let button = Self::menu_trigger(button, self.firmware_ui.menu, cx, |this, show, _| {
+            this.firmware_ui.menu = show;
+        });
         let mut wrap = div().relative().child(button);
         if !self.firmware_ui.menu {
             return wrap.into_any_element();
@@ -2362,7 +2361,7 @@ impl Emporio {
     ) -> AnyElement {
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
-                widgets::dialog_scrim(id, window, t)
+                self.modal_scrim(id, window, t)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| close(this, cx)),
@@ -2388,7 +2387,13 @@ impl Emporio {
         const SHOWN: &str = "fw_dialog checked it";
         let shown = match dialog {
             FwDialog::Request => {
-                let request = self.store.read(cx).firmware.request.clone().expect(SHOWN);
+                let request = self
+                    .store
+                    .read(cx)
+                    .firmware
+                    .shown_request()
+                    .cloned()
+                    .expect(SHOWN);
                 self.request_dialog(&request, window, t, cx)
             }
             FwDialog::Confirm => {

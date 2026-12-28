@@ -137,14 +137,18 @@ pub struct FirmwareSlot {
     pub refresh_error: Option<String>,
     /// The pages of devices that were opened.
     pub details: HashMap<String, Detail>,
-    /// What fwupd asks the user to do right now.
-    pub request: Option<FirmwareRequest>,
+    /// What fwupd asks the user to do right now; gone when its job ends.
+    request: Option<FirmwareRequest>,
+    /// What it asked to be done after an update: stays until dismissed.
+    after: Vec<FirmwareRequest>,
     /// A `.cab` waiting for the user's confirmation.
     pub file: Option<FileCheck>,
     /// The restart banner was put away for these devices.
     pub restart_later: Option<String>,
     /// Devices we installed firmware on that needs a restart to take effect.
     installed_restart: BTreeSet<String>,
+    /// One of them is only applied by shutting down.
+    installed_shutdown: bool,
     generation: u64,
     /// When the metadata was last looked at for staleness (or the app started).
     checked: Option<i64>,
@@ -159,6 +163,57 @@ impl FirmwareSlot {
     /// Known to have no fwupd (loaded, and nothing found); false while still loading.
     pub fn absent(&self) -> bool {
         self.read_once && !self.available
+    }
+
+    /// The request to show: the one of the running update, else the oldest left for after.
+    pub fn shown_request(&self) -> Option<&FirmwareRequest> {
+        self.request.as_ref().or_else(|| self.after.first())
+    }
+
+    /// The user closed the shown request.
+    pub fn dismiss_request(&mut self) {
+        if self.request.take().is_none() && !self.after.is_empty() {
+            self.after.remove(0);
+        }
+    }
+
+    fn ask(&mut self, request: FirmwareRequest, after: bool) {
+        if !after {
+            self.request = Some(request);
+            return;
+        }
+        // The write is over: it replaces what the job asked while writing.
+        self.end_request(request.job);
+        self.after.push(request);
+    }
+
+    fn end_request(&mut self, job: u64) {
+        if self.request.as_ref().is_some_and(|r| r.job == job) {
+            self.request = None;
+        }
+    }
+
+    /// An install on `device` succeeded: remember what finishing it takes.
+    fn installed(&mut self, device: &Device) {
+        if device.flags.needs_reboot() || device.flags.needs_shutdown() {
+            self.installed_restart.insert(device.name.clone());
+            self.installed_shutdown |= device.flags.needs_shutdown();
+            self.restart_later = None;
+        }
+    }
+
+    /// An update waiting for the machine to stop needs it off, not restarted.
+    pub fn needs_shutdown(&self) -> bool {
+        self.installed_shutdown
+            || self.state.as_ref().is_some_and(|s| {
+                s.devices.iter().any(|d| {
+                    d.flags.needs_shutdown()
+                        && matches!(
+                            d.update_state,
+                            UpdateState::Pending | UpdateState::NeedsReboot
+                        )
+                })
+            })
     }
 }
 
@@ -706,12 +761,16 @@ impl Store {
                         break;
                     }
                 }
-                let alive = this.update(cx, |s, cx| {
-                    // A job reads again when it ends; its own signals are not news.
-                    if !s.firmware_busy() {
-                        s.reload_firmware(false, cx);
-                    }
-                });
+                let alive =
+                    this.update(cx, |s, cx| {
+                        // A running job reads again when it ends; its own signals are not news.
+                        // A queued one may wait long, or be cancelled.
+                        if !s.jobs.iter().any(|j| {
+                            j.op.is_firmware() && matches!(j.state, JobState::Running { .. })
+                        }) {
+                            s.reload_firmware(false, cx);
+                        }
+                    });
                 if alive.is_err() {
                     break;
                 }
@@ -848,9 +907,7 @@ impl Store {
         if !op.is_firmware() {
             return;
         }
-        if self.firmware.request.as_ref().is_some_and(|r| r.job == id) {
-            self.firmware.request = None;
-        }
+        self.firmware.end_request(id);
         match op {
             // An empty message is a cancelled job: it says nothing about the metadata.
             Op::FirmwareRefresh { .. } => match outcome {
@@ -859,15 +916,10 @@ impl Store {
                 Err(_) => {}
             },
             Op::FirmwareInstall { device_id, .. } if outcome.is_ok() => {
-                let restart = self
-                    .firmware
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.devices.iter().find(|d| &d.id == device_id))
-                    .filter(|d| d.flags.needs_reboot() || d.flags.needs_shutdown());
-                if let Some(device) = restart {
-                    self.firmware.installed_restart.insert(device.name.clone());
-                    self.firmware.restart_later = None;
+                if let Some(state) = self.firmware.state.clone()
+                    && let Some(device) = state.devices.iter().find(|d| &d.id == device_id)
+                {
+                    self.firmware.installed(device);
                 }
             }
             _ => {}
@@ -875,17 +927,24 @@ impl Store {
         self.reload_firmware(false, cx);
     }
 
-    /// fwupd asks the user to do something during job `id`.
-    pub(super) fn firmware_request(&mut self, id: u64, message: String, image: Option<String>) {
+    /// fwupd asks the user to do something during job `id`, or `after` it.
+    pub(super) fn firmware_request(
+        &mut self,
+        id: u64,
+        message: String,
+        image: Option<String>,
+        after: bool,
+    ) {
         let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
             return;
         };
-        self.firmware.request = Some(FirmwareRequest {
+        let request = FirmwareRequest {
             job: id,
             title: job.title.clone(),
             message,
             image,
-        });
+        };
+        self.firmware.ask(request, after);
     }
 }
 
@@ -992,6 +1051,38 @@ mod tests {
             .map(|(d, r)| (d.name.as_str(), r.version.as_str()))
             .collect();
         assert_eq!(names, [("Alpha", "2"), ("zeta", "2")]);
+    }
+
+    #[test]
+    fn a_request_for_after_the_update_outlives_its_job() {
+        let request = |job, message: &str| FirmwareRequest {
+            job,
+            title: String::new(),
+            message: message.into(),
+            image: None,
+        };
+        let shown = |slot: &FirmwareSlot| slot.shown_request().map(|r| r.message.clone());
+        let mut slot = FirmwareSlot::default();
+        slot.ask(request(1, "do not power off"), false);
+        slot.ask(request(1, "replug"), true);
+        slot.end_request(1);
+        assert_eq!(shown(&slot).as_deref(), Some("replug"));
+        // The next job's own request covers it only while that job runs.
+        slot.ask(request(2, "keep plugged"), false);
+        assert_eq!(shown(&slot).as_deref(), Some("keep plugged"));
+        slot.end_request(2);
+        assert_eq!(shown(&slot).as_deref(), Some("replug"));
+        slot.dismiss_request();
+        assert_eq!(shown(&slot), None);
+    }
+
+    #[test]
+    fn a_shutdown_only_device_asks_for_a_shutdown() {
+        let mut slot = FirmwareSlot::default();
+        slot.installed(&device("a", "", "A", DeviceFlags::NEEDS_REBOOT));
+        assert!(!slot.needs_shutdown());
+        slot.installed(&device("b", "", "B", DeviceFlags::NEEDS_SHUTDOWN));
+        assert!(slot.needs_shutdown());
     }
 
     #[test]

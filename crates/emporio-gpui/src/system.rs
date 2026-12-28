@@ -6,13 +6,14 @@
 use std::path::PathBuf;
 
 use emporio_core::{
+    login::Power,
     sysupdate::{State, TargetClass, VersionInfo},
     transaction::Op,
 };
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
     ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, anchored,
-    deferred, div, img, point, px, relative, rgb,
+    deferred, div, img, point, prelude::FluentBuilder, px, relative, rgb,
 };
 
 use crate::{
@@ -459,11 +460,10 @@ impl Emporio {
     /// The ⋯ button of the header and its menu.
     fn system_menu(&mut self, st: &SystemState, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let button =
-            widgets::icon_button("os-more", "dots", &emporio_core::fl!("page-more"), None, t)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.system_ui.menu = !this.system_ui.menu;
-                    cx.notify();
-                }));
+            widgets::icon_button("os-more", "dots", &emporio_core::fl!("page-more"), None, t);
+        let button = Self::menu_trigger(button, self.system_ui.menu, cx, |this, show, _| {
+            this.system_ui.menu = show;
+        });
         let mut wrap = div().relative().child(button);
         if !self.system_ui.menu {
             return wrap.into_any_element();
@@ -723,18 +723,10 @@ impl Emporio {
             &emporio_core::fl!("lists-more"),
             None,
             t,
-        )
-        .on_click({
+        );
+        let button = Self::menu_trigger(button, open, cx, {
             let version = version.clone();
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.system_ui.row_menu = if this.system_ui.row_menu.as_deref() == Some(&version) {
-                    None
-                } else {
-                    Some(version.clone())
-                };
-                cx.notify();
-            })
+            move |this, show, _| this.system_ui.row_menu = show.then(|| version.clone())
         });
         let mut wrap = div().relative().flex_none().child(button);
         if open {
@@ -1051,7 +1043,8 @@ impl Emporio {
             )
     }
 
-    /// "Restart now?" over a scrim, while it asks.
+    /// "Restart now?", or "Shut down?" for firmware that needs it, over a scrim while it
+    /// asks. It says why not while a job holds the machine.
     pub fn restart_dialog(
         &mut self,
         window: &Window,
@@ -1065,6 +1058,23 @@ impl Emporio {
             this.system_ui.restart_confirm = false;
             cx.notify();
         };
+        let (action, blocked) = {
+            let store = self.store.read(cx);
+            (store.power_action(), store.power_blocked())
+        };
+        let (label, title, body) = match action {
+            Power::Reboot => (
+                emporio_core::fl!("os-restart-now"),
+                emporio_core::fl!("os-restart-confirm-title"),
+                emporio_core::fl!("os-restart-confirm-body"),
+            ),
+            Power::PowerOff => (
+                emporio_core::fl!("os-shutdown-now"),
+                emporio_core::fl!("os-shutdown-confirm-title"),
+                emporio_core::fl!("os-shutdown-confirm-body"),
+            ),
+        };
+        let reason = blocked.then(|| emporio_core::fl!("power-busy"));
         let cancel = widgets::button(
             "restart-cancel",
             &emporio_core::fl!("page-cancel"),
@@ -1075,15 +1085,17 @@ impl Emporio {
         .on_click(cx.listener(move |this, _, _, cx| close(this, cx)));
         let confirm = widgets::button(
             "restart-confirm",
-            &emporio_core::fl!("os-restart-now"),
+            &label,
             Kind::Primary,
-            None,
+            reason.clone().map(Into::into),
             t,
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            close(this, cx);
-            this.store.update(cx, |s, cx| s.reboot(cx));
-        }));
+        .when(!blocked, |b| {
+            b.on_click(cx.listener(move |this, _, _, cx| {
+                close(this, cx);
+                this.store.update(cx, |s, cx| s.power(cx));
+            }))
+        });
         let dialog = div()
             .id("restart-dialog")
             .flex()
@@ -1101,13 +1113,13 @@ impl Emporio {
                     .text_size(text::LG)
                     .font_weight(weight::STRONG)
                     .text_color(t.fg)
-                    .child(emporio_core::fl!("os-restart-confirm-title")),
+                    .child(title),
             )
             .child(
                 div()
                     .text_size(text::BASE)
                     .text_color(t.fg_2)
-                    .child(emporio_core::fl!("os-restart-confirm-body")),
+                    .child(reason.unwrap_or(body)),
             )
             .child(
                 div()
@@ -1121,7 +1133,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    widgets::dialog_scrim("restart-scrim", window, t)
+                    self.modal_scrim("restart-scrim", window, t)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| close(this, cx)),

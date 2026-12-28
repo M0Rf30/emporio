@@ -613,10 +613,13 @@ fn is_own_name(app_id: &str, name: &str) -> bool {
 }
 
 fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
+    // Read access to everything already says all there is about reading.
+    let read_all = p.filesystems.iter().any(|f| reach(&f.path) == Reach::All);
     let access = |reach_kind: Reach| -> Vec<(&str, FsMode)> {
         p.filesystems
             .iter()
             .filter(|f| reach(&f.path) == reach_kind)
+            .filter(|f| reach_kind == Reach::All || !read_all || f.mode != FsMode::ReadOnly)
             .map(|f| (f.path.as_str(), f.mode))
             .collect()
     };
@@ -637,6 +640,8 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
                 crate::fl!("core-finding-all-files-rw-text"),
                 items(&all),
             ));
+            // Everything below is already covered.
+            return;
         } else {
             out.push(finding(
                 Kind::AllFiles,
@@ -646,8 +651,6 @@ fn filesystem_findings(p: &Permissions, out: &mut Vec<Finding>) {
                 items(&all),
             ));
         }
-        // Everything below is already covered.
-        return;
     }
     let home = access(Reach::Home);
     if !home.is_empty() {
@@ -890,6 +893,19 @@ mod tests {
         assert_eq!(home_ro.rating, Rating::PotentiallyUnsafe);
         let home_rw = classify("a", &perms("[Context]\nfilesystems=~;\n"));
         assert_eq!(home_rw.rating, Rating::Unsafe);
+    }
+
+    #[test]
+    fn read_only_host_does_not_hide_writable_access() {
+        let kinds_of = |list: &str| {
+            kinds(&classify(
+                "a",
+                &perms(&format!("[Context]\nfilesystems={list}\n")),
+            ))
+        };
+        assert!(kinds_of("host:ro;home;").contains(&Kind::HomeFolder));
+        assert!(kinds_of("host:ro;xdg-config/autostart;").contains(&Kind::SystemFiles));
+        assert_eq!(kinds_of("host:ro;home:ro;"), [Kind::AllFiles]);
     }
 
     #[test]

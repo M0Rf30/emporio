@@ -14,12 +14,14 @@ use emporio_core::{
 };
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Rgba,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, point, prelude::FluentBuilder, px, uniform_list,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledImage, UniformListScrollHandle, Window, div, img, point, prelude::FluentBuilder, px,
+    uniform_list,
 };
 
 use crate::{
     app::{CARD_H, Emporio, Page},
+    settings::UserPrefs,
     store::{Load, Store},
     theme::{FiguresExt, Theme, WidthClass, metric, space, text, weight},
     widgets::{self, Kind, TagSize, TagState, Tone},
@@ -226,8 +228,11 @@ pub struct ExploreState {
     all_categories: bool,
     /// What the catalog scans of the offline fallbacks found.
     newest: Newest,
-    /// The search page's hits.
+    /// The search page's rows.
     search: Option<SearchCache>,
+    search_scroll: UniformListScrollHandle,
+    /// The category page's rows.
+    category: Option<CategoryCache>,
 }
 
 impl ExploreState {
@@ -237,14 +242,46 @@ impl ExploreState {
     }
 }
 
-/// The search hits of one query against one catalog, blocklist and set of local apps; kept
-/// so that repainting (the caret blinks, jobs progress) does not search again.
-struct SearchCache {
-    query: String,
+/// What every cached list is built from: the catalog, the blocklist and the language of its
+/// headings.
+struct ListSource {
     catalog: Arc<Catalog>,
     dist: Arc<Distribution>,
+    language: Option<String>,
+}
+
+impl ListSource {
+    fn new(store: &Store, language: Option<&str>) -> Self {
+        ListSource {
+            catalog: store.catalog.clone(),
+            dist: store.dist.clone(),
+            language: language.map(str::to_string),
+        }
+    }
+
+    fn is(&self, store: &Store, language: Option<&str>) -> bool {
+        Arc::ptr_eq(&self.catalog, &store.catalog)
+            && Arc::ptr_eq(&self.dist, &store.dist)
+            && self.language.as_deref() == language
+    }
+}
+
+/// The search rows of one query against one source and set of local apps; kept so that
+/// repainting (the caret blinks, jobs progress) does not search again.
+struct SearchCache {
+    query: String,
+    source: ListSource,
     local_rev: u64,
-    hits: Rc<Vec<(u32, Card)>>,
+    /// How many apps `items` holds, its headings aside.
+    total: usize,
+    items: Rc<Vec<Item>>,
+}
+
+/// The rows of one category, for the same reason.
+struct CategoryCache {
+    category: String,
+    source: ListSource,
+    items: Rc<Vec<Item>>,
 }
 
 /// The newest releases of the catalog, found once per catalog, blocklist and day rather than
@@ -355,7 +392,6 @@ impl RowStyle {
 }
 
 /// One thing in a list that mixes group headings with apps.
-#[derive(Clone)]
 enum Item {
     Heading(String),
     App(Card, Option<usize>),
@@ -1726,12 +1762,32 @@ impl Emporio {
     fn rows_list(
         &mut self,
         id: &'static str,
-        items: Vec<Item>,
+        items: Rc<Vec<Item>>,
         pad: f32,
+        scroll: Option<UniformListScrollHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = items.len();
-        let items = Rc::new(items);
+        let mut list = uniform_list(
+            id,
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let t = Theme::get(cx);
+                range
+                    .map(|ix| match &items[ix] {
+                        Item::Heading(label) => heading(label.clone(), &t).into_any_element(),
+                        Item::App(card, rank) => {
+                            this.app_row(id, ix, card, RowStyle::app(*rank), &t, cx)
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .size_full();
+        if let Some(scroll) = &scroll {
+            list = list.track_scroll(scroll);
+        }
         div()
             .flex()
             .flex_1()
@@ -1739,27 +1795,7 @@ impl Emporio {
             .w_full()
             .max_w(px(metric::CONTENT_MAX + 2. * pad))
             .px(px(pad))
-            .child(
-                uniform_list(
-                    id,
-                    count,
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        let t = Theme::get(cx);
-                        range
-                            .map(|ix| match &items[ix] {
-                                Item::Heading(label) => {
-                                    heading(label.clone(), &t).into_any_element()
-                                }
-                                Item::App(card, rank) => {
-                                    this.app_row(id, ix, card, RowStyle::app(*rank), &t, cx)
-                                }
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1()
-                .size_full(),
-            )
+            .child(list)
             .into_any_element()
     }
 
@@ -1783,18 +1819,30 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pad = WidthClass::of(window).page_pad();
-        let (items, loading): (Vec<Item>, bool) = {
+        let (items, loading) = {
             let store = self.store.read(cx);
-            (
-                store
-                    .catalog
-                    .in_category(category)
-                    .into_iter()
-                    .filter(|a| store.visible(&a.id))
-                    .map(|a| Item::App(Card::from(a), None))
-                    .collect(),
-                store.catalog_loading,
-            )
+            let language = cx.global::<UserPrefs>().0.language.as_deref();
+            let cached = self
+                .explore
+                .category
+                .take()
+                .filter(|c| c.category == category && c.source.is(store, language));
+            let cached = self.explore.category.insert(cached.unwrap_or_else(|| {
+                CategoryCache {
+                    category: category.to_string(),
+                    source: ListSource::new(store, language),
+                    items: Rc::new(
+                        store
+                            .catalog
+                            .in_category(category)
+                            .into_iter()
+                            .filter(|a| store.visible(&a.id))
+                            .map(|a| Item::App(Card::from(a), None))
+                            .collect(),
+                    ),
+                }
+            }));
+            (cached.items.clone(), store.catalog_loading)
         };
         let title = self.list_title(
             &category_label(category),
@@ -1819,7 +1867,7 @@ impl Emporio {
             )
             .into_any_element()
         } else {
-            self.rows_list("category", items, pad, cx)
+            self.rows_list("category", items, pad, None, cx)
         };
         Self::list_page(title, None, body)
     }
@@ -1905,7 +1953,7 @@ impl Emporio {
                     )
                     .into_any_element()
                 } else {
-                    self.rows_list("collection", items, pad, cx)
+                    self.rows_list("collection", Rc::new(items), pad, None, cx)
                 };
                 Self::list_page(title, None, body)
             }
@@ -1919,8 +1967,12 @@ impl Emporio {
             .search
             .as_ref()
             .filter(|c| c.query == query)
-            .and_then(|c| c.hits.first())
-            .map(|(_, card)| card.id.clone())
+            .and_then(|c| {
+                c.items.iter().find_map(|item| match item {
+                    Item::App(card, _) => Some(card.id.clone()),
+                    Item::Heading(_) => None,
+                })
+            })
     }
 
     pub fn render_search(
@@ -1931,16 +1983,25 @@ impl Emporio {
     ) -> AnyElement {
         let pad = WidthClass::of(window).page_pad();
         let query = self.query(cx);
-        let (hits, loading) = {
+        let (items, total, loading) = {
             let store = self.store.read(cx);
+            let language = cx.global::<UserPrefs>().0.language.as_deref();
             let current = self.explore.search.as_ref().is_some_and(|c| {
-                c.query == query
-                    && Arc::ptr_eq(&c.catalog, &store.catalog)
-                    && Arc::ptr_eq(&c.dist, &store.dist)
-                    && c.local_rev == store.lists_rev
+                c.query == query && c.source.is(store, language) && c.local_rev == store.lists_rev
             });
             if !current {
-                let hits = store
+                // A new query starts at its best match; a refresh leaves the list alone.
+                if self
+                    .explore
+                    .search
+                    .as_ref()
+                    .is_none_or(|c| c.query != query)
+                {
+                    self.explore
+                        .search_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                }
+                let hits: Vec<(u32, Card)> = store
                     .search(&query, SEARCH_LIMIT)
                     .into_iter()
                     .filter(|(_, a)| store.visible(&a.id))
@@ -1948,17 +2009,17 @@ impl Emporio {
                     .collect();
                 self.explore.search = Some(SearchCache {
                     query: query.clone(),
-                    catalog: store.catalog.clone(),
-                    dist: store.dist.clone(),
+                    source: ListSource::new(store, language),
                     local_rev: store.lists_rev,
-                    hits: Rc::new(hits),
+                    total: hits.len(),
+                    items: Rc::new(search_items(hits)),
                 });
             }
             let cached = self.explore.search.as_ref().expect("filled just above");
-            (cached.hits.clone(), store.catalog_loading)
+            (cached.items.clone(), cached.total, store.catalog_loading)
         };
         let title = emporio_core::fl!("explore-results-for", query = query.clone());
-        if hits.is_empty() {
+        if total == 0 {
             let count = (!loading).then(|| apps_count(0));
             let title = self.list_title(&title, count, pad, t);
             let body = if loading {
@@ -1981,29 +2042,35 @@ impl Emporio {
             };
             return Self::list_page(title, None, body);
         }
-        let total = hits.len();
         let count = if total >= SEARCH_LIMIT {
             emporio_core::fl!("explore-apps-count-more", shown = thousands(SEARCH_LIMIT))
         } else {
             apps_count(total)
         };
-        let best = hits.iter().take_while(|(s, _)| *s >= BEST_MATCH).count();
-        let mut items: Vec<Item> = Vec::with_capacity(total + 2);
-        // The groups only mean something when both exist.
-        let grouped = best > 0 && best < total;
-        for (i, (_, card)) in hits.iter().enumerate() {
-            if grouped && i == 0 {
-                items.push(Item::Heading(emporio_core::fl!("explore-best-match")));
-            }
-            if grouped && i == best {
-                items.push(Item::Heading(emporio_core::fl!("explore-apps")));
-            }
-            items.push(Item::App(card.clone(), None));
-        }
         let title = self.list_title(&title, Some(count), pad, t);
-        let list = self.rows_list("search", items, pad, cx);
+        let scroll = Some(self.explore.search_scroll.clone());
+        let list = self.rows_list("search", items, pad, scroll, cx);
         Self::list_page(title, None, list)
     }
+}
+
+/// The search rows: the best matches under their own heading, when others follow them.
+fn search_items(hits: Vec<(u32, Card)>) -> Vec<Item> {
+    let total = hits.len();
+    let best = hits.iter().take_while(|(s, _)| *s >= BEST_MATCH).count();
+    // The groups only mean something when both exist.
+    let grouped = best > 0 && best < total;
+    let mut items: Vec<Item> = Vec::with_capacity(total + 2);
+    for (i, (_, card)) in hits.into_iter().enumerate() {
+        if grouped && i == 0 {
+            items.push(Item::Heading(emporio_core::fl!("explore-best-match")));
+        }
+        if grouped && i == best {
+            items.push(Item::Heading(emporio_core::fl!("explore-apps")));
+        }
+        items.push(Item::App(card, None));
+    }
+    items
 }
 
 /// A heading between groups of a list, in a row of the list's height.

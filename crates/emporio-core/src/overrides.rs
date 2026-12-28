@@ -633,6 +633,15 @@ impl Editor {
         }
     }
 
+    /// Reads the user's file again, applies `change` to it and writes it, so that what
+    /// `flatpak override` or another tool wrote since this editor was loaded survives.
+    pub fn rewrite(&mut self, change: impl FnOnce(&mut Editor)) -> Result<()> {
+        self.file = read_file(&self.path)?;
+        self.user = Context::from_keyfile(&self.file);
+        change(self);
+        self.save()
+    }
+
     /// Writes the user's file, or deletes it when nothing is left in it.
     pub fn save(&mut self) -> Result<()> {
         self.user.write_into(&mut self.file);
@@ -653,11 +662,11 @@ impl Editor {
         Ok(())
     }
 
-    /// Forgets every change: the file is deleted, as `flatpak override --reset` does.
-    pub fn reset(&mut self) -> Result<()> {
+    /// Forgets every change: saving then deletes the file, as `flatpak override --reset`
+    /// does.
+    pub fn clear(&mut self) {
         self.user = Context::default();
         self.file = KeyFile::default();
-        self.save()
     }
 }
 
@@ -836,6 +845,66 @@ fn writes(mode: FsMode) -> bool {
     mode != FsMode::ReadOnly
 }
 
+/// Where `host` reaches among absolute paths: the system's own directories are not in it.
+const HOST_DIRS: [&str; 7] = [
+    "/home",
+    "/var/home",
+    "/media",
+    "/run/media",
+    "/mnt",
+    "/opt",
+    "/srv",
+];
+
+/// Length of the part of `path` naming a folder flatpak hides even from apps that may read
+/// what contains it: the user installation with its overrides, and other apps' data.
+fn hidden_root(path: &str) -> Option<usize> {
+    const XDG: &str = "xdg-data/flatpak";
+    let ends = |end: usize| matches!(path.as_bytes().get(end), None | Some(b'/'));
+    if path.starts_with(XDG) && ends(XDG.len()) {
+        return Some(XDG.len());
+    }
+    ["/.local/share/flatpak", "/.var/app"]
+        .iter()
+        .find_map(|dir| {
+            path.match_indices(dir)
+                .map(|(at, _)| at + dir.len())
+                .find(|&end| ends(end))
+        })
+}
+
+/// The mode `p` already gives `path`: by its own entry, else the nearest one containing it.
+fn access_to(p: &Permissions, path: &str) -> Option<FsMode> {
+    let entry = |path: &str| {
+        p.filesystems
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.mode)
+    };
+    let hidden = hidden_root(path);
+    let mut parent = Some(path);
+    while let Some(dir) = parent {
+        if hidden.is_some_and(|root| dir.len() < root) {
+            return None;
+        }
+        if let Some(mode) = entry(dir) {
+            return Some(mode);
+        }
+        parent = dir.rsplit_once('/').map(|(head, _)| head);
+    }
+    let head = path.split('/').next().unwrap_or_default();
+    let in_home = head == "home" || (head != "xdg-run" && XDG_DIRS.contains(&head));
+    let in_host = in_home
+        || HOST_DIRS.iter().any(|dir| {
+            path.strip_prefix(dir)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+    in_home
+        .then(|| entry("home"))
+        .flatten()
+        .or_else(|| in_host.then(|| entry("host")).flatten())
+}
+
 /// What `new` grants beyond `old`.
 pub fn new_grants(old: &Permissions, new: &Permissions) -> Vec<Grant> {
     let mut grants = Vec::new();
@@ -857,11 +926,7 @@ pub fn new_grants(old: &Permissions, new: &Permissions) -> Vec<Grant> {
         );
     }
     for fs in &new.filesystems {
-        let old_mode = old
-            .filesystems
-            .iter()
-            .find(|f| f.path == fs.path)
-            .map(|f| f.mode);
+        let old_mode = access_to(old, &fs.path);
         let wider = match old_mode {
             None => true,
             Some(before) => writes(fs.mode) && !writes(before),
@@ -1008,6 +1073,40 @@ mod tests {
     }
 
     #[test]
+    fn a_change_keeps_what_was_written_since_loading() {
+        let (mut e, dir) = editor(BASE, "");
+        let file = dir.join("overrides/org.x.App");
+        fs::write(&file, "[Context]\ndevices=all;\n").unwrap();
+        e.rewrite(|e| e.set_flag(Flag::Shared, "network", false))
+            .unwrap();
+        assert_eq!(e.user.flag(Flag::Devices, "all"), Some(true));
+        let written = fs::read_to_string(&file).unwrap();
+        assert!(written.contains("devices=all;") && written.contains("shared=!network;"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn access_through_a_parent_is_not_a_new_grant() {
+        let perms = |list: &str| ctx(&format!("[Context]\nfilesystems={list}\n")).permissions();
+        let old = perms("home:ro;");
+        assert!(new_grants(&old, &perms("home:ro;home/Docs:ro;xdg-download:ro;")).is_empty());
+        assert_eq!(
+            new_grants(&old, &perms("home:ro;home/Docs;")),
+            [Grant::Path {
+                path: "home/Docs".into(),
+                old: Some(FsMode::ReadOnly),
+                new: FsMode::ReadWrite,
+            }]
+        );
+        let host = perms("host;");
+        assert!(new_grants(&host, &perms("host;xdg-download;/mnt/data;")).is_empty());
+        assert_eq!(
+            new_grants(&host, &perms("host;/usr/share;xdg-run/x;")).len(),
+            2
+        );
+    }
+
+    #[test]
     fn reset_and_emptied_files_are_deleted() {
         let (mut e, dir) = editor(BASE, "[Context]\nsockets=!x11;\n");
         let file = dir.join("overrides/org.x.App");
@@ -1018,7 +1117,7 @@ mod tests {
         e.set_flag(Flag::Devices, "all", true);
         e.save().unwrap();
         assert!(file.exists());
-        e.reset().unwrap();
+        e.rewrite(Editor::clear).unwrap();
         assert!(!file.exists());
         assert!(!e.changed());
         fs::remove_dir_all(dir).unwrap();
@@ -1165,5 +1264,26 @@ mod tests {
             "music is back to read-only, home is gone"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_flatpak_hides_are_not_covered_by_what_contains_them() {
+        let grants = |old: &str, new: &str| {
+            let read = |fs: &str| {
+                permissions::from_metadata(&format!("[Context]\nfilesystems={fs};\n")).permissions
+            };
+            new_grants(&read(old), &read(new)).len()
+        };
+        for old in ["home", "host", "xdg-data"] {
+            assert_eq!(grants(old, "xdg-data/flatpak/overrides:create"), 1, "{old}");
+        }
+        assert_eq!(grants("home", "~/.local/share/flatpak"), 1);
+        assert_eq!(grants("host", "~/.var/app/org.other.App"), 1);
+        assert_eq!(grants("host", "/home/me/.var/app"), 1);
+        // Access inside the hidden folder covers what is below it.
+        assert_eq!(grants("xdg-data/flatpak", "xdg-data/flatpak/overrides"), 0);
+        // Only those folders, not names that start alike.
+        assert_eq!(grants("xdg-data", "xdg-data/flatpak-builder"), 0);
+        assert_eq!(grants("home", "~/.var/apps"), 0);
     }
 }

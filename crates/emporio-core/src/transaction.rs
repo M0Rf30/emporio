@@ -11,16 +11,18 @@
 //! report the same [`Event`]s. So do the firmware operations ([`Op::FirmwareInstall`] and
 //! friends), which run through fwupd (see [`crate::fwupd`]).
 
-use std::io::{BufRead, BufReader, Read};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::fwupd::{self, FirmwareRelease};
+use crate::images::cache_dir;
 use crate::install::installations;
 use crate::sysupdate::{self, Client, Target};
 use crate::{Error, RefKey, RefKind, Result, Scope, Update};
@@ -84,11 +86,14 @@ pub enum Op {
         source: String,
         scope: Scope,
     },
-    /// `flatpak remote-delete`; `force` also uninstalls what came from it.
+    /// `flatpak remote-delete`, after `flatpak uninstall` of `refs` when there are any: the
+    /// full refs (`app/<id>/<arch>/<branch>`) installed from the remote. Never `--force`,
+    /// which would drop the remote and leave them installed without updates. The remote stays
+    /// when the uninstall fails or is cancelled.
     RemoteDelete {
         name: String,
         scope: Scope,
-        force: bool,
+        refs: Vec<String>,
     },
     /// `flatpak remote-modify --enable|--disable`.
     RemoteEnable {
@@ -304,11 +309,12 @@ pub enum Event {
     /// fwupd asks the user to do something with a device during an update (unplug it, press a
     /// button, do not power off). `id` is the request's appstream id
     /// (`org.freedesktop.fwupd.request.do-not-power-off`), `message` its text and `image` an
-    /// optional picture (a path or URL).
+    /// optional picture (a path or URL). `after` is something to do once the update is over.
     Request {
         id: String,
         message: String,
         image: Option<String>,
+        after: bool,
     },
     /// Process exited; `Err` carries flatpak's `error:` line.
     Finished(std::result::Result<(), String>),
@@ -382,9 +388,15 @@ impl Shared {
 pub struct Running {
     events: Receiver<Event>,
     shared: Arc<Shared>,
+    /// A second `flatpak` process to run once the first one succeeds.
+    then: Option<Then>,
     last_error: Option<String>,
     finished: bool,
 }
+
+/// Builds the command of a second step when its turn comes; `None` when the first step left
+/// nothing for it to do.
+type Then = Box<dyn FnOnce() -> Option<Command> + Send>;
 
 /// Cancels the operation from another thread: kills the process, or cancels the job.
 #[derive(Clone)]
@@ -418,6 +430,33 @@ impl Running {
     /// See [`Canceller::cancellable`].
     pub fn cancellable(&self) -> bool {
         self.canceller().cancellable()
+    }
+
+    /// Starts the second step when the first process ended well; `false` when there is
+    /// none to run.
+    fn advance(&mut self) -> std::io::Result<bool> {
+        let Backend::Process(child) = &self.shared.backend else {
+            return Ok(false);
+        };
+        if self.then.is_none() {
+            return Ok(false);
+        }
+        let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+        if !child.wait()?.success() {
+            return Ok(false);
+        }
+        // Under the lock: a cancel is either seen here or kills the new process.
+        if self.shared.cancelled.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let Some(command) = self.then.take().and_then(|then| then()) else {
+            return Ok(false);
+        };
+        let (next, events) = start(command)?;
+        *child = next;
+        self.events = events;
+        self.last_error = None;
+        Ok(true)
     }
 
     fn finish(&mut self) -> Event {
@@ -483,7 +522,14 @@ impl Iterator for Running {
                 }
                 Some(event)
             }
-            Err(_) => Some(self.finish()),
+            Err(_) => match self.advance() {
+                Ok(true) => self.next(),
+                Ok(false) => Some(self.finish()),
+                Err(e) => {
+                    self.finished = true;
+                    Some(Event::Finished(Err(spawn_error(e).to_string())))
+                }
+            },
         }
     }
 }
@@ -648,14 +694,18 @@ fn argv(op: &Op) -> Vec<String> {
             name.clone(),
             source.clone(),
         ],
-        Op::RemoteDelete { name, scope, force } => {
-            let mut args = vec!["remote-delete".to_string(), scope_flag(*scope).into()];
-            if *force {
-                args.push("--force".into());
-            }
-            args.extend(["--".into(), name.clone()]);
+        // The first step of a removal with installed refs; [`delete_remote`] is the second.
+        Op::RemoteDelete { scope, refs, .. } if !refs.is_empty() => {
+            let mut args = vec![
+                "uninstall".to_string(),
+                "-y".into(),
+                scope_flag(*scope).into(),
+                "--".into(),
+            ];
+            args.extend(refs.iter().cloned());
             args
         }
+        Op::RemoteDelete { name, scope, .. } => delete_remote(name, *scope),
         Op::RemoteEnable {
             name,
             scope,
@@ -681,6 +731,25 @@ fn argv(op: &Op) -> Vec<String> {
         | Op::FirmwareRefresh { .. }
         | Op::FirmwareClearResults { .. } => unreachable!("firmware operations do not run flatpak"),
     }
+}
+
+fn delete_remote(name: &str, scope: Scope) -> Vec<String> {
+    vec![
+        "remote-delete".into(),
+        scope_flag(scope).into(),
+        "--".into(),
+        name.into(),
+    ]
+}
+
+/// Whether the `scope` installation still has the remote `name`. An installation that cannot
+/// be read counts as having it, so `flatpak` has the last word.
+fn has_remote(scope: Scope, name: &str) -> bool {
+    installations()
+        .iter()
+        .find(|i| i.scope == scope)
+        .and_then(|i| crate::install::remotes(i).ok())
+        .is_none_or(|remotes| remotes.iter().any(|r| r.name == name))
 }
 
 pub(crate) fn spawn_error(e: std::io::Error) -> Error {
@@ -738,6 +807,7 @@ pub(crate) fn spawn_firmware(client: fwupd::Client, op: &Op) -> Running {
     Running {
         events,
         shared,
+        then: None,
         last_error: None,
         finished: false,
     }
@@ -761,18 +831,34 @@ pub(crate) fn spawn_system(client: Client, op: &Op) -> Running {
     Running {
         events,
         shared,
+        then: None,
         last_error: None,
         finished: false,
     }
 }
 
 fn spawn_flatpak(op: &Op) -> Result<Running> {
-    let mut child = flatpak_command(&argv(op), true)
+    let then: Option<Then> = match op {
+        Op::RemoteDelete { name, scope, refs } if !refs.is_empty() => {
+            let (name, scope) = (name.clone(), *scope);
+            // flatpak itself deletes a `*-origin` remote along with its last ref.
+            Some(Box::new(move || {
+                has_remote(scope, &name)
+                    .then(|| flatpak_command(&delete_remote(&name, scope), true))
+            }))
+        }
+        _ => None,
+    };
+    run(flatpak_command(&argv(op), true), then).map_err(spawn_error)
+}
+
+/// Starts `command` with its output turned into events.
+fn start(mut command: Command) -> std::io::Result<(Child, Receiver<Event>)> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(spawn_error)?;
+        .spawn()?;
     let (tx, events) = channel();
     if let Some(stdout) = child.stdout.take() {
         let tx = tx.clone();
@@ -781,9 +867,15 @@ fn spawn_flatpak(op: &Op) -> Result<Running> {
     if let Some(stderr) = child.stderr.take() {
         thread::spawn(move || pump(stderr, tx));
     }
+    Ok((child, events))
+}
+
+fn run(command: Command, then: Option<Then>) -> std::io::Result<Running> {
+    let (child, events) = start(command)?;
     Ok(Running {
         events,
         shared: Arc::new(Shared::new(Backend::Process(Mutex::new(child)))),
+        then,
         last_error: None,
         finished: false,
     })
@@ -1029,10 +1121,17 @@ pub(crate) enum Detached {
 /// Starts `command` detached from our stdio, waiting up to [`LAUNCH_GRACE`] for an early
 /// failure.
 pub(crate) fn start_detached(mut command: Command) -> Result<(), Detached> {
+    // A file rather than a pipe: the program outlives us, and writing to a pipe nobody reads
+    // any more raises SIGPIPE. Without one its stderr is dropped, which beats not starting it.
+    let mut log = unlinked_file().ok();
+    let stderr = log
+        .as_ref()
+        .and_then(|file| file.try_clone().ok())
+        .map_or_else(Stdio::null, Stdio::from);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .spawn()
         .map_err(Detached::Spawn)?;
     let deadline = Instant::now() + LAUNCH_GRACE;
@@ -1042,23 +1141,40 @@ pub(crate) fn start_detached(mut command: Command) -> Result<(), Detached> {
                 return Ok(());
             }
             let mut stderr = Vec::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                pipe.read_to_end(&mut stderr).ok();
+            if let Some(file) = &mut log
+                && file.seek(SeekFrom::Start(0)).is_ok()
+            {
+                file.read_to_end(&mut stderr).ok();
             }
             return Err(Detached::Exited(stderr));
         }
         thread::sleep(Duration::from_millis(100));
     }
-    // Still running: keep draining stderr so the app never blocks on a full pipe, and reap
-    // it when it exits.
-    let stderr = child.stderr.take();
-    thread::spawn(move || {
-        if let Some(mut pipe) = stderr {
-            std::io::copy(&mut pipe, &mut std::io::sink()).ok();
-        }
-        child.wait()
-    });
+    // Still running: reap it when it exits.
+    thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// An empty file with no name left, gone once every handle on it is closed. In the cache
+/// directory, on disk, as a program may write to it for as long as it runs.
+fn unlinked_file() -> std::io::Result<File> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = cache_dir();
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!(
+        "stderr-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // Left behind by an earlier process of the same pid that died before unlinking it.
+    fs::remove_file(&path).ok();
+    let file = File::options()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&path)?;
+    fs::remove_file(&path)?;
+    Ok(file)
 }
 
 /// Whether the `flatpak` binary is reachable (on the host when sandboxed).
@@ -1413,15 +1529,29 @@ mod tests {
                 FLATHUB_REPO
             ]
         );
-        let delete = Op::RemoteDelete {
+        let delete = |refs: &[&str]| Op::RemoteDelete {
             name: "m0rf30".into(),
             scope: Scope::System,
-            force: true,
+            refs: refs.iter().map(|r| r.to_string()).collect(),
         };
+        let remote_delete = ["remote-delete", "--system", "--", "m0rf30"];
+        assert_eq!(argv(&delete(&[])), remote_delete);
+        // With something installed from it, that goes first, then the same remote-delete.
         assert_eq!(
-            argv(&delete),
-            ["remote-delete", "--system", "--force", "--", "m0rf30"]
+            argv(&delete(&[
+                "app/org.x.App/x86_64/stable",
+                "runtime/org.x.Platform/x86_64/1"
+            ])),
+            [
+                "uninstall",
+                "-y",
+                "--system",
+                "--",
+                "app/org.x.App/x86_64/stable",
+                "runtime/org.x.Platform/x86_64/1"
+            ]
         );
+        assert_eq!(delete_remote("m0rf30", Scope::System), remote_delete);
         let disable = Op::RemoteEnable {
             name: "m0rf30".into(),
             scope: Scope::User,
@@ -1441,6 +1571,44 @@ mod tests {
         assert!(!valid_remote_name("-x"));
         assert!(!valid_remote_name("a b"));
         assert!(!valid_remote_name(""));
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn a_second_step_runs_only_after_the_first_succeeds() {
+        let events = |first: &str| {
+            let then: Then = Box::new(|| Some(sh("echo second")));
+            run(sh(first), Some(then)).unwrap().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            events("echo first"),
+            [
+                Event::Log("first".into()),
+                Event::Log("second".into()),
+                Event::Finished(Ok(()))
+            ]
+        );
+        assert_eq!(
+            events("echo 'error: boom' >&2; exit 1"),
+            [
+                Event::Log("error: boom".into()),
+                Event::Finished(Err("boom".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_launch_that_fails_early_reports_its_stderr() {
+        let Err(Detached::Exited(stderr)) = start_detached(sh("echo 'error: boom' >&2; exit 1"))
+        else {
+            panic!("the failure went unnoticed");
+        };
+        assert_eq!(stderr, b"error: boom\n");
     }
 
     #[test]

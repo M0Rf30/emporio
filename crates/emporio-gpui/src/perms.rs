@@ -35,6 +35,18 @@ use crate::{
 /// (scope, app id, installed commit): an update or a new override makes a new key.
 type GrantKey = (Scope, String, String);
 
+/// One change to an override file, applied to what is shown and again to what is on disk.
+type Change = Arc<dyn Fn(&mut Editor) + Send + Sync>;
+
+/// What waits to be written to one override file.
+struct Queued {
+    /// Says which file, and on what base its changes are made.
+    editor: Editor,
+    changes: Vec<Change>,
+    /// Updates to start once the changes are on disk.
+    then: Vec<Update>,
+}
+
 #[derive(Default)]
 pub struct Perms {
     /// Loaded editors, with the commit of the app they were read for.
@@ -49,10 +61,9 @@ pub struct Perms {
     /// The load in flight for each editor; a result of an older one is dropped.
     loads: HashMap<Target, u64>,
     next_load: u64,
-    /// Changes waiting to be written, the newest per file, and the files being written now.
-    /// Writes of one file run one after the other, so the last change is the one on disk.
-    /// The third field is the updates to start once that write has landed.
-    queued: HashMap<Target, (Editor, bool, Vec<Update>)>,
+    /// Changes waiting to be written, per file, and the files being written now. Writes of
+    /// one file run one after the other, and each takes every change queued by then.
+    queued: HashMap<Target, Queued>,
     saving: HashSet<Target>,
     /// Portal answers waiting to be stored, the newest per app and permission, and the ones
     /// being stored now; stores of one answer run one after the other.
@@ -195,80 +206,76 @@ impl Store {
     pub fn edit_overrides(
         &mut self,
         target: &Target,
-        change: impl FnOnce(&mut Editor),
+        change: impl Fn(&mut Editor) + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some((_, Load::Ready(editor))) = self.perms.editors.get(target) else {
             return;
         };
-        let mut next = (**editor).clone();
-        change(&mut next);
-        self.save_editor(next, cx);
+        let editor = (**editor).clone();
+        self.change_overrides(editor, Arc::new(change), None, cx);
     }
 
     pub fn reset_overrides(&mut self, target: &Target, cx: &mut Context<Self>) {
-        let Some((_, Load::Ready(editor))) = self.perms.editors.get(target) else {
-            return;
-        };
-        let mut shown = (**editor).clone();
-        let next = shown.clone();
-        shown.user = Default::default();
-        self.editor_saved(shown);
-        self.write_editor(next, true, Vec::new(), cx);
-        cx.notify();
+        self.edit_overrides(target, Editor::clear, cx);
     }
 
-    fn save_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        self.editor_saved(editor.clone());
-        self.write_editor(editor, false, Vec::new(), cx);
-        cx.notify();
-    }
-
-    /// Writes the file of `editor` (or deletes it, for a `reset`) in the background. The
-    /// screen already shows the change; a failure says so and reads the file again. `then`
-    /// are updates to start once the file is written; a newer change takes them over.
-    fn write_editor(
+    /// Shows `change` on `shown` right away and queues it for the file; a failure says so
+    /// and reads the file again. `then` is an update to start once the file is written.
+    fn change_overrides(
         &mut self,
-        editor: Editor,
-        reset: bool,
-        mut then: Vec<Update>,
+        mut shown: Editor,
+        change: Change,
+        then: Option<Update>,
         cx: &mut Context<Self>,
     ) {
-        let target = editor.target.clone();
-        if let Some((_, _, older)) = self.perms.queued.remove(&target) {
-            then.splice(0..0, older);
-        }
-        self.perms
+        change(&mut shown);
+        let target = shown.target.clone();
+        let queued = self
+            .perms
             .queued
-            .insert(target.clone(), (editor, reset, then));
+            .entry(target.clone())
+            .or_insert_with(|| Queued {
+                editor: shown.clone(),
+                changes: Vec::new(),
+                then: Vec::new(),
+            });
+        queued.changes.push(change);
+        queued.then.extend(then);
+        self.editor_saved(shown);
+        cx.notify();
         if !self.perms.saving.insert(target.clone()) {
             return;
         }
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some((mut editor, reset, then))) =
-                    this.update(cx, |s, _| s.perms.queued.remove(&target))
+                let Ok(Some(Queued {
+                    mut editor,
+                    changes,
+                    then,
+                })) = this.update(cx, |s, _| s.perms.queued.remove(&target))
                 else {
                     break;
                 };
                 let (done, written) = cx
                     .background_executor()
                     .spawn(async move {
-                        let written = if reset { editor.reset() } else { editor.save() };
+                        let written =
+                            editor.rewrite(|e| changes.iter().for_each(|change| change(e)));
                         (editor, written)
                     })
                     .await;
                 let alive = this.update(cx, |s, cx| {
                     if let Err(e) = written {
-                        let error = e.to_string();
-                        s.notice = Some(if reset {
-                            emporio_core::fl!("system-perms-reset-failed", error = error)
-                        } else {
-                            emporio_core::fl!("system-perms-save-failed", error = error)
-                        });
+                        s.notice = Some(emporio_core::fl!(
+                            "system-perms-save-failed",
+                            error = e.to_string()
+                        ));
                         s.reload_permissions(&done.target);
                     } else {
-                        if reset && !s.perms.queued.contains_key(&done.target) {
+                        // What is on disk, other tools' changes included, unless newer
+                        // changes are already on screen.
+                        if !s.perms.queued.contains_key(&done.target) {
                             s.editor_saved(done);
                         }
                         for update in then {
@@ -310,6 +317,8 @@ impl Store {
             }
         }
         if let Some((_, state)) = self.perms.editors.get_mut(&target) {
+            // A load still in flight may have read the file as it was before.
+            self.perms.loads.remove(&target);
             *state = Load::Ready(Arc::new(editor));
         }
     }
@@ -470,11 +479,11 @@ impl Store {
             return;
         };
         let target = Target::App(installed.id.clone());
-        let grants = grants.to_vec();
         let update = update.clone();
-        // The newest known state of the file: queued, else shown, else read from disk.
+        let grants = grants.to_vec();
+        let change: Change = Arc::new(move |e: &mut Editor| e.restrict(&grants));
         if let Some(editor) = self.current_editor(&target) {
-            self.restrict_and_write(editor, &grants, update, cx);
+            self.change_overrides(editor, change, Some(update), cx);
             return;
         }
         let installations = self.installations.clone();
@@ -490,7 +499,7 @@ impl Store {
             this.update(cx, |s, cx| {
                 // An edit may have been made while the file was being read.
                 match s.current_editor(&target).map_or(loaded, Ok) {
-                    Ok(editor) => s.restrict_and_write(editor, &grants, update, cx),
+                    Ok(editor) => s.change_overrides(editor, change, Some(update), cx),
                     Err(e) => {
                         s.notice =
                             Some(emporio_core::fl!("system-perms-restrict-failed", error = e));
@@ -503,28 +512,12 @@ impl Store {
         .detach();
     }
 
-    /// The editor of `target` with every change made so far, if one is in memory.
+    /// The editor of `target` as shown, else as queued, if one is in memory.
     fn current_editor(&self, target: &Target) -> Option<Editor> {
-        if let Some((editor, ..)) = self.perms.queued.get(target) {
-            return Some(editor.clone());
-        }
         match self.perms.editors.get(target) {
             Some((_, Load::Ready(editor))) => Some((**editor).clone()),
-            _ => None,
+            _ => self.perms.queued.get(target).map(|q| q.editor.clone()),
         }
-    }
-
-    fn restrict_and_write(
-        &mut self,
-        mut editor: Editor,
-        grants: &[Grant],
-        update: Update,
-        cx: &mut Context<Self>,
-    ) {
-        editor.restrict(grants);
-        self.editor_saved(editor.clone());
-        self.write_editor(editor, false, vec![update], cx);
-        cx.notify();
     }
 }
 
@@ -760,12 +753,12 @@ pub(crate) fn segments<T: Copy + PartialEq + 'static>(
         .into_any_element()
 }
 
-/// A text field with an Add button; Enter adds too.
+/// A text field with an Add button; Enter adds too. `on_add` says whether it took the text.
 fn add_row(
     id: &'static str,
     state: &Entity<InputState>,
     placeholder: &'static str,
-    on_add: impl Fn(String, &mut Emporio, &mut Context<Emporio>) + 'static,
+    on_add: impl Fn(String, &mut Emporio, &mut Context<Emporio>) -> bool + 'static,
     window: &Window,
     t: &Theme,
     cx: &mut Context<Emporio>,
@@ -778,8 +771,10 @@ fn add_row(
             if text.is_empty() {
                 return;
             }
-            state.update(cx, |s, cx| s.emplace("", cx));
-            on_add(text, this, cx);
+            // A rejected entry stays in the field, to be corrected.
+            if on_add(text, this, cx) {
+                state.update(cx, |s, cx| s.emplace("", cx));
+            }
         }
     };
     let on_enter = submit.clone();
@@ -812,12 +807,13 @@ fn add_row(
         .into_any_element()
 }
 
-/// A typed entry that failed its check.
-fn reject(this: &mut Emporio, message: &str, cx: &mut Context<Emporio>) {
+/// A typed entry that failed its check; `false`, so that the field keeps it.
+fn reject(this: &mut Emporio, message: &str, cx: &mut Context<Emporio>) -> bool {
     this.store.update(cx, |s, cx| {
         s.notice = Some(message.to_string());
         cx.notify();
     });
+    false
 }
 
 impl Emporio {
@@ -835,7 +831,12 @@ impl Emporio {
         self.push(crate::app::Page::Permissions(target), cx);
     }
 
-    fn edit(&mut self, target: &Target, change: impl FnOnce(&mut Editor), cx: &mut Context<Self>) {
+    fn edit(
+        &mut self,
+        target: &Target,
+        change: impl Fn(&mut Editor) + Send + Sync + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.store
             .update(cx, |s, cx| s.edit_overrides(target, change, cx));
     }
@@ -1079,7 +1080,8 @@ impl Emporio {
                     t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edit(&target, |e| e.set_flag(flag, &name, on), cx)
+                    let name = name.clone();
+                    this.edit(&target, move |e| e.set_flag(flag, &name, on), cx)
                 }));
                 let (title, hint, mono) = match row.label {
                     Some(label) => (label.to_string(), Some(row.name), false),
@@ -1113,7 +1115,7 @@ impl Emporio {
                     row.value,
                     move |mode, this, cx| {
                         let path = path.clone();
-                        this.edit(&target, |e| e.set_path(&path, mode), cx)
+                        this.edit(&target, move |e| e.set_path(&path, mode), cx)
                     },
                     t,
                     cx,
@@ -1129,7 +1131,10 @@ impl Emporio {
             &inputs,
             "~/Games, /mnt/data:ro, xdg-download/x:create",
             move |text, this, cx| match overrides::parse_path(&text) {
-                Ok((path, mode)) => this.edit(&target, |e| e.set_path(&path, Some(mode)), cx),
+                Ok((path, mode)) => {
+                    this.edit(&target, move |e| e.set_path(&path, Some(mode)), cx);
+                    true
+                }
                 Err(e) => reject(this, &e, cx),
             },
             window,
@@ -1168,7 +1173,8 @@ impl Emporio {
                         t,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(&target, |e| e.set_persistent(&path, false), cx)
+                        let path = path.clone();
+                        this.edit(&target, move |e| e.set_persistent(&path, false), cx)
                     }))
                     .into_any_element()
                 };
@@ -1190,7 +1196,10 @@ impl Emporio {
             &inputs,
             ".mozilla",
             move |text, this, cx| match overrides::parse_persistent(&text) {
-                Ok(path) => this.edit(&target, |e| e.set_persistent(&path, true), cx),
+                Ok(path) => {
+                    this.edit(&target, move |e| e.set_persistent(&path, true), cx);
+                    true
+                }
                 Err(e) => reject(this, &e, cx),
             },
             window,
@@ -1235,7 +1244,8 @@ impl Emporio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let value = value.clone();
-                    this.edit(&target, |e| e.set_env(&name, value), cx)
+                    let name = name.clone();
+                    this.edit(&target, move |e| e.set_env(&name, value.clone()), cx)
                 }))
                 .into_any_element();
                 let hint = Some(match &row.value {
@@ -1252,7 +1262,10 @@ impl Emporio {
             &inputs,
             "NAME=value",
             move |text, this, cx| match overrides::parse_env(&text) {
-                Ok((name, value)) => this.edit(&target, |e| e.set_env(&name, Some(value)), cx),
+                Ok((name, value)) => {
+                    this.edit(&target, move |e| e.set_env(&name, Some(value.clone())), cx);
+                    true
+                }
                 Err(e) => reject(this, &e, cx),
             },
             window,
@@ -1288,7 +1301,7 @@ impl Emporio {
                     row.value,
                     move |policy, this, cx| {
                         let name = name.clone();
-                        this.edit(&target, |e| e.set_bus(bus, &name, policy), cx)
+                        this.edit(&target, move |e| e.set_bus(bus, &name, policy), cx)
                     },
                     t,
                     cx,
@@ -1306,7 +1319,10 @@ impl Emporio {
             &inputs,
             "org.example.Service",
             move |text, this, cx| match overrides::parse_bus_name(&text) {
-                Ok(name) => this.edit(&target, |e| e.set_bus(bus, &name, BusPolicy::Talk), cx),
+                Ok(name) => {
+                    this.edit(&target, move |e| e.set_bus(bus, &name, BusPolicy::Talk), cx);
+                    true
+                }
                 Err(e) => reject(this, &e, cx),
             },
             window,

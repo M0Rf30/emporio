@@ -3,7 +3,7 @@
 //! queue as a `flatpak remote-*` command, so the system installation asks polkit as usual.
 
 use emporio_core::{
-    Remote, Scope,
+    InstalledRef, Remote, Scope,
     flatpakref::Source,
     fwupd,
     transaction::{FLATHUB_REPO, Op, remote_name_from_source, valid_remote_name},
@@ -17,6 +17,7 @@ use crate::{
     app::{Emporio, Page},
     input,
     perms::{setting_row, settings_group, settings_scroll, settings_skeleton},
+    store::Job,
     system::when,
     theme::{FiguresExt, Theme, text, weight},
     widgets::{self, Kind, Tone},
@@ -51,6 +52,20 @@ fn busy(this: &Emporio, name: &str, scope: Scope, cx: &Context<Emporio>) -> bool
                 } => n == name && *s == scope,
                 _ => false,
             }
+    })
+}
+
+/// Whether adding `source` as `name` would do nothing because the installation has, or is
+/// about to get, a remote of that name. Flathub's own file over a Flathub remote does do
+/// something: flatpak drops the remote's filter.
+fn name_taken(remotes: &[Remote], jobs: &[Job], name: &str, scope: Scope, source: &str) -> bool {
+    let existing = remotes.iter().find(|r| r.scope == scope && r.name == name);
+    if let Some(remote) = existing {
+        return !(source == FLATHUB_REPO && is_flathub_url(&remote.url));
+    }
+    jobs.iter().any(|j| {
+        j.active()
+            && matches!(&j.op, Op::RemoteAdd { name: n, scope: s, .. } if n == name && *s == scope)
     })
 }
 
@@ -243,13 +258,16 @@ impl Emporio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = scope_key(remote.scope);
-        let apps = self
+        // Everything installed from it, apps and runtimes: what removing it uninstalls.
+        let refs: Vec<String> = self
             .store
             .read(cx)
             .installed
             .iter()
             .filter(|r| r.scope == remote.scope && r.origin == remote.name)
-            .count();
+            .map(InstalledRef::flatpak_ref)
+            .collect();
+        let apps = refs.len();
         let title = remote.title.clone().unwrap_or_else(|| remote.name.clone());
         let (name, scope) = (remote.name.clone(), remote.scope);
         let control: AnyElement = if busy(self, &name, scope, cx) {
@@ -312,7 +330,7 @@ impl Emporio {
                     Op::RemoteDelete {
                         name: name.clone(),
                         scope,
-                        force: apps > 0,
+                        refs: refs.clone(),
                     },
                     emporio_core::fl!("system-remotes-removing", name = name.clone()),
                     cx,
@@ -469,9 +487,21 @@ impl Emporio {
                 });
                 return;
             };
+            let scope = this.remote_scope;
+            // `--if-not-exists` would report success and keep the old address.
+            let store = this.store.read(cx);
+            if name_taken(&store.remotes, &store.jobs, &name, scope, &source) {
+                this.store.update(cx, |s, cx| {
+                    s.notice = Some(emporio_core::fl!(
+                        "system-remotes-name-taken",
+                        name = name.as_str()
+                    ));
+                    cx.notify();
+                });
+                return;
+            }
             source_state.update(cx, |s, cx| s.emplace("", cx));
             name_state.update(cx, |s, cx| s.emplace("", cx));
-            let scope = this.remote_scope;
             this.enqueue(
                 Op::RemoteAdd {
                     name: name.clone(),
@@ -579,6 +609,30 @@ fn group(scope: Scope, rows: Vec<AnyElement>, t: &Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_in_use_is_refused_in_its_installation_only() {
+        let remotes = [Remote {
+            scope: Scope::User,
+            name: "flathub".into(),
+            title: None,
+            url: "https://dl.flathub.org/repo/".into(),
+            enabled: true,
+            disabled: false,
+            priority: 1,
+        }];
+        let other = "https://x.example/x.flatpakrepo";
+        assert!(name_taken(&remotes, &[], "flathub", Scope::User, other));
+        assert!(!name_taken(&remotes, &[], "flathub", Scope::System, other));
+        assert!(!name_taken(&remotes, &[], "beta", Scope::User, other));
+        assert!(!name_taken(
+            &remotes,
+            &[],
+            "flathub",
+            Scope::User,
+            FLATHUB_REPO
+        ));
+    }
 
     #[test]
     fn repo_files_are_told_from_refs_and_bundles() {

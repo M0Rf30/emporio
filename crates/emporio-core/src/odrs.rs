@@ -125,14 +125,11 @@ fn parse_ratings(json: &[u8]) -> Result<Table> {
 }
 
 /// The ratings of `id`: ODRS keeps some apps under `<id>.desktop`, the id older appstream
-/// files used. The plain id wins, as in GNOME Software.
+/// files used. The plain id wins, as in GNOME Software. An id that itself ends in
+/// `.desktop` (`org.telegram.desktop`) is the plain id.
 fn rating_of(table: &Table, id: &str) -> Option<Histogram> {
-    let id = id.strip_suffix(".desktop").unwrap_or(id);
-    [id.to_string(), format!("{id}.desktop")]
-        .iter()
-        .filter_map(|key| table.get(key))
-        .find(|h| h.total() > 0)
-        .copied()
+    let rated = |key: &str| table.get(key).filter(|h| h.total() > 0).copied();
+    rated(id).or_else(|| rated(&format!("{id}.desktop")))
 }
 
 /// What a review of an app says.
@@ -532,7 +529,6 @@ impl Odrs {
     /// The reviews of an app, most helpful first (ODRS's own ranking for an anonymous reader). `version` is the app's current version.
     pub fn reviews(&self, id: &str, version: &str) -> Result<Vec<Review>> {
         let who = self.who();
-        let id = id.strip_suffix(".desktop").unwrap_or(id);
         let request = json!({
             "app_id": id,
             "locale": who.locale,
@@ -589,7 +585,7 @@ impl Odrs {
             "submit",
             json!({
                 "user_hash": hash,
-                "app_id": review.app_id.strip_suffix(".desktop").unwrap_or(review.app_id),
+                "app_id": review.app_id,
                 "locale": who.locale,
                 "distro": who.distro,
                 "version": non_blank(review.version),
@@ -696,10 +692,7 @@ mod tests {
         assert_eq!(rating_of(&table, "kodi").unwrap().total(), 30);
         assert_eq!(rating_of(&table, "kodi.desktop").unwrap().total(), 30);
         // The plain id wins when both exist.
-        assert_eq!(
-            rating_of(&table, "tv.kodi.Kodi.desktop").unwrap().total(),
-            96
-        );
+        assert_eq!(rating_of(&table, "tv.kodi.Kodi").unwrap().total(), 96);
     }
 
     #[test]
@@ -710,10 +703,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(table.len(), 2);
-        assert_eq!(
-            rating_of(&table, "a.b.C.desktop").unwrap().stars,
-            [0, 0, 1, 0, 2]
-        );
+        assert_eq!(rating_of(&table, "a.b.C").unwrap().stars, [0, 0, 1, 0, 2]);
         // An app nobody rated is as good as unknown.
         assert_eq!(rating_of(&table, "org.empty.App"), None);
         assert!(parse_ratings(b"<html>").is_err());

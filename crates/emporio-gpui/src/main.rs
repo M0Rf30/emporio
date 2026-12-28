@@ -32,6 +32,7 @@ mod store;
 mod system;
 mod system_look;
 mod theme;
+mod uninstall;
 mod widgets;
 
 use futures::StreamExt;

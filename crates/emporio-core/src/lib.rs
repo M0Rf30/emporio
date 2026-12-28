@@ -21,6 +21,7 @@
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`sysupdate`]: OS updates through systemd-sysupdate's D-Bus API (`org.freedesktop.sysupdate1`),
 //!   plus the `os-release` identity of the running system.
+//! - [`login`]: restarting and shutting down through logind.
 //! - [`extensions`]: the system and configuration extension images, their merge state and
 //!   switching the ones added by hand.
 //! - [`fwupd`]: firmware updates through fwupd's D-Bus API (`org.freedesktop.fwupd`): devices,
@@ -50,6 +51,7 @@ pub mod i18n;
 pub mod images;
 pub mod install;
 pub mod keyfile;
+pub mod login;
 pub mod mime;
 pub mod model;
 pub mod odrs;
@@ -97,7 +99,7 @@ pub enum Error {
     /// A call that needs a Flathub session was made without one, or Flathub no longer
     /// accepts the stored session (it lasts 24 hours from the sign-in).
     Unauthorized,
-    /// The system bus, systemd-sysupdated, logind or systemd failed a request; carries a
+    /// The system bus, systemd-sysupdated or systemd failed a request; carries a
     /// message for the user.
     SysUpdate(String),
     /// The system bus or fwupd failed a request; carries a message for the user.

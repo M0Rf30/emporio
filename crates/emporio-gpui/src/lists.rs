@@ -1205,19 +1205,13 @@ impl Emporio {
             &emporio_core::fl!("lists-more"),
             None,
             t,
-        )
-        .on_click({
+        );
+        let button = Self::menu_trigger(button, open, cx, {
             let rid = rid.clone();
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.lists.menu = if this.lists.menu.as_ref() == Some(&rid) {
-                    None
-                } else {
-                    Some(rid.clone())
-                };
+            move |this, show, _| {
+                this.lists.menu = show.then(|| rid.clone());
                 this.lists.selected = Some(rid.clone());
-                cx.notify();
-            })
+            }
         });
         let mut wrap = div().relative().flex_none().child(button);
         if open {
@@ -1327,21 +1321,26 @@ impl Emporio {
                 if blocked.is_some() { t.meta } else { t.danger },
             );
             let title = emporio_core::fl!("lists-removing-title", name = name);
+            // An app is confirmed, with the choice about its data; a runtime has none.
+            let ask = (r.kind == RefKind::App).then(|| (rid.key(), name.to_string()));
             menu = menu.child(match blocked {
                 Some(reason) => widgets::with_tooltip(remove, reason),
                 None => remove.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.lists.menu = None;
-                    this.enqueue(
-                        Op::Uninstall {
-                            id: id.clone(),
-                            branch: branch.clone(),
-                            scope,
-                            delete_data: false,
-                        },
-                        title.clone(),
-                        cx,
-                    );
+                    match &ask {
+                        Some((key, name)) => this.ask_uninstall(key.clone(), name.clone(), cx),
+                        None => this.enqueue(
+                            Op::Uninstall {
+                                id: id.clone(),
+                                branch: branch.clone(),
+                                scope,
+                                delete_data: false,
+                            },
+                            title.clone(),
+                            cx,
+                        ),
+                    }
                 })),
             });
             wrap = wrap.child(
@@ -2522,8 +2521,7 @@ impl Emporio {
         let filter_focused = input::is_focused(&self.lists.filter, window, cx);
         if filter_focused {
             if key == "down" && installed {
-                window.focus(&self.focus, cx);
-                self.step(1, installed, cx);
+                self.step(1, installed, window, cx);
             }
             return;
         }
@@ -2531,12 +2529,15 @@ impl Emporio {
             return;
         }
         match key {
-            "down" => self.step(1, installed, cx),
-            "up" => self.step(-1, installed, cx),
-            "pagedown" => self.step(8, installed, cx),
-            "pageup" => self.step(-8, installed, cx),
-            "home" => self.step(isize::MIN / 2, installed, cx),
-            "end" => self.step(isize::MAX / 2, installed, cx),
+            "down" => self.step(1, installed, window, cx),
+            "up" => self.step(-1, installed, window, cx),
+            "pagedown" => self.step(8, installed, window, cx),
+            "pageup" => self.step(-8, installed, window, cx),
+            "home" => self.step(isize::MIN / 2, installed, window, cx),
+            "end" => self.step(isize::MAX / 2, installed, window, cx),
+            // A focused button, header or switch takes Enter itself: its click comes on
+            // key-up, after which this would already have left the page.
+            "enter" if !mods.modified() && !self.focus.is_focused(window) => return,
             "enter" => self.activate_selected(installed, mods.control, cx),
             _ => return,
         }
@@ -2544,7 +2545,7 @@ impl Emporio {
     }
 
     /// Moves the selection by `delta` rows (headers are skipped) and scrolls it into view.
-    fn step(&mut self, delta: isize, installed: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, delta: isize, installed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let s = store.read(cx);
         let l = &mut self.lists;
@@ -2618,6 +2619,8 @@ impl Emporio {
             l.updates_state.scroll_to_reveal_item(position);
         }
         l.menu = None;
+        // The keys are the list's again: Enter opens the row, not the control Tab reached.
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 

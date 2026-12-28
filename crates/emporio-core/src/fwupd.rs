@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_lite::StreamExt;
-use futures_lite::future::{block_on, or};
+use futures_lite::future::{block_on, or, poll_once};
 use serde::Serialize;
 use zbus::message::Type;
 use zbus::proxy::{Builder as ProxyBuilder, CacheProperties, MethodFlags};
@@ -1493,6 +1493,8 @@ impl Client {
         let list = self.block(self.list("GetDetails", &Fd::from(&file)))?;
         Ok(list
             .iter()
+            // A component for hardware that is not here comes back without a device.
+            .filter(|p| !p.string("DeviceId").is_empty())
             .map(|p| {
                 let releases = p.dicts("Release").iter().map(Release::from_props).collect();
                 (Device::from_props(p), releases)
@@ -1987,13 +1989,25 @@ async fn call_watching<B: Serialize + DynamicType>(
         })
         .await;
         match tick {
-            Tick::Done(result) => return result.map_err(|e| describe(&e)),
+            Tick::Done(result) => {
+                // What the daemon said before its reply may still be queued, such as what
+                // to do with the device after the update.
+                while let Some(Some(message)) = poll_once(signals.next()).await {
+                    if let Ok(message) = message {
+                        forward(&message, events, total);
+                    }
+                }
+                return result.map_err(|e| describe(&e));
+            }
             Tick::Signal(None) => return Err(crate::fl!("core-firmware-lost")),
             Tick::Signal(Some(Ok(message))) => forward(&message, events, total),
             Tick::Signal(Some(Err(_))) => {}
         }
     }
 }
+
+/// `FwupdRequestKind` of something to do once the update is over.
+const REQUEST_POST: u32 = 1;
 
 /// One signal of the daemon as events.
 fn forward(message: &zbus::Message, events: &Sender<Event>, total: u32) {
@@ -2044,6 +2058,7 @@ fn forward(message: &zbus::Message, events: &Sender<Event>, total: u32) {
                 id,
                 message,
                 image: request.opt_string("UpdateImage"),
+                after: request.u32("Kind") == REQUEST_POST,
             });
         }
         _ => {}
@@ -2748,6 +2763,8 @@ mod tests {
         Status(u32),
         Percentage(u32),
         Request(&'static str, Option<&'static str>),
+        /// A request of kind POST.
+        AfterRequest(&'static str),
         Finish(std::result::Result<(), &'static str>),
     }
 
@@ -2943,6 +2960,9 @@ mod tests {
         fn get_details(&self, fd: zbus::OwnedFd) -> Dicts {
             let data = read_fd(fd);
             self.calls.push(format!("GetDetails({} bytes)", data.len()));
+            if data == b"absent" {
+                return vec![dict(vec![("Release", v(vec![self.release("75.0")]))])];
+            }
             let mut device = system_firmware();
             device.insert("Release".into(), v(vec![self.release("75.0")]));
             vec![device]
@@ -3012,6 +3032,14 @@ mod tests {
                         if let Some(message) = message {
                             request.insert("UpdateMessage", Value::from(message));
                         }
+                        emit(conn, INTERFACE, "DeviceRequest", &request).await;
+                    }
+                    Ok(Script::AfterRequest(message)) => {
+                        let request: HashMap<&str, Value<'_>> = HashMap::from([
+                            ("AppstreamId", Value::from("org.fwupd.request.after")),
+                            ("Kind", Value::U32(REQUEST_POST)),
+                            ("UpdateMessage", Value::from(message)),
+                        ]);
                         emit(conn, INTERFACE, "DeviceRequest", &request).await;
                     }
                     Ok(Script::Finish(result)) => {
@@ -3422,6 +3450,7 @@ mod tests {
                 id: "org.freedesktop.fwupd.request.remove-replug".into(),
                 message: "Unplug and replug the camera.".into(),
                 image: None,
+                after: false,
             })
         );
         // Without a message of its own, the request has the text of its kind.
@@ -3438,10 +3467,43 @@ mod tests {
                 id: "org.freedesktop.fwupd.request.do-not-power-off".into(),
                 message: crate::fl!("core-firmware-request-do-not-power-off"),
                 image: None,
+                after: false,
             })
         );
         mock.script.send(Script::Finish(Ok(()))).unwrap();
         until(&mut running, finished);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_request_sent_just_before_the_reply_is_not_lost() {
+        let mock = mock_with(b"x");
+        let file = firmware_file("after", b"p");
+        // Both are on the wire before the client looks again.
+        mock.script
+            .send(Script::AfterRequest("Unplug and replug the camera."))
+            .unwrap();
+        mock.script.send(Script::Finish(Ok(()))).unwrap();
+        let events: Vec<Event> = transaction::spawn_firmware(
+            mock.client.clone(),
+            &install_op(None, Some(file.clone()), WEBCAM),
+        )
+        .collect();
+        assert!(events.contains(&Event::Request {
+            id: "org.fwupd.request.after".into(),
+            message: "Unplug and replug the camera.".into(),
+            image: None,
+            after: true,
+        }));
+        assert_eq!(events.last(), Some(&Event::Finished(Ok(()))));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_file_for_absent_hardware_matches_no_device() {
+        let mock = mock_with(b"x");
+        let file = firmware_file("absent", b"absent");
+        assert!(mock.client.details(&file).unwrap().is_empty());
         std::fs::remove_file(&file).unwrap();
     }
 

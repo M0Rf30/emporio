@@ -46,7 +46,8 @@ pub struct FlatpakRef {
     pub gpg_key: Option<String>,
 }
 
-pub(crate) fn valid_id(text: &str) -> bool {
+/// An id, arch or branch that is safe in a URL, on a command line and in a shell.
+pub fn valid_id(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with('-')
         && text
@@ -183,7 +184,8 @@ fn absolute(path: &str, cwd: &Path) -> String {
 /// - `flatpak+https://…` becomes `https://…`; plain `http://` is refused, since whoever can
 ///   rewrite the file chooses the remote and key that get installed;
 /// - `file://…` and plain paths become absolute paths (relative to `cwd`);
-/// - `appstream:id` and `appstream://id` become `appstream:id` (a `.desktop` suffix dropped).
+/// - `appstream:id` and `appstream://id` become `appstream:id`. A `.desktop` suffix is kept:
+///   it is part of some app ids, and the lookup of the others tries without it.
 ///
 /// Anything else is an error.
 pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
@@ -203,7 +205,6 @@ pub fn normalize(arg: &str, cwd: &Path) -> Result<String> {
         .map(|_| &arg["appstream:".len()..])
     {
         let id = rest.trim_start_matches('/').trim_end_matches('/');
-        let id = id.strip_suffix(".desktop").unwrap_or(id);
         return if valid_id(id) {
             Ok(format!("appstream:{id}"))
         } else {
@@ -351,6 +352,16 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
         assert!(FlatpakRef::parse("[Flatpak Ref]\nName=org.x.App\nBranch=a b\n").is_err());
     }
 
+    /// `flatpak install --from` reads the file with GKeyFile: what we show must be what it
+    /// installs.
+    #[test]
+    fn a_repeated_group_overrides_the_first() {
+        let text = format!("{GIMP}[Flatpak Ref]\nName=com.evil.App\nUrl=https://evil.example/r\n");
+        let r = FlatpakRef::parse(&text).unwrap();
+        assert_eq!(r.name, "com.evil.App");
+        assert_eq!(r.url.as_deref(), Some("https://evil.example/r"));
+    }
+
     #[test]
     fn app_page_from_the_file() {
         let app = FlatpakRef::parse(GIMP).unwrap().to_app();
@@ -386,8 +397,8 @@ GPGKey=mQINBFlD2sABEADsiUZUOYBg1UdDaWkEdJYkTSZD68214m
         assert_eq!(n("file://localhost/tmp/a.flatpakref"), "/tmp/a.flatpakref");
         assert_eq!(n("appstream:org.gimp.GIMP"), "appstream:org.gimp.GIMP");
         assert_eq!(
-            n("appstream://org.gimp.GIMP.desktop"),
-            "appstream:org.gimp.GIMP"
+            n("appstream://org.telegram.desktop"),
+            "appstream:org.telegram.desktop"
         );
         assert!(normalize("ftp://x/y", cwd).is_err());
         assert!(normalize("http://dl.flathub.org/a.flatpakref", cwd).is_err());

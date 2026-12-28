@@ -36,10 +36,6 @@ const MANAGER: &str = "org.freedesktop.sysupdate1.Manager";
 const TARGET: &str = "org.freedesktop.sysupdate1.Target";
 const JOB: &str = "org.freedesktop.sysupdate1.Job";
 
-const LOGIN: &str = "org.freedesktop.login1";
-const LOGIN_PATH: &str = "/org/freedesktop/login1";
-const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
-
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
@@ -488,7 +484,7 @@ pub struct Timer {
 // Errors
 
 /// A zbus failure in words for the user.
-fn describe(e: &zbus::Error) -> String {
+pub(crate) fn describe(e: &zbus::Error) -> String {
     match e {
         zbus::Error::FDO(f)
             if matches!(
@@ -528,7 +524,7 @@ fn status_message(status: i32) -> String {
 // ---------------------------------------------------------------------------------------------
 // Client
 
-/// A connection to the system bus, to talk to systemd-sysupdated, logind and systemd.
+/// A connection to the system bus, to talk to systemd-sysupdated and systemd.
 #[derive(Clone, Debug)]
 pub struct Client {
     conn: Connection,
@@ -543,7 +539,7 @@ async fn with_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> Opti
     .await
 }
 
-async fn proxy(
+pub(crate) async fn proxy(
     conn: &Connection,
     destination: &'static str,
     path: &str,
@@ -560,7 +556,7 @@ async fn proxy(
 
 /// A call that may need the user to authenticate (polkit), so it carries the flag that lets
 /// the service wait for the prompt.
-async fn call_interactive<B, R>(
+pub(crate) async fn call_interactive<B, R>(
     proxy: &Proxy<'_>,
     method: &'static str,
     body: &B,
@@ -816,14 +812,6 @@ impl Client {
         self.block(set_feature_enabled(&self.conn, target, feature, enabled))
     }
 
-    /// Reboots the machine through logind, asking for authentication when needed.
-    pub fn reboot(&self) -> Result<()> {
-        self.block(async {
-            let manager = proxy(&self.conn, LOGIN, LOGIN_PATH, LOGIN_MANAGER).await?;
-            call_interactive(&manager, "Reboot", &true).await
-        })
-    }
-
     /// The automatic update timer: whichever of the known units is loaded, preferring one
     /// that is scheduled.
     pub fn update_timer(&self) -> Result<Option<Timer>> {
@@ -847,11 +835,19 @@ impl Client {
                 if state != "loaded" {
                     continue;
                 }
-                let micros = |v: u64| (v != 0).then_some((v / 1_000_000) as i64);
+                // A timer may have calendar and monotonic (`OnBootSec`,
+                // `OnUnitActiveSec`) triggers: whichever comes first runs it.
+                let next = next_elapse(
+                    timer.get_property("NextElapseUSecRealtime").await?,
+                    timer.get_property("NextElapseUSecMonotonic").await?,
+                    realtime_usec(),
+                    monotonic_usec(),
+                );
+                let last: u64 = timer.get_property("LastTriggerUSec").await?;
                 let candidate = Timer {
                     unit: unit.to_string(),
-                    next: micros(timer.get_property("NextElapseUSecRealtime").await?),
-                    last: micros(timer.get_property("LastTriggerUSec").await?),
+                    next,
+                    last: timer_value(last).map(|v| (v / 1_000_000) as i64),
                 };
                 if candidate.next.is_some() {
                     return Ok(Some(candidate));
@@ -861,6 +857,36 @@ impl Client {
             Ok(found)
         })
     }
+}
+
+/// systemd writes 0 or the maximum for a time that is not set.
+fn timer_value(usec: u64) -> Option<u64> {
+    (usec != 0 && usec != u64::MAX).then_some(usec)
+}
+
+/// The earlier of a timer's next elapses, in unix seconds. `realtime` is wall clock time,
+/// `monotonic` is on `CLOCK_MONOTONIC`; the two "now"s convert it.
+fn next_elapse(realtime: u64, monotonic: u64, now_real: u64, now_mono: u64) -> Option<i64> {
+    let monotonic =
+        timer_value(monotonic).map(|at| now_real.saturating_add(at.saturating_sub(now_mono)));
+    timer_value(realtime)
+        .into_iter()
+        .chain(monotonic)
+        .min()
+        .map(|usec| (usec / 1_000_000) as i64)
+}
+
+fn realtime_usec() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
+}
+
+/// `CLOCK_MONOTONIC`, which systemd's monotonic times count on; `std` does not give its
+/// value.
+fn monotonic_usec() -> u64 {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    time.tv_sec as u64 * 1_000_000 + time.tv_nsec as u64 / 1_000
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1127,7 +1153,8 @@ impl Client {
         for _ in 0..MAX_ATTEMPTS {
             let mut watch = self.watch_jobs().await.map_err(|e| describe(&e))?;
             // A running job would only make the call fail, after asking the user to
-            // authenticate. Its kind decides whether its end is our end.
+            // authenticate. Jobs carry no target, so how one ends says nothing about our
+            // step: wait for it, then ask for ourselves.
             let jobs = self.list_jobs().await.map_err(|e| describe(&e))?;
             let other = jobs
                 .iter()
@@ -1145,14 +1172,10 @@ impl Client {
                 if cancelled.load(AtomicOrdering::SeqCst) {
                     return Err(CANCELLED.to_string());
                 }
-                if status != 0 && job.kind == kind {
-                    return Err(status_message(status));
+                if status != 0 {
+                    log::debug!("job {} of another client ended with {status}", job.id);
                 }
-                // Asking again would vacuum again, after a new authentication.
-                if job.kind == JobKind::Vacuum && kind == JobKind::Vacuum {
-                    return Ok(Done::Job);
-                }
-                // Ask again: the step may be done now, which the target tells us.
+                // The step may be done now, which the target tells us.
                 continue;
             }
             let started = match kind {
@@ -2489,18 +2512,96 @@ ANSI_COLOR="38:2:252:186:3;1;49"
     }
 
     #[test]
-    fn a_job_that_runs_already_and_fails_fails_the_step() {
+    fn a_job_of_another_that_fails_does_not_decide_ours() {
         let mock = mock();
         mock.start_elsewhere("Acquire");
-        let op = update(&mock, false, true, true);
+        let op = update(&mock, false, true, false);
         let mut running = transaction::spawn_system(mock.client.clone(), &op);
         until(&mut running, progress(0));
         mock.script.send(Script::Finish(-5)).unwrap();
+        // Our own download starts all the same.
+        mock.wait_for_calls("Acquire", 2);
+        until(&mut running, progress(0));
+        mock.script.send(Script::Finish(0)).unwrap();
+        assert_eq!(running.next(), Some(Event::Finished(Ok(()))));
+        assert_eq!(mock.calls.snapshot(), ["Acquire()", "Acquire()"]);
+    }
+
+    #[test]
+    fn the_next_check_is_the_earlier_of_calendar_and_monotonic_timers() {
+        let s = 1_000_000;
+        // Saturday is in 500 s; the monotonic trigger 60 s from now.
         assert_eq!(
-            running.next(),
-            Some(Event::Finished(Err("Input/output error".into())))
+            next_elapse(1500 * s, 160 * s, 1000 * s, 100 * s),
+            Some(1060)
         );
-        assert_eq!(mock.calls.snapshot(), ["Acquire()"]);
+        assert_eq!(
+            next_elapse(1010 * s, 160 * s, 1000 * s, 100 * s),
+            Some(1010)
+        );
+        for unset in [0, u64::MAX] {
+            assert_eq!(next_elapse(unset, 160 * s, 1000 * s, 100 * s), Some(1060));
+            assert_eq!(next_elapse(1500 * s, unset, 1000 * s, 100 * s), Some(1500));
+            assert_eq!(next_elapse(unset, unset, 1000 * s, 100 * s), None);
+        }
+    }
+
+    struct MockSystemd;
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+    impl MockSystemd {
+        fn get_unit(&self, _name: String) -> ObjectPath<'static> {
+            ObjectPath::from_static_str_unchecked(MOCK_TIMER)
+        }
+    }
+
+    const MOCK_TIMER: &str = "/org/freedesktop/systemd1/unit/timer";
+
+    struct MockUnit;
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
+    impl MockUnit {
+        #[zbus(property)]
+        fn load_state(&self) -> String {
+            "loaded".into()
+        }
+    }
+
+    /// Calendar far away, monotonic an hour after the clock's start: long past due.
+    struct MockTimer;
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Timer")]
+    impl MockTimer {
+        #[zbus(property, name = "NextElapseUSecRealtime")]
+        fn realtime(&self) -> u64 {
+            u64::MAX - 1
+        }
+
+        #[zbus(property, name = "NextElapseUSecMonotonic")]
+        fn monotonic(&self) -> u64 {
+            1
+        }
+
+        #[zbus(property, name = "LastTriggerUSec")]
+        fn last_trigger(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_monotonic_timer_is_read_from_systemd() {
+        let mock = mock();
+        block_on(async {
+            let server = mock.server.object_server();
+            server.at(SYSTEMD_PATH, MockSystemd).await.unwrap();
+            server.at(MOCK_TIMER, MockUnit).await.unwrap();
+            server.at(MOCK_TIMER, MockTimer).await.unwrap();
+        });
+        let before = (realtime_usec() / 1_000_000) as i64;
+        let timer = mock.client.update_timer().unwrap().unwrap();
+        let next = timer.next.unwrap();
+        assert!((before..=before + 60).contains(&next), "{next}");
+        assert_eq!(timer.last, None);
     }
 
     #[test]

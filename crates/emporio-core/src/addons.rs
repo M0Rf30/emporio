@@ -14,7 +14,7 @@ pub struct Addon {
     pub id: String,
     pub name: String,
     pub summary: String,
-    /// `<extends>` ids, without a trailing `.desktop`.
+    /// `<extends>` ids, as the component names them.
     pub extends: Vec<String>,
     /// `<bundle type="flatpak">`: `runtime/org.gimp.GIMP.Plugin.Resynthesizer/x86_64/3`.
     pub bundle: Option<String>,

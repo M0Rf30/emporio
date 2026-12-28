@@ -194,13 +194,20 @@ impl Catalog {
     /// Indexes add-ons under every app they extend; an id on the same bundle twice is kept once.
     fn add_addons(&mut self, addons: Vec<Addon>) {
         for addon in addons {
-            for app in addon.extends.clone() {
-                let known = self.addons.entry(app).or_default();
-                if !known
-                    .iter()
-                    .any(|a| a.id == addon.id && a.bundle == addon.bundle)
+            for extended in &addon.extends {
+                // An app id may end in `.desktop`, and older add-ons name the desktop file
+                // of an app whose id does not: index under both.
+                for app in [Some(extended.as_str()), extended.strip_suffix(".desktop")]
+                    .into_iter()
+                    .flatten()
                 {
-                    known.push(addon.clone());
+                    let known = self.addons.entry(app.to_string()).or_default();
+                    if !known
+                        .iter()
+                        .any(|a| a.id == addon.id && a.bundle == addon.bundle)
+                    {
+                        known.push(addon.clone());
+                    }
                 }
             }
         }
@@ -654,8 +661,7 @@ impl Builder {
         match tag {
             // Only the component's own <id>, not <provides><id> or similar.
             Tag::Id if parent == Some(Tag::Component) => {
-                let id = text.trim();
-                self.app.id = id.strip_suffix(".desktop").unwrap_or(id).to_string();
+                self.app.id = text.trim().to_string();
             }
             Tag::Name if parent == Some(Tag::Developer) => {
                 self.app.developer = Some(collapse(text))
@@ -781,9 +787,7 @@ impl Builder {
                 }
             }
             Tag::Extends if parent == Some(Tag::Component) => {
-                let id = text.trim();
-                self.extends
-                    .push(id.strip_suffix(".desktop").unwrap_or(id).to_string());
+                self.extends.push(text.trim().to_string());
             }
             Tag::Id
             | Tag::Name
@@ -793,6 +797,27 @@ impl Builder {
             | Tag::Component
             | Tag::Developer
             | Tag::Other => {}
+        }
+    }
+
+    /// The app's id is the name of its ref: some really end in `.desktop`
+    /// (`org.telegram.desktop`). Only a component without an `app/` bundle may still carry
+    /// the desktop file suffix of older appstream, which is dropped.
+    fn settle_id(&mut self) {
+        let name = self
+            .app
+            .bundle
+            .as_deref()
+            .and_then(|b| b.strip_prefix("app/"))
+            .and_then(|b| b.split('/').next())
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            if name != self.app.id {
+                name.clone_into(&mut self.app.id);
+            }
+        } else {
+            let bare = without_desktop(&self.app.id).len();
+            self.app.id.truncate(bare);
         }
     }
 
@@ -816,6 +841,7 @@ impl Builder {
         if self.app.id.is_empty() {
             return None;
         }
+        self.settle_id();
         self.app.remote = remote.to_string();
         if self.is_addon {
             let sdk_branch = self
@@ -856,6 +882,24 @@ impl Builder {
             .sort_by_key(|r| std::cmp::Reverse(r.timestamp.unwrap_or(i64::MIN)));
         Some(Component::App(Box::new(self.app)))
     }
+}
+
+fn without_desktop(id: &str) -> &str {
+    id.strip_suffix(".desktop").unwrap_or(id)
+}
+
+/// The component of `id` among those a deploy or bundle ships for itself, under that id. A
+/// metainfo file names no bundle, so its `.desktop` suffix may or may not be part of the id.
+pub(crate) fn component_for(mut apps: Vec<App>, id: &str) -> Option<App> {
+    let ix = apps.iter().position(|a| a.id == id).or_else(|| {
+        apps.iter()
+            .position(|a| without_desktop(&a.id) == without_desktop(id))
+    })?;
+    let mut app = apps.swap_remove(ix);
+    if app.id != id {
+        id.clone_into(&mut app.id);
+    }
+    Some(app)
 }
 
 /// Flattens an HTML or AppStream description (`<p>`, `<ul>`, `<ol>`, `<li>`) into blocks; also
@@ -1262,7 +1306,10 @@ mod tests {
         assert_eq!(blur.id, "org.example.Paint.Plugin.Blur");
         assert_eq!(blur.name, "Blur");
         assert_eq!(blur.summary, "Blur filters");
-        assert_eq!(blur.extends, ["org.example.Paint", "org.example.Term"]);
+        assert_eq!(
+            blur.extends,
+            ["org.example.Paint", "org.example.Term.desktop"]
+        );
         assert_eq!(
             blur.bundle.as_deref(),
             Some("runtime/org.example.Paint.Plugin.Blur/x86_64/2-40")
@@ -1272,8 +1319,44 @@ mod tests {
             (Some("x86_64"), "2-40", Some("46"))
         );
         assert_eq!(blur.remote, "flathub");
-        assert_eq!(parsed.addons[1].extends, ["org.example.Paint"]);
+        assert_eq!(parsed.addons[1].extends, ["org.example.Paint.desktop"]);
         assert_eq!(parsed.addons[2].bundle, None);
+    }
+
+    #[test]
+    fn the_bundle_ref_names_the_app_and_only_legacy_ids_lose_the_suffix() {
+        let xml = r#"<components>
+  <component type="desktop-application">
+    <id>org.telegram.desktop</id>
+    <bundle type="flatpak">app/org.telegram.desktop/x86_64/stable</bundle>
+  </component>
+  <component type="desktop-application">
+    <id>org.example.Old.desktop</id>
+    <bundle type="flatpak">app/org.example.Old/x86_64/stable</bundle>
+  </component>
+  <component type="desktop-application"><id>org.example.Bare.desktop</id></component>
+  <component type="addon">
+    <id>org.telegram.desktop.Theme</id>
+    <extends>org.telegram.desktop</extends>
+    <bundle type="flatpak">runtime/org.telegram.desktop.Theme/x86_64/stable</bundle>
+  </component>
+</components>"#;
+        let parsed = parse(xml.as_bytes(), Path::new(""), "flathub").unwrap();
+        let ids: Vec<&str> = parsed.apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "org.telegram.desktop",
+                "org.example.Old",
+                "org.example.Bare"
+            ]
+        );
+        let mut catalog = Catalog::default();
+        catalog.add_addons(parsed.addons);
+        assert_eq!(catalog.addons_for("org.telegram.desktop").len(), 1);
+        // A metainfo file names no bundle: the installed ref decides the id.
+        let shipped = component_for(parsed.apps, "org.example.Bare.desktop").unwrap();
+        assert_eq!(shipped.id, "org.example.Bare.desktop");
     }
 
     #[test]

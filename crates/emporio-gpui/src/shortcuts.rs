@@ -189,7 +189,7 @@ impl Emporio {
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
-                    widgets::dialog_scrim("shortcuts-scrim", window, t)
+                    self.modal_scrim("shortcuts-scrim", window, t)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| close(this, cx)),

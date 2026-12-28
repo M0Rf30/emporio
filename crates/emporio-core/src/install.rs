@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::appstream::Catalog;
+use crate::appstream::{Catalog, component_for};
 use crate::keyfile::KeyFile;
 use crate::{
     App, DEFAULT_PRIORITY, Icon, Installation, InstalledRef, RefKind, Remote, Result, Scope,
@@ -408,15 +408,7 @@ fn shipped_appstream(active: &Path, r: &InstalledRef) -> Option<App> {
         .filter(|p| p.is_file())
         .find_map(
             |path| match Catalog::parse_file_with_icons(path, &icons, &r.origin) {
-                Ok(parsed) => {
-                    let mut apps = parsed.apps.into_iter();
-                    let first = apps.next()?;
-                    if first.id == r.id {
-                        Some(first)
-                    } else {
-                        std::iter::once(first).chain(apps).find(|a| a.id == r.id)
-                    }
-                }
+                Ok(parsed) => component_for(parsed.apps, &r.id),
                 Err(e) => {
                     log::warn!("appstream {}: {e}", path.display());
                     None

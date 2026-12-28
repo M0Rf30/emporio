@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
 
-use crate::appstream::Catalog;
+use crate::appstream::{Catalog, component_for};
 use crate::flatpakref::valid_id;
 use crate::images::{cache_dir, fnv1a};
 use crate::keyfile::KeyFile;
@@ -196,15 +196,7 @@ fn parse(path: &Path) -> Result<(Bundle, Option<Vec<u8>>)> {
 fn appdata(gz: &[u8], id: &str, remote: &str) -> Option<App> {
     let reader = BufReader::new(GzDecoder::new(gz));
     match Catalog::parse_reader(reader, Path::new(""), remote) {
-        Ok(parsed) => {
-            let mut apps = parsed.apps.into_iter();
-            let first = apps.next()?;
-            if first.id == id {
-                Some(first)
-            } else {
-                std::iter::once(first).chain(apps).find(|a| a.id == id)
-            }
-        }
+        Ok(parsed) => component_for(parsed.apps, id),
         Err(e) => {
             log::warn!("bundle appdata: {e}");
             None
@@ -297,7 +289,9 @@ fn read_dictionary(file: &mut File, len: u64) -> Result<HashMap<String, Value>> 
             return Err(not_a_bundle(crate::fl!("core-bundle-bad-entry")));
         }
         if let Some((key, value)) = read_entry(file, start, end)? {
-            entries.insert(key, value);
+            // The first one wins, as in flatpak's `g_variant_lookup`: a later duplicate
+            // must not change what is shown of what gets installed.
+            entries.entry(key).or_insert(value);
         }
     }
     Ok(entries)
@@ -509,6 +503,22 @@ mod tests {
         assert_eq!(info.app.name, "org.x.Platform");
         assert_eq!(info.origin.as_deref(), Some("https://x.example/repo"));
         assert!(icon.is_none());
+    }
+
+    #[test]
+    fn a_repeated_key_does_not_replace_the_first() {
+        let real = "[Context]\nfilesystems=host;\n";
+        let bytes = bundle(&[
+            text("ref", "app/org.x.App/x86_64/stable"),
+            text("metadata", real),
+            text("ref", "app/org.y.Other/x86_64/stable"),
+            text("metadata", "[Context]\n"),
+        ]);
+        let path = scratch("duplicate", &bytes);
+        let (info, _) = parse(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(info.id, "org.x.App");
+        assert_eq!(info.metadata, real);
     }
 
     #[test]

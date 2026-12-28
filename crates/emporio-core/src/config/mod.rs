@@ -267,36 +267,41 @@ impl Distribution {
         Distribution::try_load_from(Config::locate().as_deref(), &Environment::system())
     }
 
-    /// First load: a broken config is logged and the app starts without customization, still
-    /// watching the file so that fixing it takes effect.
+    /// First load: whatever can be read applies. A broken blocklist is logged and left out,
+    /// the others stay in force; only a broken config means no customization. Both are still
+    /// watched, so that fixing them takes effect.
     pub fn load_from(path: Option<&Path>, env: &Environment) -> Distribution {
-        Distribution::try_load_from(path, env).unwrap_or_else(|e| {
+        let config = Distribution::config_at(path).unwrap_or_else(|e| {
             log::warn!("{e}");
-            let config = Config {
+            Config {
                 source: path.map(Path::to_path_buf),
                 ..Config::default()
-            };
-            Distribution {
-                policy: Policy::load(&config, env),
-                curated: Curated::default(),
-                config,
             }
-        })
+        });
+        let policy = Policy::load(&config, env);
+        Distribution::with_policy(config, policy, env)
     }
 
     pub fn try_load_from(path: Option<&Path>, env: &Environment) -> Result<Distribution> {
-        let config = match path {
-            None => Config::default(),
-            Some(path) => Config::load(path)
-                .map_err(|e| Error::Parse(format!("config {}: {e}", path.display())))?,
-        };
+        let config = Distribution::config_at(path)?;
         let policy = Policy::try_load(&config, env)?;
-        let curated = Curated::load(&config.curated_config_paths, env);
-        Ok(Distribution {
-            config,
+        Ok(Distribution::with_policy(config, policy, env))
+    }
+
+    fn config_at(path: Option<&Path>) -> Result<Config> {
+        match path {
+            None => Ok(Config::default()),
+            Some(path) => Config::load(path)
+                .map_err(|e| Error::Parse(format!("config {}: {e}", path.display()))),
+        }
+    }
+
+    fn with_policy(config: Config, policy: Policy, env: &Environment) -> Distribution {
+        Distribution {
+            curated: Curated::load(&config.curated_config_paths, env),
             policy,
-            curated,
-        })
+            config,
+        }
     }
 
     /// Whether the Curated page exists: at least one curated config is configured.
@@ -451,6 +456,25 @@ search-biases:
             Distribution::load_from(Some(&path), &env).watched_files(),
             std::slice::from_ref(&path)
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_broken_blocklist_keeps_the_others_at_startup() {
+        let dir = std::env::temp_dir().join(format!("emporio-cfg-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(
+            &path,
+            "txt-blocklist-paths: [good.txt, gone.txt]\nstart-on-curated: true\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("good.txt"), "a.b.Blocked\n").unwrap();
+        let env = Environment::fixed(&["C"], &[]);
+        assert!(Distribution::try_load_from(Some(&path), &env).is_err());
+        let d = Distribution::load_from(Some(&path), &env);
+        assert!(d.policy.is_blocked("a.b.Blocked") && d.config.start_on_curated);
+        assert!(d.watched_files().contains(&dir.join("gone.txt")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -8,6 +8,7 @@ use std::{
 };
 
 use emporio_core::{
+    login::{self, Power},
     sysupdate::{
         self, Client, Feature, JobKind, OsRelease, RunningJob, State, Status, Target, TargetClass,
         Timer, VersionInfo,
@@ -69,6 +70,18 @@ pub enum SystemAction {
     Retry(String),
 }
 
+impl SystemAction {
+    pub fn version(&self) -> &str {
+        match self {
+            SystemAction::Update(v)
+            | SystemAction::Install(v)
+            | SystemAction::Restart(v)
+            | SystemAction::Repair(v)
+            | SystemAction::Retry(v) => v,
+        }
+    }
+}
+
 /// Everything the store keeps about the operating system.
 #[derive(Default)]
 pub struct SystemSlot {
@@ -90,6 +103,10 @@ pub struct SystemSlot {
     notified: Option<String>,
     /// An update installed by us has not been announced as "restart to finish" yet.
     restart_notify: bool,
+    /// The sysupdated job the last [`Op::SystemFollow`] was queued for.
+    followed: Option<u64>,
+    /// A job that could not be followed; it is not adopted again while it runs.
+    unfollowable: Option<u64>,
 }
 
 impl SystemSlot {
@@ -106,11 +123,60 @@ pub enum Read {
     Failed(String),
 }
 
+/// A job of sysupdated, whatever its target.
 pub fn is_system_op(op: &Op) -> bool {
     matches!(
         op,
-        Op::SystemUpdate { .. } | Op::SystemVacuum { .. } | Op::SystemFeature { .. }
+        Op::SystemUpdate { .. }
+            | Op::SystemVacuum { .. }
+            | Op::SystemFollow
+            | Op::SystemFeature { .. }
     )
+}
+
+/// Whether `op` is known to change the host OS, not an extension or component. The jobs
+/// sysupdated lists name no target, so a followed one is the host's only when the host is
+/// the only target (`host_only`).
+fn is_host_op(op: &Op, host_only: bool) -> bool {
+    match op {
+        Op::SystemUpdate { target, .. }
+        | Op::SystemVacuum { target }
+        | Op::SystemFeature { target, .. } => target.class == TargetClass::Host,
+        Op::SystemFollow => host_only,
+        _ => false,
+    }
+}
+
+/// The last update of the host, if it failed and `action` still stands for it: not when it
+/// installed another version than the one now on offer.
+fn failed_update<'a>(jobs: &'a [Job], action: &SystemAction) -> Option<&'a Job> {
+    let job = jobs
+        .iter()
+        .rev()
+        .find(|j| matches!(j.op, Op::SystemUpdate { .. }) && is_host_op(&j.op, false))?;
+    let Op::SystemUpdate { version, .. } = &job.op else {
+        return None;
+    };
+    (matches!(job.state, JobState::Failed(_))
+        && version.as_deref().is_none_or(|v| v == action.version()))
+    .then_some(job)
+}
+
+/// Whether the machine must not stop while `op` runs: it writes firmware or installs.
+fn holds_power(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::FirmwareInstall { .. }
+            | Op::FirmwareActivate { .. }
+            | Op::FirmwareUnlock { .. }
+            | Op::SystemUpdate { install: true, .. }
+            | Op::SystemFollow
+    )
+}
+
+/// The first running job of another program that did not fail to be followed.
+fn adoptable(running: &[RunningJob], unfollowable: Option<u64>) -> Option<&RunningJob> {
+    running.iter().find(|j| Some(j.id) != unfollowable)
 }
 
 /// The name of the OS to show: `NAME` without a trailing qualifier in parentheses
@@ -308,11 +374,19 @@ impl Store {
         }
     }
 
-    /// The running OS job, else the first queued one.
+    fn host_only(&self) -> bool {
+        self.system
+            .state
+            .as_ref()
+            .is_some_and(|s| s.others.is_empty())
+    }
+
+    /// The running job of the host OS, else the first queued one.
     pub fn system_job(&self) -> Option<&Job> {
+        let host_only = self.host_only();
         self.jobs
             .iter()
-            .filter(|j| j.active() && is_system_op(&j.op))
+            .filter(|j| j.active() && is_host_op(&j.op, host_only))
             .min_by_key(|j| matches!(j.state, JobState::Queued))
     }
 
@@ -346,18 +420,11 @@ impl Store {
                 }
             });
         }
-        let action = self.system_action();
-        if action.is_some()
-            && self
-                .jobs
-                .iter()
-                .rev()
-                .find(|j| matches!(j.op, Op::SystemUpdate { .. }))
-                .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
-        {
+        let action = self.system_action()?;
+        if failed_update(&self.jobs, &action).is_some() {
             return Some(TagState::Failed);
         }
-        Some(match action? {
+        Some(match action {
             SystemAction::Update(_) => TagState::Update { solid },
             SystemAction::Install(_) => TagState::Install { solid },
             SystemAction::Restart(_) => TagState::Restart { solid },
@@ -388,10 +455,8 @@ impl Store {
             }
             Some(TagState::Failed) => {
                 let failed = self
-                    .jobs
-                    .iter()
-                    .rev()
-                    .find(|j| matches!(j.op, Op::SystemUpdate { .. }))
+                    .system_action()
+                    .and_then(|action| failed_update(&self.jobs, &action))
                     .map(|j| (j.op.clone(), j.title.clone()));
                 if let Some((op, title)) = failed {
                     self.enqueue(op, title, cx);
@@ -537,18 +602,36 @@ impl Store {
         );
     }
 
-    /// Restarts the computer through logind.
-    pub fn reboot(&mut self, cx: &mut Context<Self>) {
+    /// How to finish what waits: firmware that is applied by a cold start needs the
+    /// computer off, which covers whatever only needs a restart.
+    pub fn power_action(&self) -> Power {
+        if self.firmware.needs_shutdown() {
+            Power::PowerOff
+        } else {
+            Power::Reboot
+        }
+    }
+
+    /// A job runs that stopping the machine would interrupt half way.
+    pub fn power_blocked(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| matches!(j.state, JobState::Running { .. }) && holds_power(&j.op))
+    }
+
+    /// Restarts or shuts down, as [`Store::power_action`] says, unless a job started since
+    /// the user was asked.
+    pub fn power(&mut self, cx: &mut Context<Self>) {
+        if self.power_blocked() {
+            self.notice = Some(emporio_core::fl!("power-busy"));
+            cx.notify();
+            return;
+        }
+        let action = self.power_action();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async {
-                    match Client::system() {
-                        Ok(Some(client)) => client.reboot().map_err(|e| e.to_string()),
-                        Ok(None) => Err(emporio_core::fl!("core-sysupdate-unavailable")),
-                        Err(e) => Err(e.to_string()),
-                    }
-                })
+                .spawn(async move { login::power(action) })
                 .await;
             if let Err(message) = result {
                 this.update(cx, |s, cx| {
@@ -644,28 +727,25 @@ impl Store {
         let Some(state) = &self.system.state else {
             return;
         };
-        let Some(job) = state.running.first() else {
+        // Its id is free again once it is gone.
+        self.system.unfollowable = self
+            .system
+            .unfollowable
+            .filter(|id| state.running.iter().any(|j| j.id == *id));
+        // Following that failed would fail again and again, a read after each.
+        let Some(job) = adoptable(&state.running, self.system.unfollowable) else {
             return;
         };
         if self.jobs.iter().any(|j| j.active() && is_system_op(&j.op)) {
             return;
         }
-        // Following that failed would fail again and again, a read after each.
-        if self
-            .jobs
-            .iter()
-            .rev()
-            .find(|j| matches!(j.op, Op::SystemFollow))
-            .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
-        {
-            return;
-        }
-        let name = os_name(&state.os);
+        // The job may be an extension's: the title does not name the OS.
         let title = match job.kind {
-            JobKind::Acquire => emporio_core::fl!("os-job-adopted-download", name = name),
-            JobKind::Install => emporio_core::fl!("os-job-adopted-install", name = name),
-            JobKind::Vacuum => emporio_core::fl!("os-job-vacuum", name = name),
+            JobKind::Acquire => emporio_core::fl!("os-job-adopted-download"),
+            JobKind::Install => emporio_core::fl!("os-job-adopted-install"),
+            JobKind::Vacuum => emporio_core::fl!("os-job-adopted-vacuum"),
         };
+        self.system.followed = Some(job.id);
         self.enqueue(Op::SystemFollow, title, cx);
     }
 
@@ -720,16 +800,97 @@ impl Store {
         if !is_system_op(op) {
             return;
         }
-        if ok {
-            match op {
-                Op::SystemUpdate { install: true, .. } => {
-                    self.system.restart_notify = true;
-                    self.system.features_pending = false;
-                }
-                Op::SystemFeature { .. } => self.system.features_pending = true,
-                _ => {}
+        match op {
+            Op::SystemUpdate { install: true, .. } if ok && is_host_op(op, false) => {
+                self.system.restart_notify = true;
+                self.system.features_pending = false;
             }
+            Op::SystemFeature { .. } if ok && is_host_op(op, false) => {
+                self.system.features_pending = true;
+            }
+            // Whatever it was, a restart the host did not need before is news.
+            Op::SystemFollow if ok => {
+                self.system.restart_notify |= self.restart_pending().is_none();
+            }
+            Op::SystemFollow => self.system.unfollowable = self.system.followed,
+            _ => {}
         }
         self.reload_system(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(class: TargetClass) -> Target {
+        Target {
+            class,
+            name: "t".into(),
+            path: "/t".into(),
+            location: "t".into(),
+        }
+    }
+
+    fn update(class: TargetClass, version: Option<&str>) -> Op {
+        Op::SystemUpdate {
+            target: target(class),
+            version: version.map(String::from),
+            vacuum_first: false,
+            download: true,
+            install: true,
+        }
+    }
+
+    fn job(id: u64, op: Op, state: JobState) -> Job {
+        Job {
+            id,
+            title: String::new(),
+            op,
+            state,
+            canceller: None,
+            cancel_requested: false,
+        }
+    }
+
+    #[test]
+    fn only_jobs_of_the_host_are_the_os() {
+        assert!(is_host_op(&update(TargetClass::Host, None), false));
+        assert!(!is_host_op(&update(TargetClass::Sysext, None), true));
+        // A followed job names no target.
+        assert!(is_system_op(&Op::SystemFollow));
+        assert!(is_host_op(&Op::SystemFollow, true));
+        assert!(!is_host_op(&Op::SystemFollow, false));
+    }
+
+    #[test]
+    fn a_failed_update_is_retried_only_while_it_is_what_is_offered() {
+        let failed = || JobState::Failed("no space".into());
+        let offered = SystemAction::Update("3".into());
+        let host = |version| job(1, update(TargetClass::Host, version), failed());
+        let found = |jobs: &[Job]| failed_update(jobs, &offered).map(|j| j.id);
+        assert_eq!(found(&[host(None)]), Some(1));
+        assert_eq!(found(&[host(Some("3"))]), Some(1));
+        // An older version that failed to install is not the newer update.
+        assert_eq!(found(&[host(Some("1"))]), None);
+        // A component's failure says nothing about the OS, nor hides the OS's own.
+        let component = job(2, update(TargetClass::Component, None), failed());
+        assert_eq!(found(&[component]), None);
+        let component = job(2, update(TargetClass::Component, None), JobState::Done);
+        assert_eq!(found(&[host(None), component]), Some(1));
+    }
+
+    #[test]
+    fn a_job_that_could_not_be_followed_does_not_stop_later_ones() {
+        let running = |id| RunningJob {
+            id,
+            kind: JobKind::Acquire,
+            progress: 0,
+            path: format!("/job/{id}"),
+        };
+        let jobs = [running(4), running(5)];
+        assert_eq!(adoptable(&jobs, None).map(|j| j.id), Some(4));
+        assert_eq!(adoptable(&jobs, Some(4)).map(|j| j.id), Some(5));
+        assert!(adoptable(&jobs[..1], Some(4)).is_none());
     }
 }

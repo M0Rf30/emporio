@@ -122,7 +122,8 @@ fn active_files(dirs: &Dirs, id: &str) -> Vec<String> {
                 continue;
             }
             seen.push(entry.file.clone());
-            let shadowed = user.iter().any(|u| u.file == entry.file);
+            // A user file of the name hides it, whether or not it is about the app.
+            let shadowed = dirs.user.join(&entry.file).exists();
             // The first system directory with the file decides whether it is hidden.
             if !shadowed && system_entry(dirs, &entry.file) == Some(false) {
                 files.push(entry.file);
@@ -137,8 +138,14 @@ pub fn is_enabled_in(dirs: &Dirs, id: &str) -> bool {
     !active_files(dirs, id).is_empty()
 }
 
+/// Starts the app the way its metadata says to. A `--command` taken from there would be split
+/// into arguments by the desktop, letting an app add `flatpak run` options.
+fn exec_line(id: &str) -> String {
+    format!("flatpak run {id}")
+}
+
 /// What the desktop file says: a plain entry that starts the app with `flatpak run`.
-fn entry_text(id: &str, name: &str, command: Option<&str>, hidden: bool) -> String {
+fn entry_text(id: &str, name: &str, hidden: bool) -> String {
     let mut keys = vec![
         ("Type".to_string(), "Application".to_string()),
         ("Name".to_string(), name.replace(['\n', '\r'], " ")),
@@ -146,11 +153,7 @@ fn entry_text(id: &str, name: &str, command: Option<&str>, hidden: bool) -> Stri
     if hidden {
         keys.push(("Hidden".to_string(), "true".to_string()));
     } else {
-        let exec = match command {
-            Some(cmd) => format!("flatpak run --command={cmd} {id}"),
-            None => format!("flatpak run {id}"),
-        };
-        keys.push(("Exec".to_string(), exec));
+        keys.push(("Exec".to_string(), exec_line(id)));
     }
     keys.push(("X-Flatpak".to_string(), id.to_string()));
     keys.push((CREATED_KEY.to_string(), "true".to_string()));
@@ -175,49 +178,87 @@ fn created_by_us(dirs: &Dirs, file: &str) -> bool {
         .is_ok_and(|t| KeyFile::parse(&t).get(GROUP, CREATED_KEY) == Some("true"))
 }
 
-/// Marks the user's own `file` `Hidden=true`, keeping everything else in it.
-fn hide_in_place(dirs: &Dirs, file: &str) -> io::Result<()> {
-    let mut keyfile = KeyFile::parse(&fs::read_to_string(dirs.user.join(file))?);
-    match keyfile.groups.iter_mut().find(|(g, _)| g == GROUP) {
-        Some((_, keys)) => match keys.iter_mut().find(|(k, _)| k == "Hidden") {
-            Some((_, v)) => *v = "true".to_string(),
-            None => keys.push(("Hidden".to_string(), "true".to_string())),
-        },
-        None => keyfile.groups.push((
-            GROUP.to_string(),
-            vec![("Hidden".to_string(), "true".to_string())],
-        )),
+/// `text` without the `Hidden` key of its main group and with `line` added to that group;
+/// every other line, comments included, stays as the user wrote it.
+fn edit_entry(text: &str, line: Option<&str>) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let (mut main, mut found) = (false, false);
+    for raw in text.split_inclusive('\n') {
+        let trimmed = raw.trim();
+        let header = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
+        if let Some(group) = header {
+            main = group == GROUP;
+        } else if main
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim_end() == "Hidden")
+        {
+            continue;
+        }
+        out.push_str(raw);
+        if main && header.is_some() && !found {
+            found = true;
+            if let Some(line) = line {
+                if !raw.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
     }
-    write_user(dirs, file, &keyfile.serialize())
+    if !found && let Some(line) = line {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("[{GROUP}]\n{line}\n"));
+    }
+    out
 }
 
-/// Makes `id` start at login (`enabled`) or not. Enabling writes `<id>.desktop`; disabling
-/// removes the entries emporio wrote, hides the user's own ones with `Hidden=true` in place,
-/// and hides each system one with a same-named `Hidden=true` entry, which is also how an entry
-/// the user's list has over a system one is turned off.
-pub fn set_enabled_in(
-    dirs: &Dirs,
-    id: &str,
-    name: &str,
-    command: Option<&str>,
-    enabled: bool,
-) -> io::Result<()> {
+/// Whether the user's `file` is one emporio must not rewrite or delete.
+fn is_the_users(dirs: &Dirs, file: &str) -> bool {
+    dirs.user.join(file).exists() && !created_by_us(dirs, file)
+}
+
+/// Makes `id` start at login (`enabled`) or not.
+///
+/// The user's own entries are only edited in place: disabling sets `Hidden=true`, enabling
+/// removes it. Where there is none, enabling writes `<id>.desktop`, and disabling removes the
+/// entries emporio wrote and hides each system one with a same-named `Hidden=true` entry.
+pub fn set_enabled_in(dirs: &Dirs, id: &str, name: &str, enabled: bool) -> io::Result<()> {
     let files = active_files(dirs, id);
     if enabled {
         if !files.is_empty() {
             return Ok(());
         }
-        return write_user(
-            dirs,
-            &format!("{id}.desktop"),
-            &entry_text(id, name, command, false),
-        );
+        // One entry is enough: the app's own name first, else another of the user's.
+        let own = format!("{id}.desktop");
+        let users = if is_the_users(dirs, &own) {
+            Some(own.clone())
+        } else {
+            entries_for(&dirs.user, id)
+                .into_iter()
+                .map(|e| e.file)
+                .find(|file| !created_by_us(dirs, file))
+        };
+        let Some(file) = users else {
+            return write_user(dirs, &own, &entry_text(id, name, false));
+        };
+        let text = fs::read_to_string(dirs.user.join(&file))?;
+        // A bare `Hidden=true` override of a system entry has nothing to start.
+        let exec = KeyFile::parse(&text)
+            .get(GROUP, "Exec")
+            .is_none()
+            .then(|| format!("Exec={}", exec_line(id)));
+        return write_user(dirs, &file, &edit_entry(&text, exec.as_deref()));
     }
     for file in files {
-        if system_entry(dirs, &file).is_some() {
-            write_user(dirs, &file, &entry_text(id, name, command, true))?;
-        } else if !created_by_us(dirs, &file) {
-            hide_in_place(dirs, &file)?;
+        if is_the_users(dirs, &file) {
+            let text = fs::read_to_string(dirs.user.join(&file))?;
+            write_user(dirs, &file, &edit_entry(&text, Some("Hidden=true")))?;
+        } else if system_entry(dirs, &file).is_some() {
+            write_user(dirs, &file, &entry_text(id, name, true))?;
         } else {
             match fs::remove_file(dirs.user.join(&file)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -233,8 +274,8 @@ pub fn is_enabled(id: &str) -> bool {
     Dirs::current().is_some_and(|dirs| is_enabled_in(&dirs, id))
 }
 
-/// Turns "start at login" on or off for the installed app `r`, naming and starting it the
-/// way its own desktop file and metadata do.
+/// Turns "start at login" on or off for the installed app `r`, naming the entry the way its
+/// own desktop file does.
 pub fn set_enabled(r: &InstalledRef, enabled: bool) -> Result<()> {
     let dirs = Dirs::current().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "no user configuration directory")
@@ -248,21 +289,7 @@ pub fn set_enabled(r: &InstalledRef, enabled: bool) -> Result<()> {
         .map(|a| a.name)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| r.id.clone());
-    let command = installation.as_ref().and_then(|i| {
-        let metadata = i
-            .path
-            .join("app")
-            .join(&r.id)
-            .join(&r.arch)
-            .join(&r.branch)
-            .join("active/metadata");
-        let text = fs::read_to_string(metadata).ok()?;
-        KeyFile::parse(&text)
-            .get("Application", "command")
-            .filter(|c| !c.is_empty())
-            .map(str::to_string)
-    });
-    set_enabled_in(&dirs, &r.id, &name, command.as_deref(), enabled)?;
+    set_enabled_in(&dirs, &r.id, &name, enabled)?;
     Ok(())
 }
 
@@ -301,27 +328,25 @@ mod tests {
     #[test]
     fn enable_writes_entry_and_disable_removes_it() {
         let d = dirs("toggle");
-        set_enabled_in(&d, ID, "Example", Some("example"), true).unwrap();
+        set_enabled_in(&d, ID, "Example", true).unwrap();
         let text = fs::read_to_string(d.user.join(format!("{ID}.desktop"))).unwrap();
         let kf = KeyFile::parse(&text);
         assert_eq!(kf.get(GROUP, "Name"), Some("Example"));
-        assert_eq!(
-            kf.get(GROUP, "Exec"),
-            Some("flatpak run --command=example org.example.App")
-        );
+        // No `--command`: the app's metadata could put `flatpak run` options in it.
+        assert_eq!(kf.get(GROUP, "Exec"), Some("flatpak run org.example.App"));
         assert_eq!(kf.get(GROUP, "X-Flatpak"), Some(ID));
         assert!(is_enabled_in(&d, ID));
-        set_enabled_in(&d, ID, "Example", None, false).unwrap();
+        set_enabled_in(&d, ID, "Example", false).unwrap();
         assert!(!d.user.join(format!("{ID}.desktop")).exists());
         assert!(!is_enabled_in(&d, ID));
     }
 
     #[test]
-    fn hidden_user_entry_is_disabled_and_enabling_replaces_it() {
+    fn hidden_user_entry_is_disabled_and_enabling_unhides_it() {
         let d = dirs("hidden");
         put(&d.user, &format!("{ID}.desktop"), "Hidden=true\n");
         assert!(!is_enabled_in(&d, ID));
-        set_enabled_in(&d, ID, "Example", None, true).unwrap();
+        set_enabled_in(&d, ID, "Example", true).unwrap();
         assert!(is_enabled_in(&d, ID));
         let text = fs::read_to_string(d.user.join(format!("{ID}.desktop"))).unwrap();
         assert!(text.contains("Exec=flatpak run org.example.App\n"));
@@ -338,7 +363,7 @@ mod tests {
         );
         assert!(is_enabled_in(&d, ID));
         assert!(!is_enabled_in(&d, "org.example.Other"));
-        set_enabled_in(&d, ID, "Example", None, false).unwrap();
+        set_enabled_in(&d, ID, "Example", false).unwrap();
         // Not written by emporio: kept, hidden in place.
         let text = fs::read_to_string(d.user.join("portal-made.desktop")).unwrap();
         let kf = KeyFile::parse(&text);
@@ -353,14 +378,14 @@ mod tests {
         put(&d.system[0], &format!("{ID}.desktop"), "Exec=x\n");
         assert!(is_enabled_in(&d, ID));
         // Enabling what is already on changes nothing.
-        set_enabled_in(&d, ID, "Example", None, true).unwrap();
+        set_enabled_in(&d, ID, "Example", true).unwrap();
         assert!(!d.user.exists());
-        set_enabled_in(&d, ID, "Example", None, false).unwrap();
+        set_enabled_in(&d, ID, "Example", false).unwrap();
         let shadow = fs::read_to_string(d.user.join(format!("{ID}.desktop"))).unwrap();
         assert_eq!(KeyFile::parse(&shadow).get(GROUP, "Hidden"), Some("true"));
         assert!(!is_enabled_in(&d, ID));
         assert!(d.system[0].join(format!("{ID}.desktop")).exists());
-        set_enabled_in(&d, ID, "Example", None, true).unwrap();
+        set_enabled_in(&d, ID, "Example", true).unwrap();
         assert!(is_enabled_in(&d, ID));
     }
 
@@ -380,8 +405,28 @@ mod tests {
         let d = dirs("sysxf");
         put(&d.system[0], "boot.desktop", &format!("X-Flatpak={ID}\n"));
         assert!(is_enabled_in(&d, ID));
-        set_enabled_in(&d, ID, "Example", None, false).unwrap();
+        set_enabled_in(&d, ID, "Example", false).unwrap();
         assert!(d.user.join("boot.desktop").exists());
         assert!(!is_enabled_in(&d, ID));
+    }
+
+    #[test]
+    fn the_users_own_entry_is_only_toggled_in_place() {
+        let d = dirs("custom");
+        let file = format!("{ID}.desktop");
+        let mine = "# mine\n[Desktop Entry]\nType=Application\nName[it]=Mia\n\
+                    Exec=flatpak run org.example.App --quiet\n\n[Desktop Action x]\nHidden=false\n";
+        fs::create_dir_all(&d.user).unwrap();
+        fs::write(d.user.join(&file), mine).unwrap();
+        put(&d.system[0], &file, "Exec=x\n");
+        let read = || fs::read_to_string(d.user.join(&file)).unwrap();
+        set_enabled_in(&d, ID, "Example", false).unwrap();
+        assert_eq!(
+            read(),
+            mine.replace("[Desktop Entry]\n", "[Desktop Entry]\nHidden=true\n")
+        );
+        assert!(!is_enabled_in(&d, ID));
+        set_enabled_in(&d, ID, "Example", true).unwrap();
+        assert_eq!(read(), mine);
     }
 }

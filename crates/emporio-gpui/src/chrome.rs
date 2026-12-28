@@ -1,10 +1,10 @@
 //! The window chrome: sidebar (Expanded), icon rail (Medium), bottom tab bar (Compact), the
 //! top bar with the search field, and the banner slot under it.
 
-use emporio_core::{RefKind, overrides};
+use emporio_core::{RefKind, login::Power, overrides};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::system::{OsMark, os_mark};
@@ -616,6 +616,8 @@ impl Emporio {
             .flex_col()
             .justify_end()
             .bg(t.overlay)
+            // Clicks stop here, not on the rows and tags of the page behind.
+            .occlude()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.more_open = false;
                 cx.notify();
@@ -781,6 +783,8 @@ impl Emporio {
             Firmware(String),
         }
         let store = self.store.read(cx);
+        let shutdown = store.power_action() == Power::PowerOff;
+        let blocked = store.power_blocked();
         let os = store
             .system
             .state
@@ -798,7 +802,11 @@ impl Emporio {
                     name = os_name.as_str(),
                     version = version.as_str()
                 ),
-                emporio_core::fl!("os-restart-body"),
+                if shutdown {
+                    emporio_core::fl!("os-shutdown-body")
+                } else {
+                    emporio_core::fl!("os-restart-body")
+                },
                 Later::Os(version),
             )
         } else {
@@ -809,10 +817,16 @@ impl Emporio {
             }
             (
                 emporio_core::fl!("fw-restart-lead", names = key.as_str()),
-                emporio_core::fl!("fw-restart-body"),
+                if shutdown {
+                    emporio_core::fl!("fw-shutdown-body")
+                } else {
+                    emporio_core::fl!("fw-restart-body")
+                },
                 Later::Firmware(key),
             )
         };
+        let reason = blocked.then(|| emporio_core::fl!("power-busy"));
+        let body = reason.clone().unwrap_or(body);
         let later = widgets::button(
             "restart-later",
             &emporio_core::fl!("os-restart-later"),
@@ -832,15 +846,21 @@ impl Emporio {
         }));
         let now = widgets::button(
             "restart-now",
-            &emporio_core::fl!("os-restart-now"),
+            &if shutdown {
+                emporio_core::fl!("os-shutdown-now")
+            } else {
+                emporio_core::fl!("os-restart-now")
+            },
             Kind::Default,
-            None,
+            reason.map(Into::into),
             t,
         )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.system_ui.restart_confirm = true;
-            cx.notify();
-        }));
+        .when(!blocked, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| {
+                this.system_ui.restart_confirm = true;
+                cx.notify();
+            }))
+        });
         Some(
             widgets::banner(
                 Tone::Info,
@@ -873,6 +893,7 @@ impl Emporio {
             .child(self.top_bar(class, window, t, cx))
             .children(self.status_banner(class, t, cx))
             .child(page)
+            .children(self.uninstall_dialog(window, t, cx))
             .children(self.restart_dialog(window, t, cx))
             .children(self.firmware_dialogs(window, t, cx))
             .children(self.shortcuts_dialog(window, t, cx));

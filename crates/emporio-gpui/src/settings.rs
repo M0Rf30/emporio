@@ -252,6 +252,7 @@ impl Emporio {
                 .enumerate()
                 .map(|(ix, tag)| (ix + 1, i18n::language_name(tag))),
         );
+        let store = self.store.clone();
         let picker = segments(
             "settings-language",
             &options,
@@ -260,6 +261,10 @@ impl Emporio {
                 let tag = ix.checked_sub(1).map(|ix| tags[ix].clone());
                 i18n::select(tag.as_deref());
                 update_prefs(cx, |p| p.language = tag);
+                store.update(cx, |s, cx| {
+                    s.details.retranslate();
+                    cx.notify();
+                });
             },
             t,
             cx,

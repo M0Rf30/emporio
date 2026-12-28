@@ -68,10 +68,10 @@ pub enum Load<T> {
 }
 
 /// What [`Store::open_ref`] read from a file.
+#[derive(Clone)]
 enum Opened {
     Ref(Arc<Loaded>),
-    /// The bundle and what its metadata says about permissions.
-    Bundle(Arc<bundle::Loaded>, Arc<crate::details::AppInfo>),
+    Bundle(Arc<bundle::Loaded>),
 }
 
 pub struct Section {
@@ -333,9 +333,12 @@ pub struct Store {
     image_cache: ImageCache,
     images: HashMap<String, Image>,
     next_job: u64,
-    /// Flatpakrefs opened so far, by app id: installing such an app uses the file.
+    /// Every file opened this session, by app id, for history to return to.
+    files: HashMap<String, Opened>,
+    /// The flatpakref whose page is on screen (see [`Store::show_file`]): installing that
+    /// app uses the file.
     pub refs: HashMap<String, Arc<Loaded>>,
-    /// `.flatpak` bundles opened so far, by app id: installing such an app uses the file.
+    /// The `.flatpak` bundle whose page is on screen: installing that app uses the file.
     pub bundles: HashMap<String, Arc<bundle::Loaded>>,
     sections_requested: bool,
     /// The D-Bus side: search provider data and notifications. `None` without a session bus.
@@ -424,6 +427,7 @@ impl Store {
             image_cache: ImageCache::new(),
             images: HashMap::new(),
             next_job: 0,
+            files: HashMap::new(),
             refs: HashMap::new(),
             bundles: HashMap::new(),
             picks: Load::Loading,
@@ -841,6 +845,8 @@ impl Store {
                 s.load_ref_meta(cx);
                 s.flatpak = flatpak;
                 s.ready = true;
+                // Jobs queued while `flatpak` was unknown.
+                s.pump(cx);
                 s.reload_updates(cx);
                 cx.notify();
             })
@@ -983,6 +989,7 @@ impl Store {
                 .await;
             this.update(cx, |s, cx| {
                 s.flatpak = flatpak;
+                s.pump(cx);
                 s.sync_installations(true, cx);
                 s.reload_explore(cx);
                 cx.notify();
@@ -1180,9 +1187,20 @@ impl Store {
             let key = id.clone();
             let app = cx
                 .background_executor()
-                .spawn(async move { flathub.app(&id) })
+                .spawn(async move {
+                    flathub.app(&id).or_else(|e| {
+                        // Old links name the component, `<id>.desktop`.
+                        id.strip_suffix(".desktop")
+                            .and_then(|id| flathub.app(id).ok())
+                            .ok_or(e)
+                    })
+                })
                 .await;
             this.update(cx, |s, cx| {
+                // A bundle shown meanwhile describes itself.
+                if s.bundles.contains_key(&key) {
+                    return;
+                }
                 let state = match app {
                     Ok(app) => Load::Ready(Arc::new(app)),
                     // A flatpakref for a third-party app describes it well enough.
@@ -1235,9 +1253,7 @@ impl Store {
                 .spawn(async move {
                     match &source {
                         Source::Path(path) if bundle::is_bundle(path) => {
-                            let loaded = bundle::load(path)?;
-                            let info = crate::details::bundle_info(&loaded.info);
-                            Ok(Opened::Bundle(Arc::new(loaded), Arc::new(info)))
+                            bundle::load(path).map(|l| Opened::Bundle(Arc::new(l)))
                         }
                         _ => flatpakref::load(&source).map(|l| Opened::Ref(Arc::new(l))),
                     }
@@ -1246,32 +1262,79 @@ impl Store {
                 .map_err(|e: emporio_core::Error| e.to_string())?;
             let id = match &opened {
                 Opened::Ref(loaded) => loaded.info.name.clone(),
-                Opened::Bundle(loaded, _) => loaded.info.id.clone(),
+                Opened::Bundle(loaded) => loaded.info.id.clone(),
             };
             this.update(cx, |s, cx| {
-                // One file stands for an app at a time: the latest opened.
-                s.refs.remove(&id);
-                s.bundles.remove(&id);
-                match opened {
-                    Opened::Ref(loaded) => {
-                        s.refs.insert(id.clone(), loaded);
-                        // A failed lookup from before may succeed now that there is a fallback.
-                        if matches!(s.apps.get(&id), Some(Load::Failed(_))) {
-                            s.apps.remove(&id);
-                        }
-                    }
-                    Opened::Bundle(loaded, info) => {
-                        // The bundle's own description beats a cached page of the same id.
-                        s.apps
-                            .insert(id.clone(), Load::Ready(Arc::new(loaded.info.app.clone())));
-                        s.details.set_bundle_info(&id, info);
-                        s.bundles.insert(id.clone(), loaded);
-                    }
+                // One file stands for an app at a time: the latest opened. Its page puts it
+                // in effect.
+                if s.shown_file() == Some(id.as_str()) {
+                    s.show_file(None, cx);
                 }
-                s.open_app(&id, cx);
+                s.files.insert(id.clone(), opened);
             })
             .map_err(|e| e.to_string())?;
             Ok(id)
+        })
+    }
+
+    fn shown_file(&self) -> Option<&str> {
+        self.refs
+            .keys()
+            .chain(self.bundles.keys())
+            .next()
+            .map(String::as_str)
+    }
+
+    /// Puts the file opened for `id` in effect, and any other out of it: a file decides what
+    /// gets installed only while its own page is on screen. Jobs queued from it hold its
+    /// path and run on.
+    pub fn show_file(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.shown_file() == id {
+            return;
+        }
+        if let Some(old) = self.shown_file().map(str::to_string) {
+            self.refs.clear();
+            self.bundles.clear();
+            // Described by the file: look it up again as for any other page.
+            self.apps.remove(&old);
+            self.details.forget_bundle_info(&old);
+            self.open_app(&old, cx);
+        }
+        let Some((id, opened)) = id.and_then(|id| Some((id, self.files.get(id)?.clone()))) else {
+            return;
+        };
+        match opened {
+            Opened::Ref(loaded) => {
+                self.refs.insert(id.to_string(), loaded);
+                // A failed lookup from before may succeed now that there is a fallback.
+                if matches!(self.apps.get(id), Some(Load::Failed(_))) {
+                    self.apps.remove(id);
+                }
+            }
+            Opened::Bundle(loaded) => {
+                // The bundle's own description beats a cached page of the same id.
+                self.apps.insert(
+                    id.to_string(),
+                    Load::Ready(Arc::new(loaded.info.app.clone())),
+                );
+                self.details
+                    .set_bundle_info(id, Arc::new(crate::details::bundle_info(&loaded.info)));
+                self.bundles.insert(id.to_string(), loaded);
+            }
+        }
+        self.open_app(id, cx);
+        cx.notify();
+    }
+
+    /// Whether the page of `id` shows a flatpakref that installs from somewhere other than
+    /// Flathub, so nothing Flathub says about the id applies to it.
+    pub fn foreign_ref(&self, id: &str) -> bool {
+        self.refs.get(id).is_some_and(|loaded| {
+            !loaded
+                .info
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://dl.flathub.org/"))
         })
     }
 
@@ -1503,7 +1566,10 @@ impl Store {
     /// The catalog entry of `id` (the source of its installed copy, else the default one),
     /// else what the installed app's own `.desktop` file says, else the operating system's.
     pub fn known_app(&self, id: &str) -> Option<&App> {
-        self.known_app_of(&RefKey::any(id))
+        self.known_app_of(&RefKey::any(id)).or_else(|| {
+            // An `appstream:` link may carry the desktop file suffix the app's id lacks.
+            self.known_app_of(&RefKey::any(id.strip_suffix(".desktop")?))
+        })
     }
 
     /// [`Store::known_app`] for the copy a key names: the entry of the source it came from.
@@ -1833,9 +1899,10 @@ impl Store {
                 id: request,
                 message,
                 image,
+                after,
             } => {
                 log::debug!("fwupd request {request}: {message}");
-                self.firmware_request(id, message, image);
+                self.firmware_request(id, message, image, after);
             }
             Event::Finished(result) => return self.finish(id, result, cx),
         }

@@ -156,7 +156,8 @@ pub fn focus(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
 impl InputState {
     fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            // Fields are built on `track_focus`, so only the handle can make them a Tab stop.
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: SharedString::default(),
             selected: 0..0,
             selection_reversed: false,

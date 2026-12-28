@@ -14,9 +14,10 @@ use emporio_core::{
     transaction::Op,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render,
-    Styled, Subscription, Window, actions, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement,
+    PathPromptOptions, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    Window, actions, div, px,
 };
 
 use crate::{
@@ -135,6 +136,9 @@ pub enum Page {
     Collection(emporio_core::flathub::Collection),
     Search,
     App(String),
+    /// The app page of an opened `.flatpakref` or bundle file, by app id: only here does
+    /// the file decide what gets installed.
+    File(String),
 }
 
 /// Keeps at most one `Search` entry in `stack`: results are shown while the query is not empty,
@@ -177,7 +181,17 @@ pub struct Emporio {
     expect_query: Option<String>,
     /// The keyboard shortcuts dialog is open.
     pub shortcuts_open: bool,
+    /// The uninstall that waits for its confirmation.
+    pub uninstall: Option<crate::uninstall::Ask>,
     pub focus: FocusHandle,
+    /// Tracked by the scrim of the dialog on top, which keeps the keyboard inside it.
+    dialog_focus: FocusHandle,
+    /// While a dialog is on screen, what had the focus before it opened.
+    dialog_return: Option<Option<FocusHandle>>,
+    /// A dialog was drawn in this frame.
+    dialog_shown: bool,
+    /// The press that is about to click a menu's trigger found that menu open.
+    pressed_open: bool,
     /// The app page's screenshot strip.
     pub shots: gpui::ScrollHandle,
     /// The screenshot shown full size over the app page.
@@ -237,7 +251,14 @@ impl Emporio {
             }),
             // A focused control that went away with its page leaves nothing focused, and
             // the window's keys only reach the views on the focus path.
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.on_focus_lost(window, |this, window, cx| {
+                let home = if this.dialog_return.is_some() {
+                    &this.dialog_focus
+                } else {
+                    &this.focus
+                };
+                window.focus(home, cx)
+            }),
             // The hero turns only while the window has the focus.
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
@@ -285,7 +306,12 @@ impl Emporio {
             forward: Vec::new(),
             expect_query: None,
             shortcuts_open: false,
+            uninstall: None,
             focus,
+            dialog_focus: cx.focus_handle(),
+            dialog_return: None,
+            dialog_shown: false,
+            pressed_open: false,
             shots: gpui::ScrollHandle::new(),
             zoom: None,
             show_runtimes: false,
@@ -351,6 +377,8 @@ impl Emporio {
                 self.store.update(cx, |s, cx| s.open_app(id, cx));
                 self.reset_shots();
             }
+            // The render puts the file in effect, which loads its app.
+            Page::File(_) => self.reset_shots(),
             _ => {}
         }
     }
@@ -489,7 +517,12 @@ impl Emporio {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
-                Ok(id) => this.open_external(&id, cx),
+                Ok(id) => {
+                    this.clear_search(cx);
+                    this.stack.truncate(1);
+                    this.reset_shots();
+                    this.push(Page::File(id), cx);
+                }
                 Err(message) => this.store.update(cx, |s, cx| {
                     s.notice = Some(message);
                     cx.notify();
@@ -564,11 +597,10 @@ impl Emporio {
         self.shortcuts_open
             || self.system_ui.restart_confirm
             || self.firmware_dialog_open(cx)
+            || self.uninstall.is_some()
             || match self.page() {
-                Page::App(id) => {
-                    self.zoom.is_some()
-                        || self.uninstall_dialog_open(id, cx)
-                        || self.review_dialog_open(id, cx)
+                Page::App(id) | Page::File(id) => {
+                    self.zoom.is_some() || self.review_dialog_open(id, cx)
                 }
                 _ => false,
             }
@@ -584,11 +616,10 @@ impl Emporio {
         } else if self.system_ui.restart_confirm {
             self.system_ui.restart_confirm = false;
             true
-        } else if let Page::App(id) = self.page().clone() {
+        } else if self.uninstall.take().is_some() {
+            true
+        } else if let Page::App(id) | Page::File(id) = self.page().clone() {
             if self.zoom.take().is_some() {
-                true
-            } else if self.uninstall_dialog_open(&id, cx) {
-                self.close_uninstall_dialog(&id, cx);
                 true
             } else if self.review_dialog_open(&id, cx) {
                 self.close_review_dialog(cx);
@@ -603,6 +634,89 @@ impl Emporio {
             cx.notify();
         }
         closed
+    }
+
+    /// The scrim of a dialog: it holds the keyboard while it is up.
+    pub fn modal_scrim(&mut self, id: &'static str, window: &Window, t: &Theme) -> Stateful<Div> {
+        self.dialog_shown = true;
+        widgets::dialog_scrim(id, window, t).track_focus(&self.dialog_focus)
+    }
+
+    /// Moves the focus into a dialog that was drawn, and back once it is gone.
+    fn follow_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dialog_shown) {
+            if self.dialog_return.is_none() {
+                self.dialog_return = Some(window.focused(cx));
+                window.focus(&self.dialog_focus, cx);
+            } else if self.dialog_focus.is_rendered(window)
+                && !self.dialog_focus.contains_focused(window, cx)
+            {
+                // Another dialog came up over the one that had it.
+                window.focus(&self.dialog_focus, cx);
+            }
+        } else if let Some(back) = self.dialog_return.take() {
+            // Gone with its page or control, `on_focus_lost` falls back to the window.
+            window.focus(back.as_ref().unwrap_or(&self.focus), cx);
+        }
+    }
+
+    /// Tab and Shift+Tab; while a dialog is up, they cycle through its controls only.
+    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        let dialog = &self.dialog_focus;
+        // The scrim itself is not a stop: Shift+Tab from the first control leaves it.
+        if self.dialog_return.is_none() || dialog.contains_focused(window, cx) {
+            return;
+        }
+        window.focus(dialog, cx);
+        window.focus_next(cx);
+        if forward || !dialog.contains_focused(window, cx) {
+            return;
+        }
+        // Wrap to the last control: the one before the order leaves the dialog or starts
+        // over.
+        let first = window.focused(cx);
+        let mut last = first.clone();
+        loop {
+            window.focus_next(cx);
+            let next = window.focused(cx);
+            if next == first || !dialog.contains_focused(window, cx) {
+                break;
+            }
+            last = next;
+        }
+        if let Some(last) = last {
+            window.focus(&last, cx);
+        }
+    }
+
+    /// Makes `trigger` open and close a menu that also closes on a press outside it. A press
+    /// on the trigger is one: the menu is gone before the click arrives, so what counts is
+    /// whether it was `open` when the button went down.
+    pub fn menu_trigger(
+        trigger: Stateful<Div>,
+        open: bool,
+        cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        trigger
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.pressed_open = open),
+            )
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                let was_open = match click {
+                    ClickEvent::Mouse(_) => this.pressed_open,
+                    _ => open,
+                };
+                set(this, !was_open, cx);
+                cx.notify();
+            }))
     }
 
     /// Escape: the dialog, else a menu, else the page.
@@ -706,6 +820,12 @@ impl Render for Emporio {
         let t = Theme::get(cx);
         // The text scale, the user's or else the system's: every size in rems follows it.
         window.set_rem_size(px(text::REM * crate::settings::text_scale(cx)));
+        let file = match self.page() {
+            Page::File(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.store
+            .update(cx, |s, cx| s.show_file(file.as_deref(), cx));
         let page = match self.page().clone() {
             Page::Explore => self.render_explore(window, &t, cx),
             Page::Curated => self.render_curated(window, &t, cx),
@@ -713,7 +833,7 @@ impl Render for Emporio {
             Page::Category(c) => self.render_category(&c, window, &t, cx),
             Page::Collection(c) => self.render_collection(c, window, &t, cx),
             Page::Search => self.render_search(window, &t, cx),
-            Page::App(id) => self.render_app_page(&id, window, &t, cx),
+            Page::App(id) | Page::File(id) => self.render_app_page(&id, window, &t, cx),
             Page::Installed => self.render_installed(window, &t, cx),
             Page::Updates => self.render_updates(window, &t, cx),
             Page::Queue => self.render_queue(window, &t, cx),
@@ -728,6 +848,7 @@ impl Render for Emporio {
         };
         let class = WidthClass::of(window);
         let shell = self.shell(class, page, window, &t, cx);
+        self.follow_dialog(window, cx);
         div()
             .key_context("Emporio")
             .track_focus(&self.focus)
@@ -760,15 +881,27 @@ impl Render for Emporio {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, _, cx| this.unless_dialog(cx, Self::go_forward)),
             )
-            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
+            .on_action(
+                cx.listener(|this, _: &FocusNext, window, cx| this.step_focus(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPrev, window, cx| this.step_focus(false, window, cx)),
+            )
             // A single-line field passes Tab up instead of inserting it.
-            .on_action(|_: &input::Tab, window, cx| window.focus_next(cx))
+            .on_action(
+                cx.listener(|this, _: &input::Tab, window, cx| this.step_focus(true, window, cx)),
+            )
             // Escape blurs a field and passes up; the window takes the focus, so that the
             // key bindings stay reachable. In a dialog's field it closes the dialog too.
             .on_action(cx.listener(|this, _: &input::Escape, window, cx| {
                 this.close_dialog(cx);
-                window.focus(&this.focus, cx)
+                // A review being sent keeps its dialog up.
+                let home = if this.dialog_open(cx) {
+                    &this.dialog_focus
+                } else {
+                    &this.focus
+                };
+                window.focus(home, cx)
             }))
             .on_action(cx.listener(|this, _: &input::Enter, window, cx| {
                 if input::is_focused(&this.search, window, cx) {

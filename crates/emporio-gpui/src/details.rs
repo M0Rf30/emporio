@@ -98,6 +98,18 @@ impl Details {
         self.bundle.insert(id.to_string(), info);
     }
 
+    pub fn forget_bundle_info(&mut self, id: &str) {
+        self.bundle.remove(id);
+    }
+
+    /// Safety findings and errors are worded when they are loaded: drops them for a new
+    /// language, to load again. An opened bundle is classified each time its page is shown.
+    pub fn retranslate(&mut self) {
+        self.local.clear();
+        self.remote.clear();
+        self.failed_at.clear();
+    }
+
     pub fn is_open(&self, key: &str) -> bool {
         self.open.contains(key)
     }
@@ -190,6 +202,10 @@ impl Store {
             && let Some(info) = self.details.bundle.get(&app.id)
         {
             return Some(Load::Ready(info.clone()));
+        }
+        // What the catalog or Flathub say is not about the repository the file names.
+        if self.foreign_ref(&app.id) {
+            return None;
         }
         self.remote_info(app, cx)
     }

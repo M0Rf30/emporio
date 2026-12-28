@@ -107,6 +107,9 @@ downloaded (1 MiB cap) to `$XDG_CACHE_HOME/emporio/flatpakref/`. The window then
 of `Name`, from the catalog, else Flathub, else built from the file itself (third-party repos). While
 that page is open and the app is not installed, Install runs
 `flatpak install -y --user --from <file>` (`Op::InstallRef`); flatpak adds the remotes the file names.
+The file counts only on its own page (`Page::File`): anywhere else the app is the catalog's again,
+and Back or Forward to that page brings the file back. Unless its `Url` is Flathub's, the page
+shows neither Flathub's permissions nor its verified badge.
 
 **`.flatpak` bundles.** `core::bundle` reads a bundle's header without loading the file: a bundle
 is one GVariant of OSTree's static-delta superblock type, whose first member is a dictionary
@@ -202,6 +205,9 @@ The app page shows a Safety section and an Add-ons section, both loaded in the b
   Unsafe (full host/home access, talking to `org.freedesktop.Flatpak`, the full session or
   system bus). The section lists the findings and expands to their details and every
   permission, noting when overrides changed them.
+- **Ids**: an app's id is the name of its ref (`app/<id>/…` in the component's bundle), which may
+  end in `.desktop` (`org.telegram.desktop`). Only a component without such a bundle has that
+  suffix dropped from its `<id>`.
 - **Add-ons** (`addons`): appstream `addon` components with `<extends>` are kept in the
   catalog, one per id: the branch is chosen from the app's extension points, else the one
   built for the app's runtime. They install as `runtime/<id>/<arch>/<branch>` and are removed
@@ -224,7 +230,8 @@ Permissions entry edits the overrides of every app.
   variables (set, or unset with `unset-environment`), and session and system bus names with
   None / See / Talk / Own. Typed entries are checked first (paths as flatpak accepts them,
   D-Bus names with an optional `.*`, `NAME=value`).
-- A change is written at once. A setting equal to the layers below is dropped from the file, so
+- A change is written at once, applied to the file as it is on disk at that moment, so what
+  `flatpak override` or another tool wrote meanwhile is kept. A setting equal to the layers below is dropped from the file, so
   the file only holds real changes; when nothing is left it is deleted. Keys and groups emporio
   does not edit are kept. "Reset" deletes the file, like `flatpak override --reset`. Each row
   shows a "changed" mark when the user's file mentions it, and the app page shows the Safety
@@ -236,7 +243,8 @@ Permissions entry edits the overrides of every app.
 - **Updates that ask for more** (`overrides::update_grants`): for each pending app update the
   Updates page runs `flatpak remote-info --show-metadata` and compares the new metadata with the
   installed one, overrides applied to both. New shares, sockets, devices, features, paths (or
-  write access to a read-only one) and higher bus policies are listed under the update, with
+  write access to a read-only one; a path inside one already granted is not new,
+  except the folders flatpak hides: its user installation and `~/.var/app`) and higher bus policies are listed under the update, with
   "Update, keep restricted": it writes overrides that take exactly those away, then queues the
   update.
 
@@ -274,10 +282,13 @@ change is a queued `flatpak` command, so the system installation goes through po
 and the remotes and catalog (with fresh appstream) are read again when it ends:
 
 - switch a remote on or off: `remote-modify --enable|--disable`;
-- remove one: `remote-delete`, with `--force` when apps are installed from it (the button says
-  how many go with it);
+- remove one: `remote-delete`, after `uninstall` of the apps and runtimes installed from it
+  (the button says how many go with it). Never `--force`, which would leave them installed
+  without updates; a failed or cancelled uninstall keeps the remote, and a `*-origin` remote
+  that flatpak deleted with its last ref is not deleted again;
 - add one from a `.flatpakrepo` URL or file: `remote-add --if-not-exists`, named after the file
-  unless a name is given; "Add Flathub" appears while no remote points at Flathub.
+  unless a name is given; a name the installation already uses is refused, since that command
+  would succeed and change nothing. "Add Flathub" appears while no remote points at Flathub.
 
 ## Flathub account and bookmarks
 
@@ -358,6 +369,8 @@ tried against the locale's variants) and `post-process: invert`. Plain ids are l
 entries match the whole id, an invalid regex is skipped, a condition regex only has to match
 the start of the value. Per id the lowest priority number among matching `block` rules is compared
 with the lowest among `allow` rules: blocked only if strictly lower. A missing priority is 0.
+At startup a blocklist that cannot be read is logged and the others still apply; a reload with
+such a file keeps what was in force.
 
 **Curated page** (`curated.yaml`, any number of files; rows are shown in order). Rows:
 `banner` (`height` 150-400, default 250; `image` with `uri` or `light-uri`/`dark-uri`, `fit`,
@@ -386,8 +399,13 @@ is on the system bus and has a host target, as on image-based systems. `sysupdat
 targets, their versions and optional features, and works out whether an update is waiting; a
 download and install, freeing up space, and switching a feature run as jobs in the same queue as
 `flatpak` (`Op::SystemUpdate`, `SystemVacuum`, `SystemFeature`) and report progress as events.
-After an install the window offers the restart through `org.freedesktop.login1`; when the
-automatic update runs is read from the sysupdate timer on `org.freedesktop.systemd1`. Installing
+After an install the window offers the restart through `org.freedesktop.login1` (`login`, which
+needs no sysupdate); restarting and shutting down are unavailable while a job is writing firmware
+or installing. A job that another program started is adopted into the queue (`Op::SystemFollow`)
+so the state is read again when it ends; sysupdated does not say which target it is for, so it
+stands for the OS only when the host is the only target, and how it ends never decides a job of
+ours. When the automatic update runs is read from the sysupdate timer on
+`org.freedesktop.systemd1`, the earlier of its calendar and monotonic triggers. Installing
 an older version and freeing up space authorize through polkit. The page shows the running and
 installed versions, every version on disk or on offer, features, system extensions and the
 timer. The name of the OS (sidebar, banners) comes from `os-release`.
@@ -401,7 +419,8 @@ the daemon reports device problems and sends requests. Reading blocks on D-Bus, 
 reads on the background executor and again when the daemon signals a change (debounced).
 Installing, verifying, activating, unlocking, enabling a remote and refreshing the metadata run
 in the queue (`Op::Firmware*`), one at a time; the request fwupd makes during an update ("do
-not power off", "replug the device") opens a dialog.
+not power off", "replug the device") opens a dialog; one for after the update stays until it is
+dismissed. Firmware that is applied only by a cold start offers to shut down, not to restart.
 
 A release that goes back, repeats, carries a message, comes from a community remote, or touches
 what encrypts the disk asks first. "Update all" queues the plain updates at once, skips devices
