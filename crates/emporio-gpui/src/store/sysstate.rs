@@ -1,6 +1,6 @@
-//! The operating system as systemd-sysupdate sees it: the host target's versions, features and
-//! update [`State`], the other targets (system extensions, ...), and the queue jobs that
-//! change them. Every D-Bus read runs on the background executor.
+//! The operating system as systemd-sysupdate or rpm-ostree sees it: the host's versions,
+//! features and update [`State`], sysupdate's other targets (system extensions, ...), and the
+//! queue jobs that change them. Every read runs on the background executor.
 
 use std::{
     path::{Path, PathBuf},
@@ -8,10 +8,12 @@ use std::{
 };
 
 use emporio_core::{
+    Result,
     login::{self, Power},
+    rpmostree,
     sysupdate::{
-        self, Client, Feature, JobKind, OsRelease, RunningJob, State, Status, Target, TargetClass,
-        Timer, VersionInfo,
+        self, Client, Feature, JobKind, OsRelease, Overview, RunningJob, State, Status, Target,
+        TargetClass, Timer, VersionInfo,
     },
     transaction::Op,
 };
@@ -23,16 +25,29 @@ use crate::widgets::TagState;
 /// Versions described on the System page, newest first.
 const MAX_VERSIONS: usize = 24;
 
-/// The host target and what is known about it.
+/// What updates the operating system.
+#[derive(Clone, Debug)]
+pub enum Host {
+    /// systemd-sysupdate, as this target.
+    Sysupdate(Target),
+    RpmOstree,
+}
+
+/// The operating system and what is known about it.
 #[derive(Clone, Debug)]
 pub struct SystemState {
     pub os: OsRelease,
-    pub host: Target,
+    pub host: Host,
+    /// The version that is running, as `versions` names it.
+    pub booted: Option<String>,
     pub status: Status,
     /// Newest first.
     pub versions: Vec<VersionInfo>,
     /// The list of versions comes from the disk: the server could not be asked.
     pub offline: bool,
+    /// The server was not asked, as that needs an administrator: only the user's own check
+    /// may prompt.
+    pub needs_auth: bool,
     pub features: Vec<Feature>,
     pub timer: Option<Timer>,
     /// System extensions, configuration extensions, portable services, ... Filled in after
@@ -86,7 +101,7 @@ impl SystemAction {
 #[derive(Default)]
 pub struct SystemSlot {
     pub state: Option<Arc<SystemState>>,
-    /// sysupdated is there and has a host target: the sidebar entry and the page exist.
+    /// Something updates the OS: the sidebar entry and the page exist.
     pub available: bool,
     pub loading: bool,
     pub error: Option<String>,
@@ -117,13 +132,13 @@ impl SystemSlot {
 }
 
 pub enum Read {
-    /// No systemd-sysupdate, or nothing it updates.
+    /// Neither systemd-sysupdate nor rpm-ostree updates this OS.
     Absent,
     Loaded(Box<SystemState>),
     Failed(String),
 }
 
-/// A job of sysupdated, whatever its target.
+/// A job of sysupdated, whatever its target, or of rpm-ostree.
 pub fn is_system_op(op: &Op) -> bool {
     matches!(
         op,
@@ -131,6 +146,7 @@ pub fn is_system_op(op: &Op) -> bool {
             | Op::SystemVacuum { .. }
             | Op::SystemFollow
             | Op::SystemFeature { .. }
+            | Op::RpmOstreeUpgrade
     )
 }
 
@@ -143,6 +159,7 @@ fn is_host_op(op: &Op, host_only: bool) -> bool {
         | Op::SystemVacuum { target }
         | Op::SystemFeature { target, .. } => target.class == TargetClass::Host,
         Op::SystemFollow => host_only,
+        Op::RpmOstreeUpgrade => true,
         _ => false,
     }
 }
@@ -150,16 +167,14 @@ fn is_host_op(op: &Op, host_only: bool) -> bool {
 /// The last update of the host, if it failed and `action` still stands for it: not when it
 /// installed another version than the one now on offer.
 fn failed_update<'a>(jobs: &'a [Job], action: &SystemAction) -> Option<&'a Job> {
-    let job = jobs
-        .iter()
-        .rev()
-        .find(|j| matches!(j.op, Op::SystemUpdate { .. }) && is_host_op(&j.op, false))?;
-    let Op::SystemUpdate { version, .. } = &job.op else {
-        return None;
-    };
-    (matches!(job.state, JobState::Failed(_))
-        && version.as_deref().is_none_or(|v| v == action.version()))
-    .then_some(job)
+    let job = jobs.iter().rev().find(|j| {
+        matches!(j.op, Op::SystemUpdate { .. } | Op::RpmOstreeUpgrade) && is_host_op(&j.op, false)
+    })?;
+    let other_version = matches!(
+        &job.op,
+        Op::SystemUpdate { version: Some(v), .. } if v != action.version()
+    );
+    (matches!(job.state, JobState::Failed(_)) && !other_version).then_some(job)
 }
 
 /// Whether the machine must not stop while `op` runs: it writes firmware or installs.
@@ -171,6 +186,7 @@ fn holds_power(op: &Op) -> bool {
             | Op::FirmwareUnlock { .. }
             | Op::SystemUpdate { install: true, .. }
             | Op::SystemFollow
+            | Op::RpmOstreeUpgrade
     )
 }
 
@@ -195,48 +211,56 @@ pub fn os_name(os: &OsRelease) -> String {
     }
 }
 
-/// Reads the host's state; blocks on D-Bus and the network.
-pub fn read() -> Read {
-    let client = match Client::system() {
-        Ok(Some(client)) => client,
-        Ok(None) => return Read::Absent,
-        Err(e) => {
-            log::debug!("systemd-sysupdate: {e}");
-            return Read::Absent;
-        }
-    };
-    let targets = match client.targets() {
-        Ok(targets) => targets,
-        Err(e) => return Read::Failed(e.to_string()),
-    };
-    let Some(host) = targets
-        .iter()
-        .find(|t| t.class == TargetClass::Host)
-        .cloned()
-    else {
-        return Read::Absent;
+/// What a backend says about the host.
+struct HostRead {
+    host: Host,
+    booted: Option<String>,
+    overview: Overview,
+    needs_auth: bool,
+    features: Vec<Feature>,
+    timer: Option<Timer>,
+}
+
+fn is_host(target: &Target) -> bool {
+    target.class == TargetClass::Host
+}
+
+/// A connection to systemd-sysupdated, when there is one.
+fn sysupdate_client() -> Option<Client> {
+    Client::system().unwrap_or_else(|e| {
+        log::debug!("systemd-sysupdate: {e}");
+        None
+    })
+}
+
+/// Reads the host's state; blocks on D-Bus, processes and the network. Only an `interactive`
+/// read may ask the user to authenticate.
+pub fn read(interactive: bool) -> Read {
+    let client = sysupdate_client();
+    let (targets, failure) = match client.as_ref().map(Client::targets) {
+        Some(Ok(targets)) => (targets, None),
+        Some(Err(e)) => (Vec::new(), Some(e)),
+        None => (Vec::new(), None),
     };
     let os = sysupdate::os_release().unwrap_or_default();
-    let booted = os.image_version.clone();
-    let overview = match client.overview(&host, booted.as_deref(), MAX_VERSIONS) {
-        Ok(overview) => overview,
+    let found = match (&client, targets.iter().find(|t| is_host(t))) {
+        (Some(client), Some(host)) => read_sysupdate(client, host, &os).map(Some),
+        _ => read_rpm_ostree(interactive),
+    };
+    let found = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return failure.map_or(Read::Absent, |e| Read::Failed(e.to_string())),
         Err(e) => return Read::Failed(e.to_string()),
     };
-    let running = client.running_jobs().unwrap_or_else(|e| {
-        log::debug!("running jobs: {e}");
-        Vec::new()
-    });
-    let features = client.features(&host).unwrap_or_else(|e| {
-        log::debug!("features: {e}");
-        Vec::new()
-    });
-    let timer = client.update_timer().unwrap_or_else(|e| {
-        log::debug!("update timer: {e}");
-        None
+    let running = client.as_ref().map_or_else(Vec::new, |client| {
+        client.running_jobs().unwrap_or_else(|e| {
+            log::debug!("running jobs: {e}");
+            Vec::new()
+        })
     });
     let others = targets
         .into_iter()
-        .filter(|t| t.class != TargetClass::Host)
+        .filter(|t| !is_host(t))
         .map(|target| Component {
             target,
             version: None,
@@ -247,16 +271,63 @@ pub fn read() -> Read {
     let logo = os.logo.as_deref().and_then(find_logo);
     Read::Loaded(Box::new(SystemState {
         os,
-        host,
-        status: overview.status,
-        versions: overview.versions,
-        offline: overview.offline,
-        features,
-        timer,
+        host: found.host,
+        booted: found.booted,
+        status: found.overview.status,
+        versions: found.overview.versions,
+        offline: found.overview.offline,
+        needs_auth: found.needs_auth,
+        features: found.features,
+        timer: found.timer,
         others,
         logo,
         running,
     }))
+}
+
+fn read_sysupdate(client: &Client, host: &Target, os: &OsRelease) -> Result<HostRead> {
+    let booted = os.image_version.clone();
+    Ok(HostRead {
+        overview: client.overview(host, booted.as_deref(), MAX_VERSIONS)?,
+        host: Host::Sysupdate(host.clone()),
+        booted,
+        needs_auth: false,
+        features: client.features(host).unwrap_or_else(|e| {
+            log::debug!("features: {e}");
+            Vec::new()
+        }),
+        timer: known_timer(client.update_timer()),
+    })
+}
+
+fn read_rpm_ostree(interactive: bool) -> Result<Option<HostRead>> {
+    Ok(rpmostree::read(interactive)?.map(|system| HostRead {
+        host: Host::RpmOstree,
+        booted: Some(system.booted),
+        overview: system.overview,
+        needs_auth: system.needs_auth,
+        features: Vec::new(),
+        timer: known_timer(rpmostree::update_timer()),
+    }))
+}
+
+fn known_timer(timer: Result<Option<Timer>>) -> Option<Timer> {
+    timer.unwrap_or_else(|e| {
+        log::debug!("update timer: {e}");
+        None
+    })
+}
+
+/// Only where the host stands, for `emporio --status`; `None` when nothing updates it.
+pub fn read_state(os: &OsRelease) -> Result<Option<State>> {
+    if let Some(client) = sysupdate_client()
+        && let Ok(targets) = client.targets()
+        && let Some(host) = targets.iter().find(|t| is_host(t))
+    {
+        let status = client.status(host, os.image_version.as_deref())?;
+        return Ok(Some(status.state));
+    }
+    Ok(rpmostree::read(false)?.map(|system| system.overview.status.state))
 }
 
 /// The installed version and the newest one of each target, asking the network.
@@ -374,11 +445,12 @@ impl Store {
         }
     }
 
+    /// Whether a job of sysupdated can only be the host's.
     fn host_only(&self) -> bool {
         self.system
             .state
             .as_ref()
-            .is_some_and(|s| s.others.is_empty())
+            .is_some_and(|s| matches!(s.host, Host::Sysupdate(_)) && s.others.is_empty())
     }
 
     /// The running job of the host OS, else the first queued one.
@@ -404,6 +476,7 @@ impl Store {
                             Op::SystemUpdate { download: true, .. }
                                 | Op::SystemFollow
                                 | Op::SystemFeature { .. }
+                                | Op::RpmOstreeUpgrade
                         ),
                     },
                 },
@@ -478,7 +551,18 @@ impl Store {
         let Some(state) = &self.system.state else {
             return false;
         };
-        let (name, host) = (os_name(&state.os), state.host.clone());
+        let name = os_name(&state.os);
+        let host = match &state.host {
+            Host::Sysupdate(target) => target.clone(),
+            Host::RpmOstree => {
+                let Some(SystemAction::Update(v)) = self.system_action() else {
+                    return false;
+                };
+                let title = emporio_core::fl!("os-job-updating", name = name, version = v);
+                self.enqueue(Op::RpmOstreeUpgrade, title, cx);
+                return true;
+            }
+        };
         let (version, vacuum_first, download, install, title) = match self.system_action() {
             Some(SystemAction::Update(v)) => (
                 None,
@@ -524,12 +608,20 @@ impl Store {
         true
     }
 
+    /// The name of the OS and its target, when systemd-sysupdate manages it.
+    fn sysupdate_host(&self) -> Option<(String, Target)> {
+        let state = self.system.state.as_ref()?;
+        match &state.host {
+            Host::Sysupdate(target) => Some((os_name(&state.os), target.clone())),
+            Host::RpmOstree => None,
+        }
+    }
+
     /// Downloads and installs a given version (administrator rights).
     pub fn install_system_version(&mut self, version: &str, repair: bool, cx: &mut Context<Self>) {
-        let Some(state) = &self.system.state else {
+        let Some((name, host)) = self.sysupdate_host() else {
             return;
         };
-        let (name, host) = (os_name(&state.os), state.host.clone());
         let title = if repair {
             emporio_core::fl!("os-job-repairing", name = name, version = version)
         } else {
@@ -551,11 +643,14 @@ impl Store {
     /// Downloads and installs the current version again, which brings the features that
     /// were switched on or off since into effect.
     pub fn apply_system_features(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = &self.system.state else {
+        let Some((name, host)) = self.sysupdate_host() else {
             return;
         };
-        let (name, host) = (os_name(&state.os), state.host.clone());
-        let version = state.status.current.clone();
+        let version = self
+            .system
+            .state
+            .as_ref()
+            .and_then(|s| s.status.current.clone());
         self.enqueue(
             Op::SystemUpdate {
                 target: host,
@@ -570,10 +665,9 @@ impl Store {
     }
 
     pub fn vacuum_system(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = &self.system.state else {
+        let Some((name, host)) = self.sysupdate_host() else {
             return;
         };
-        let (name, host) = (os_name(&state.os), state.host.clone());
         self.enqueue(
             Op::SystemVacuum { target: host },
             emporio_core::fl!("os-job-vacuum", name = name),
@@ -582,10 +676,9 @@ impl Store {
     }
 
     pub fn set_system_feature(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
-        let Some(state) = &self.system.state else {
+        let Some((_, host)) = self.sysupdate_host() else {
             return;
         };
-        let host = state.host.clone();
         let title = if enabled {
             emporio_core::fl!("os-job-feature-on", feature = id)
         } else {
@@ -644,15 +737,19 @@ impl Store {
         .detach();
     }
 
-    /// Reads the OS state again, and its other targets once the host is in.
-    pub fn reload_system(&mut self, cx: &mut Context<Self>) {
+    /// Reads the OS state again, and its other targets once the host is in. `interactive`
+    /// when the user asked for this check, which may then ask for a password.
+    pub fn reload_system(&mut self, interactive: bool, cx: &mut Context<Self>) {
         self.system.generation += 1;
         let generation = self.system.generation;
         self.system.loading = true;
         self.system.started = Some(unix_now());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async { read() }).await;
+            let read = cx
+                .background_executor()
+                .spawn(async move { read(interactive) })
+                .await;
             this.update(cx, |s, cx| s.apply_system(generation, read, cx))
                 .ok();
         })
@@ -668,7 +765,7 @@ impl Store {
                 self.dist.config.update_check_interval,
             )
         {
-            self.reload_system(cx);
+            self.reload_system(false, cx);
         }
     }
 
@@ -805,6 +902,7 @@ impl Store {
                 self.system.restart_notify = true;
                 self.system.features_pending = false;
             }
+            Op::RpmOstreeUpgrade if ok => self.system.restart_notify = true,
             Op::SystemFeature { .. } if ok && is_host_op(op, false) => {
                 self.system.features_pending = true;
             }
@@ -815,7 +913,7 @@ impl Store {
             Op::SystemFollow => self.system.unfollowable = self.system.followed,
             _ => {}
         }
-        self.reload_system(cx);
+        self.reload_system(false, cx);
     }
 }
 
@@ -878,6 +976,12 @@ mod tests {
         assert_eq!(found(&[component]), None);
         let component = job(2, update(TargetClass::Component, None), JobState::Done);
         assert_eq!(found(&[host(None), component]), Some(1));
+        // rpm-ostree only knows the newest version.
+        assert_eq!(found(&[job(3, Op::RpmOstreeUpgrade, failed())]), Some(3));
+        assert_eq!(
+            found(&[job(3, Op::RpmOstreeUpgrade, failed()), host(Some("1"))]),
+            None
+        );
     }
 
     #[test]

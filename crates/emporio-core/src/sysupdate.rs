@@ -364,7 +364,7 @@ impl JobKind {
     }
 
     /// What the job is doing, for a step of the queue.
-    fn label(self) -> String {
+    pub(crate) fn label(self) -> String {
         match self {
             JobKind::Acquire => crate::fl!("core-sysupdate-downloading"),
             JobKind::Install => crate::fl!("core-sysupdate-installing"),
@@ -812,51 +812,62 @@ impl Client {
         self.block(set_feature_enabled(&self.conn, target, feature, enabled))
     }
 
-    /// The automatic update timer: whichever of the known units is loaded, preferring one
-    /// that is scheduled.
+    /// The automatic update timer.
     pub fn update_timer(&self) -> Result<Option<Timer>> {
-        self.block(async {
-            let manager = proxy(&self.conn, SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER).await?;
-            let mut found: Option<Timer> = None;
-            for unit in TIMERS {
-                let path: OwnedObjectPath = match manager.call("GetUnit", &unit).await {
-                    Ok(path) => path,
-                    // Not loaded: the OS has no such timer.
-                    Err(zbus::Error::MethodError(name, ..))
-                        if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
-                    {
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
-                let timer = proxy(&self.conn, SYSTEMD, path.as_str(), SYSTEMD_TIMER).await?;
-                let unit_props = proxy(&self.conn, SYSTEMD, path.as_str(), SYSTEMD_UNIT).await?;
-                let state: String = unit_props.get_property("LoadState").await?;
-                if state != "loaded" {
-                    continue;
-                }
-                // A timer may have calendar and monotonic (`OnBootSec`,
-                // `OnUnitActiveSec`) triggers: whichever comes first runs it.
-                let next = next_elapse(
-                    timer.get_property("NextElapseUSecRealtime").await?,
-                    timer.get_property("NextElapseUSecMonotonic").await?,
-                    realtime_usec(),
-                    monotonic_usec(),
-                );
-                let last: u64 = timer.get_property("LastTriggerUSec").await?;
-                let candidate = Timer {
-                    unit: unit.to_string(),
-                    next,
-                    last: timer_value(last).map(|v| (v / 1_000_000) as i64),
-                };
-                if candidate.next.is_some() {
-                    return Ok(Some(candidate));
-                }
-                found.get_or_insert(candidate);
-            }
-            Ok(found)
-        })
+        self.block(find_timer(&self.conn, &TIMERS))
     }
+}
+
+/// [`find_timer`] on the system bus.
+pub(crate) fn system_timer(units: &[&str]) -> Result<Option<Timer>> {
+    let find = async { find_timer(&Connection::system().await?, units).await };
+    match block_on(with_timeout(PROBE_TIMEOUT, find)) {
+        Some(found) => found.map_err(sys),
+        None => Err(Error::SysUpdate(crate::fl!("core-sysupdate-timeout"))),
+    }
+}
+
+/// Whichever of the timer `units` is loaded, preferring one that is scheduled.
+async fn find_timer(conn: &Connection, units: &[&str]) -> zbus::Result<Option<Timer>> {
+    let manager = proxy(conn, SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER).await?;
+    let mut found: Option<Timer> = None;
+    for unit in units {
+        let path: OwnedObjectPath = match manager.call("GetUnit", unit).await {
+            Ok(path) => path,
+            // Not loaded: the OS has no such timer.
+            Err(zbus::Error::MethodError(name, ..))
+                if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let timer = proxy(conn, SYSTEMD, path.as_str(), SYSTEMD_TIMER).await?;
+        let unit_props = proxy(conn, SYSTEMD, path.as_str(), SYSTEMD_UNIT).await?;
+        let state: String = unit_props.get_property("LoadState").await?;
+        if state != "loaded" {
+            continue;
+        }
+        // A timer may have calendar and monotonic (`OnBootSec`, `OnUnitActiveSec`)
+        // triggers: whichever comes first runs it.
+        let next = next_elapse(
+            timer.get_property("NextElapseUSecRealtime").await?,
+            timer.get_property("NextElapseUSecMonotonic").await?,
+            realtime_usec(),
+            monotonic_usec(),
+        );
+        let last: u64 = timer.get_property("LastTriggerUSec").await?;
+        let candidate = Timer {
+            unit: unit.to_string(),
+            next,
+            last: timer_value(last).map(|v| (v / 1_000_000) as i64),
+        };
+        if candidate.next.is_some() {
+            return Ok(Some(candidate));
+        }
+        found.get_or_insert(candidate);
+    }
+    Ok(found)
 }
 
 /// systemd writes 0 or the maximum for a time that is not set.

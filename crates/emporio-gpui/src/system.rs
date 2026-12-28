@@ -1,4 +1,4 @@
-//! The System page: the operating system as systemd-sysupdate manages it. A header band
+//! The System page: the operating system as systemd-sysupdate or rpm-ostree manages it. A header band
 //! with the OS mark and the tag of what to do next, a metadata strip, the versions on disk,
 //! the optional features, and the extensions and components. The OS mark and the restart
 //! dialog are shared with the sidebar, the Updates page and the banner.
@@ -20,7 +20,7 @@ use crate::{
     app::{Emporio, Page},
     lists,
     page::{cell, menu_item, strip_value},
-    store::{Component, SystemState, os_name, unix_now},
+    store::{Component, Host, SystemState, os_name, unix_now},
     theme::{FiguresExt, Theme, WidthClass, metric, text, weight},
     widgets::{self, Kind, TagSize, TagState, Tone},
 };
@@ -231,9 +231,9 @@ impl Emporio {
                 None,
                 t,
             )
-            .on_click(
-                cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_system(cx))),
-            );
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.reload_system(true, cx))
+            }));
             banner = Some(
                 widgets::banner(
                     Tone::Danger,
@@ -391,7 +391,7 @@ impl Emporio {
             t,
         );
         let mut parts = Vec::new();
-        if let Some(v) = &st.os.image_version {
+        if let Some(v) = &st.booted {
             parts.push(emporio_core::fl!("os-running", version = v.as_str()));
         }
         if let Some(v) = &st.status.current {
@@ -413,9 +413,9 @@ impl Emporio {
                 loading.then(|| emporio_core::fl!("lists-already-checking").into()),
                 t,
             )
-            .on_click(
-                cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.reload_system(cx))),
-            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.reload_system(true, cx))
+            }))
             .into_any_element(),
         };
         let actions = div()
@@ -511,25 +511,24 @@ impl Emporio {
                 },
             )));
         }
-        menu = menu.child(
-            menu_item(
-                "os-menu-vacuum",
-                "close",
-                &emporio_core::fl!("os-menu-vacuum"),
-                t.fg,
-                t,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.system_ui.menu = false;
-                this.store.update(cx, |s, cx| s.vacuum_system(cx));
-                cx.notify();
-            })),
-        );
-        let version = st
-            .os
-            .image_version
-            .clone()
-            .or_else(|| st.status.current.clone());
+        // rpm-ostree cleans up by itself, down to the version to go back to.
+        if matches!(st.host, Host::Sysupdate(_)) {
+            menu = menu.child(
+                menu_item(
+                    "os-menu-vacuum",
+                    "close",
+                    &emporio_core::fl!("os-menu-vacuum"),
+                    t.fg,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.system_ui.menu = false;
+                    this.store.update(cx, |s, cx| s.vacuum_system(cx));
+                    cx.notify();
+                })),
+            );
+        }
+        let version = st.booted.clone().or_else(|| st.status.current.clone());
         if let Some(version) = version {
             menu = menu.child(
                 menu_item(
@@ -568,7 +567,7 @@ impl Emporio {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let booted = st.os.image_version.as_deref();
+        let booted = st.booted.as_deref();
         let mut card = div()
             .flex()
             .flex_col()
@@ -582,9 +581,11 @@ impl Emporio {
                     .child(widgets::note(emporio_core::fl!("os-versions-empty"), t)),
             );
         }
+        // rpm-ostree upgrades to the newest version only, which the header's tag does.
+        let pick = matches!(st.host, Host::Sysupdate(_));
         let last = st.versions.len().saturating_sub(1);
         for (ix, v) in st.versions.iter().enumerate() {
-            let row = self.version_row(ix, v, booted == Some(v.version.as_str()), t, cx);
+            let row = self.version_row(ix, v, booted == Some(v.version.as_str()), pick, t, cx);
             card = card.child(if ix == last {
                 row
             } else {
@@ -600,6 +601,7 @@ impl Emporio {
         ix: usize,
         v: &VersionInfo,
         booted: bool,
+        pick: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -674,7 +676,7 @@ impl Emporio {
         };
 
         let can_install = v.available && !v.installed && !v.obsolete && !v.incomplete;
-        let more: AnyElement = if can_install || v.incomplete {
+        let more: AnyElement = if pick && (can_install || v.incomplete) {
             self.version_menu(ix, v, t, cx)
         } else {
             div()
@@ -1154,7 +1156,7 @@ fn strip(st: &SystemState, class: WidthClass, t: &Theme) -> AnyElement {
 
     cells.push(cell(
         &emporio_core::fl!("os-strip-running"),
-        match &st.os.image_version {
+        match &st.booted {
             Some(v) => mono_value(v.clone(), t),
             None => dash(),
         }
@@ -1184,6 +1186,10 @@ fn strip(st: &SystemState, class: WidthClass, t: &Theme) -> AnyElement {
         State::Interrupted(v) => (
             mono_value(v.clone(), t),
             Some(emporio_core::fl!("os-strip-interrupted")),
+        ),
+        _ if st.needs_auth => (
+            strip_value(emporio_core::fl!("os-strip-unchecked"), t.muted),
+            Some(emporio_core::fl!("os-strip-unchecked-sub")),
         ),
         _ => (
             strip_value(emporio_core::fl!("os-strip-up-to-date"), t.fg),

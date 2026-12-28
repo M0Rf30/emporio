@@ -115,7 +115,7 @@ pub enum Page {
     Installed,
     Updates,
     Queue,
-    /// The operating system, as systemd-sysupdate manages it.
+    /// The operating system, as systemd-sysupdate or rpm-ostree manages it.
     System,
     /// The firmware of the computer's devices, as fwupd manages it.
     Firmware,

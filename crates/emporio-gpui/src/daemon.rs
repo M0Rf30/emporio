@@ -475,10 +475,10 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Reads flatpak, systemd-sysupdate and fwupd directly; a part that is not there counts as
+    /// Reads flatpak, systemd-sysupdate or rpm-ostree, and fwupd directly; a part that is not there counts as
     /// nothing pending. fwupd is only asked what it knows; no metadata is downloaded.
     pub fn read() -> Pending {
-        use emporio_core::sysupdate::{self, Client, State, TargetClass};
+        use emporio_core::sysupdate::{State, os_release};
         let apps = match emporio_core::transaction::updates() {
             Ok(updates) => updates.len(),
             Err(e) => {
@@ -491,28 +491,18 @@ impl Pending {
             firmware: firmware_updates(),
             ..Pending::default()
         };
-        let Ok(Some(client)) = Client::system() else {
-            return pending;
-        };
-        let Some(host) = client
-            .targets()
-            .ok()
-            .and_then(|t| t.into_iter().find(|t| t.class == TargetClass::Host))
-        else {
-            return pending;
-        };
-        let os = sysupdate::os_release().unwrap_or_default();
+        let os = os_release().unwrap_or_default();
         let name = crate::store::os_name(&os);
-        match client.status(&host, os.image_version.as_deref()) {
-            Ok(status) => match status.state {
-                State::Available(v) | State::Downloaded(v) => pending.update = Some((name, v)),
-                State::Interrupted(v) => {
-                    pending.update = Some((name, v));
-                    pending.interrupted = true;
-                }
-                State::RestartNeeded(v) => pending.restart = Some((name, v)),
-                State::Incomplete(_) | State::UpToDate => {}
-            },
+        match crate::store::read_state(&os) {
+            Ok(Some(State::Available(v) | State::Downloaded(v))) => {
+                pending.update = Some((name, v));
+            }
+            Ok(Some(State::Interrupted(v))) => {
+                pending.update = Some((name, v));
+                pending.interrupted = true;
+            }
+            Ok(Some(State::RestartNeeded(v))) => pending.restart = Some((name, v)),
+            Ok(Some(State::Incomplete(_) | State::UpToDate) | None) => {}
             Err(e) => log::debug!("system status: {e}"),
         }
         pending

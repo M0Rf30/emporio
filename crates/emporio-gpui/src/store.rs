@@ -357,7 +357,7 @@ pub struct Store {
     pub mime: crate::mime_ui::Mime,
     /// The apps that ship with the operating system image.
     sysapps: SystemApps,
-    /// The operating system, when systemd-sysupdate manages it.
+    /// The operating system, when systemd-sysupdate or rpm-ostree manages it.
     pub system: SystemSlot,
     /// System and configuration extensions, shown on the OS page.
     pub ext: ExtSlot,
@@ -513,7 +513,7 @@ impl Store {
         store.load_local(cx);
         store.load_system_apps(cx);
         store.start_account(cx);
-        store.reload_system(cx);
+        store.reload_system(false, cx);
         store.reload_extensions(cx);
         store.reload_firmware(false, cx);
         store.reload_preinstall(cx);
@@ -976,7 +976,7 @@ impl Store {
     /// the banner's "Check again".
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load_system_apps(cx);
-        self.reload_system(cx);
+        self.reload_system(false, cx);
         self.reload_extensions(cx);
         self.reload_firmware(false, cx);
         if self.firmware.available {

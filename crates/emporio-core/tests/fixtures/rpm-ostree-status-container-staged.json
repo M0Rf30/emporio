@@ -1,0 +1,71 @@
+{
+  "deployments": [
+    {
+      "unlocked": "none",
+      "requested-local-packages": [],
+      "base-removals": [],
+      "pinned": false,
+      "osname": "fedora-coreos",
+      "base-remote-replacements": {},
+      "regenerate-initramfs": false,
+      "checksum": "33761bcbd47be7f7be1e5608ef067ca4eed51a316f2c9db8235cfc8895825f3c",
+      "container-image-reference-digest": "sha256:8d586cb375fe95c4a8931cb4f1c2c255bc823b364537d4c762291b272ee571e3",
+      "requested-base-local-replacements": [],
+      "id": "fedora-coreos-33761bcbd47be7f7be1e5608ef067ca4eed51a316f2c9db8235cfc8895825f3c.0",
+      "version": "45.20261201.3.2",
+      "requested-local-fileoverride-packages": [],
+      "requested-base-removals": [],
+      "requested-packages": [],
+      "serial": 0,
+      "timestamp": 1797391815,
+      "staged": true,
+      "booted": false,
+      "container-image-reference": "ostree-image-signed:docker://quay.io/fedora/fedora-coreos:stable",
+      "packages": [],
+      "base-local-replacements": []
+    },
+    {
+      "unlocked": "none",
+      "requested-local-packages": [],
+      "base-removals": [],
+      "pinned": false,
+      "osname": "fedora-coreos",
+      "base-remote-replacements": {},
+      "regenerate-initramfs": false,
+      "checksum": "1e92d7e3e4b40cd59a1cf65a3f04280972c25652923cb17f36e9af022df85efc",
+      "container-image-reference-digest": "sha256:6e06dc7becdf3e81f231884591f5945c6ce477aa8bec49f15c08b94cff61b348",
+      "requested-base-local-replacements": [],
+      "id": "fedora-coreos-1e92d7e3e4b40cd59a1cf65a3f04280972c25652923cb17f36e9af022df85efc.0",
+      "version": "45.20261030.3.1",
+      "requested-local-fileoverride-packages": [],
+      "requested-base-removals": [],
+      "requested-packages": [],
+      "serial": 0,
+      "timestamp": 1795057194,
+      "staged": false,
+      "booted": true,
+      "container-image-reference": "ostree-image-signed:docker://quay.io/fedora/fedora-coreos:stable",
+      "packages": [],
+      "base-local-replacements": []
+    }
+  ],
+  "transaction": null,
+  "cached-update": {
+    "update-sha256": "1e92d7e3e4b40cd59a1cf65a3f04280972c25652923cb17f36e9af022df85efc",
+    "manifest-diff": {
+      "n-added": 196,
+      "n-removed": 196,
+      "removed-size": 893451832,
+      "total-size": 930612410,
+      "total": 304,
+      "added-size": 918796655
+    },
+    "checksum": "1e92d7e3e4b40cd59a1cf65a3f04280972c25652923cb17f36e9af022df85efc",
+    "version": "45.20261201.3.2",
+    "origin": "ostree-image-signed:docker://quay.io/fedora/fedora-coreos:stable",
+    "osname": "fedora-coreos",
+    "timestamp": 1795057194,
+    "ref-has-new-commit": false
+  },
+  "update-driver": null
+}

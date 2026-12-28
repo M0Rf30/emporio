@@ -12,7 +12,7 @@
   <description>
     <p>
       Emporio is a fast software center for Linux: Flatpak apps, operating system updates
-      through systemd-sysupdate, and firmware updates through fwupd. The catalog loads from
+      through systemd-sysupdate or rpm-ostree, and firmware updates through fwupd. The catalog loads from
       the local appstream cache, search runs as you type, and installs, updates and removals
       go through one queue with live progress.
     </p>
@@ -24,7 +24,7 @@
       <li>Change the permissions of installed apps, and see what an update newly asks for</li>
       <li>Add, switch off and remove Flatpak repositories</li>
       <li>Open .flatpakref files, .flatpak bundles and flatpak+https links</li>
-      <li>Update image-based systems that use systemd-sysupdate, with versions, features and restart</li>
+      <li>Update image-based systems that use systemd-sysupdate or rpm-ostree, with versions, features and restart</li>
       <li>Update device firmware through fwupd, with host security and update history</li>
       <li>GNOME Shell search provider and update notifications</li>
       <li>Distributor configuration with blocklists and a curated page, compatible with Bazaar</li>

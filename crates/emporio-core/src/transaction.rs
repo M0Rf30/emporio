@@ -8,7 +8,8 @@
 //!
 //! The operations on the OS itself ([`Op::SystemUpdate`], [`Op::SystemVacuum`],
 //! [`Op::SystemFollow`], [`Op::SystemFeature`]) run through systemd-sysupdated instead (see [`crate::sysupdate`]) and
-//! report the same [`Event`]s. So do the firmware operations ([`Op::FirmwareInstall`] and
+//! report the same [`Event`]s. [`Op::RpmOstreeUpgrade`] runs the `rpm-ostree` command (see
+//! [`crate::rpmostree`]). So do the firmware operations ([`Op::FirmwareInstall`] and
 //! friends), which run through fwupd (see [`crate::fwupd`]).
 
 use std::fs::{self, File};
@@ -21,9 +22,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process};
+
 use crate::fwupd::{self, FirmwareRelease};
 use crate::images::cache_dir;
 use crate::install::installations;
+use crate::rpmostree;
 use crate::sysupdate::{self, Client, Target};
 use crate::{Error, RefKey, RefKind, Result, Scope, Update};
 
@@ -130,6 +134,9 @@ pub enum Op {
         feature: String,
         enabled: Option<bool>,
     },
+    /// `rpm-ostree upgrade`: downloads the newest version of the OS and deploys it for the
+    /// next boot. Done when there is nothing newer.
+    RpmOstreeUpgrade,
     /// Installs firmware on a device through fwupd: downloads `release`'s payload (checked
     /// against its checksums) or takes the local `.cab` in `file` (which wins when both are
     /// given). `device_name` is for display. `allow_older` lets it downgrade, `allow_reinstall`
@@ -239,6 +246,7 @@ impl Op {
             | Op::SystemVacuum { .. }
             | Op::SystemFollow
             | Op::SystemFeature { .. }
+            | Op::RpmOstreeUpgrade
             | Op::FirmwareInstall { .. }
             | Op::FirmwareVerify { .. }
             | Op::FirmwareActivate { .. }
@@ -322,13 +330,23 @@ pub enum Event {
 
 /// What runs the operation.
 enum Backend {
-    /// A `flatpak` process, killed to cancel.
-    Process(Mutex<Child>),
+    /// A process, stopped to cancel.
+    Process(Mutex<Child>, Tool),
     /// A thread driving a sysupdated job; it sees `cancelled` and cancels the job.
     SystemJob,
     /// A thread driving fwupd. It cancels while nothing was written (before the download ends
     /// and until it commits), and not after: fwupd cannot stop a write.
     FirmwareJob,
+}
+
+/// The command a [`Backend::Process`] runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    /// Dies with its transaction.
+    Flatpak,
+    /// Only shows a transaction of its daemon, which runs on without it. An interrupt makes
+    /// it cancel the transaction and wait for the end.
+    RpmOstree,
 }
 
 /// Before a firmware job commits to the device: [`Shared::cancel`] still works.
@@ -374,16 +392,29 @@ impl Shared {
             Ok(_) | Err(ABORTED) => {}
             Err(_) => return false,
         }
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Backend::Process(child) = &self.backend {
-            // Already exited is fine: there is nothing left to kill.
-            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        // Once is enough, and the lock is taken while a cancelled process winds down.
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        if let Backend::Process(child, tool) = &self.backend {
+            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+            // Already exited is fine: there is nothing left to stop.
+            match tool {
+                Tool::Flatpak => {
+                    let _ = child.kill();
+                }
+                Tool::RpmOstree => {
+                    if let Ok(None) = child.try_wait() {
+                        let _ = kill_process(Pid::from_child(&child), Signal::INT);
+                    }
+                }
+            }
         }
         true
     }
 }
 
-/// A running operation: a `flatpak` process or a systemd-sysupdate job. Iterating blocks for
+/// A running operation: a `flatpak` or `rpm-ostree` process, or a systemd-sysupdate job. Iterating blocks for
 /// the next event and ends after [`Event::Finished`].
 pub struct Running {
     events: Receiver<Event>,
@@ -435,7 +466,7 @@ impl Running {
     /// Starts the second step when the first process ended well; `false` when there is
     /// none to run.
     fn advance(&mut self) -> std::io::Result<bool> {
-        let Backend::Process(child) = &self.shared.backend else {
+        let Backend::Process(child, _) = &self.shared.backend else {
             return Ok(false);
         };
         if self.then.is_none() {
@@ -462,14 +493,15 @@ impl Running {
     fn finish(&mut self) -> Event {
         self.finished = true;
         if self.shared.cancelled.load(Ordering::SeqCst) {
-            // The process was killed by `cancel`; reap it (returns at once) so no zombie stays.
-            if let Backend::Process(child) = &self.shared.backend {
+            // `cancel` stopped the process; reap it so no zombie stays. `flatpak` is gone at
+            // once, `rpm-ostree` when its transaction is.
+            if let Backend::Process(child, _) = &self.shared.backend {
                 let _ = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
             }
             return Event::Finished(Err("Cancelled".to_string()));
         }
-        let child = match &self.shared.backend {
-            Backend::Process(child) => child,
+        let (child, tool) = match &self.shared.backend {
+            Backend::Process(child, tool) => (child, *tool),
             // The thread sends its own `Finished`; getting here means it died without one.
             Backend::SystemJob => {
                 return Event::Finished(Err(crate::fl!("core-sysupdate-lost")));
@@ -481,10 +513,15 @@ impl Running {
         let status = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
         Event::Finished(match status {
             Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(self
-                .last_error
-                .take()
-                .unwrap_or_else(|| exit_message(status))),
+            Ok(status) => Err(match (self.last_error.take(), tool) {
+                (Some(message), Tool::Flatpak) => message,
+                (Some(message), Tool::RpmOstree) => rpmostree::describe(message),
+                (None, Tool::Flatpak) => exit_message(status),
+                (None, Tool::RpmOstree) => crate::fl!(
+                    "core-sysupdate-exit-status",
+                    code = status.code().unwrap_or(-1)
+                ),
+            }),
             Err(e) => Err(e.to_string()),
         })
     }
@@ -549,6 +586,13 @@ pub(crate) fn flatpak_command(args: &[String], tied: bool) -> Command {
 /// directly otherwise. Not tied to this process; the program keeps the user's locale.
 pub(crate) fn host_command(program: &str, args: &[String]) -> Command {
     program_for(crate::install::sandboxed(), program, args, false)
+}
+
+/// `program <args>` on the host for output we wait on and parse, tied to this process as
+/// [`flatpak_command`] describes.
+pub(crate) fn host_tool(program: &str, args: &[&str]) -> Command {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    program_for(crate::install::sandboxed(), program, &args, true)
 }
 
 fn command_for(sandboxed: bool, args: &[String], tied: bool) -> Command {
@@ -720,7 +764,8 @@ fn argv(op: &Op) -> Vec<String> {
         Op::SystemUpdate { .. }
         | Op::SystemVacuum { .. }
         | Op::SystemFollow
-        | Op::SystemFeature { .. } => {
+        | Op::SystemFeature { .. }
+        | Op::RpmOstreeUpgrade => {
             unreachable!("system operations do not run flatpak")
         }
         Op::FirmwareInstall { .. }
@@ -761,7 +806,7 @@ pub(crate) fn spawn_error(e: std::io::Error) -> Error {
 }
 
 /// Forwards each output line of `reader` as an [`Event`] until EOF.
-fn pump(reader: impl Read, events: Sender<Event>) {
+pub(crate) fn pump(reader: impl Read, events: Sender<Event>) {
     for line in BufReader::new(reader).split(b'\n').map_while(|l| l.ok()) {
         let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
@@ -773,8 +818,8 @@ fn pump(reader: impl Read, events: Sender<Event>) {
     }
 }
 
-/// Starts `op`: a `flatpak` process, or for the system operations a thread talking to
-/// systemd-sysupdated.
+/// Starts `op`: a `flatpak` or `rpm-ostree` process, or for the other system operations a
+/// thread talking to systemd-sysupdated.
 pub fn spawn(op: &Op) -> Result<Running> {
     match op {
         Op::SystemUpdate { .. }
@@ -784,6 +829,12 @@ pub fn spawn(op: &Op) -> Result<Running> {
             let client = Client::system()?
                 .ok_or_else(|| Error::SysUpdate(crate::fl!("core-sysupdate-unavailable")))?;
             Ok(spawn_system(client, op))
+        }
+        Op::RpmOstreeUpgrade => {
+            // The daemon turns an upgrade away while it checks for one.
+            let _checks = rpmostree::hold_checks();
+            let (child, events) = rpmostree::start(host_tool("rpm-ostree", &["upgrade"]))?;
+            Ok(process(child, events, Tool::RpmOstree, None))
         }
         _ if op.is_firmware() => {
             let client = fwupd::Client::system()?
@@ -872,13 +923,17 @@ fn start(mut command: Command) -> std::io::Result<(Child, Receiver<Event>)> {
 
 fn run(command: Command, then: Option<Then>) -> std::io::Result<Running> {
     let (child, events) = start(command)?;
-    Ok(Running {
+    Ok(process(child, events, Tool::Flatpak, then))
+}
+
+fn process(child: Child, events: Receiver<Event>, tool: Tool, then: Option<Then>) -> Running {
+    Running {
         events,
-        shared: Arc::new(Shared::new(Backend::Process(Mutex::new(child)))),
+        shared: Arc::new(Shared::new(Backend::Process(Mutex::new(child), tool))),
         then,
         last_error: None,
         finished: false,
-    })
+    }
 }
 
 const VERBS: [&str; 3] = ["Installing", "Updating", "Uninstalling"];
@@ -946,13 +1001,18 @@ fn error_message(line: &str) -> Option<&str> {
 
 /// The error of a failed `flatpak` call: its last `error:` line, else all of stderr.
 pub(crate) fn failure(stderr: &[u8]) -> Error {
+    Error::Flatpak(failure_message(stderr))
+}
+
+/// The last `error:` line of a failed command, else all of its stderr.
+pub(crate) fn failure_message(stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let message = stderr
         .lines()
         .rev()
         .find_map(error_message)
         .unwrap_or_else(|| stderr.trim());
-    Error::Flatpak(message.to_string())
+    message.to_string()
 }
 
 /// Refs with pending updates across both scopes
@@ -1599,6 +1659,42 @@ mod tests {
                 Event::Log("error: boom".into()),
                 Event::Finished(Err("boom".into()))
             ]
+        );
+    }
+
+    /// Killing `rpm-ostree` would leave its transaction running in the daemon.
+    #[test]
+    fn cancelling_rpm_ostree_interrupts_it_and_waits_for_its_end() {
+        let marker = std::env::temp_dir().join(format!("emporio-int-{}", std::process::id()));
+        fs::remove_file(&marker).ok();
+        let script = format!(
+            "trap 'sleep 0.3; echo end > {}; exit 1' INT; echo ready; while :; do sleep 0.05; done",
+            marker.display()
+        );
+        let (child, events) = rpmostree::start(sh(&script)).unwrap();
+        let mut running = process(child, events, Tool::RpmOstree, None);
+        let ready = Event::Log("ready".into());
+        assert!(running.by_ref().any(|e| e == ready));
+        let canceller = running.canceller();
+        assert!(canceller.cancel() && canceller.cancel());
+        assert_eq!(
+            running.last(),
+            Some(Event::Finished(Err("Cancelled".into())))
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "end\n");
+        fs::remove_file(&marker).ok();
+    }
+
+    #[test]
+    fn a_refused_upgrade_says_so() {
+        let refused =
+            "echo 'error: rpmostreed OS operation Upgrade not allowed for user' >&2; exit 1";
+        let (child, events) = rpmostree::start(sh(refused)).unwrap();
+        assert_eq!(
+            process(child, events, Tool::RpmOstree, None).last(),
+            Some(Event::Finished(Err(crate::fl!(
+                "core-sysupdate-not-authorized"
+            ))))
         );
     }
 

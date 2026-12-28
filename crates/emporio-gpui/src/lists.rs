@@ -429,7 +429,8 @@ fn op_scope(op: &Op) -> Scope {
         Op::SystemUpdate { .. }
         | Op::SystemVacuum { .. }
         | Op::SystemFollow
-        | Op::SystemFeature { .. } => Scope::System,
+        | Op::SystemFeature { .. }
+        | Op::RpmOstreeUpgrade => Scope::System,
         // The distributor's apps go into the system installation.
         Op::Preinstall { .. } => Scope::System,
         // So is the firmware.
@@ -446,7 +447,7 @@ fn op_scope(op: &Op) -> Scope {
 /// Past and progressive verb of an operation.
 fn op_verbs(op: &Op) -> (String, String) {
     match op {
-        Op::Update { .. } | Op::SystemUpdate { .. } | Op::SystemFollow => (
+        Op::Update { .. } | Op::SystemUpdate { .. } | Op::SystemFollow | Op::RpmOstreeUpgrade => (
             emporio_core::fl!("lists-verb-updated"),
             emporio_core::fl!("lists-verb-updating"),
         ),
@@ -1610,7 +1611,7 @@ impl Emporio {
                 State::Available(v) | State::Downloaded(v) | State::Interrupted(v) => {
                     (st.status.current.clone(), Some(v.clone()))
                 }
-                State::RestartNeeded(v) => (st.os.image_version.clone(), Some(v.clone())),
+                State::RestartNeeded(v) => (st.booted.clone(), Some(v.clone())),
                 State::Incomplete(v) => (Some(v.clone()), None),
                 State::UpToDate => return None,
             };
@@ -2139,7 +2140,9 @@ impl Emporio {
                                 percent: percent.unwrap_or(0),
                                 updating: matches!(
                                     j.op,
-                                    Op::Update { .. } | Op::SystemUpdate { download: true, .. }
+                                    Op::Update { .. }
+                                        | Op::SystemUpdate { download: true, .. }
+                                        | Op::RpmOstreeUpgrade
                                 ),
                             },
                         };

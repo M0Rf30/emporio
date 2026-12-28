@@ -9,7 +9,7 @@ A Flatpak app store in Rust on gpui, modelled on [Bazaar](https://github.com/baz
 - Fast: the catalog loads from the local appstream cache and search runs in-process as you type.
 - No GLib/libflatpak/libostree in the process: Rust code only, plus gpui's own system libraries.
 - One place for every kind of update on the machine: apps (Flatpak), the operating system
-  (`systemd-sysupdate`) and device firmware (fwupd).
+  (`systemd-sysupdate` or `rpm-ostree`) and device firmware (fwupd).
 
 ## Backend: how "pure Rust" talks to Flatpak
 
@@ -46,10 +46,12 @@ flowchart LR
 - `emporio-core`: blocking APIs, no UI types: `install`, `appstream::Catalog`, `flathub`,
   `transaction`, `images`, `keyfile`, `flatpakref`, `provider` (search provider results),
   `config` (distributor configuration), `account` (Flathub login and bookmarks), `sysupdate`
-  (OS updates) and `fwupd` (firmware), both over the system bus.
+  (OS updates) and `fwupd` (firmware), both over the system bus, and `rpmostree` (OS updates
+  through the `rpm-ostree` command).
 - `emporio-gpui`: one window with a grouped sidebar (Discover: Explore, Curated when configured,
   Bookmarks when signed in; This computer: Installed, Updates, Activity, and OS and Firmware when
-  `systemd-sysupdated` (with a host target) or fwupd is on the system bus; Manage: Permissions,
+  `systemd-sysupdated` (with a host target) or fwupd is on the system bus, OS also when
+  `rpm-ostree` manages the system; Manage: Permissions,
   Repositories; and the Flathub account entry) that becomes an icon rail below 1040 px and a
   bottom tab bar below 640 px, a top bar with the search field, app pages and a transaction
   queue that runs one `flatpak` process at a time. `daemon` owns the D-Bus side (below); the store lives at application
@@ -80,8 +82,8 @@ calls `Search(query)`. Relative paths are made absolute first, since the owner r
 URL, `flatpak+https://` (becomes `https://`) or `appstream:<id>`. Without a session bus the
 app runs as a plain single window.
 
-`--status` does not open a window or take the bus name: it asks flatpak, sysupdated and fwupd
-what is pending (no metadata is downloaded) and prints one JSON line for a Waybar `custom`
+`--status` does not open a window or take the bus name: it asks flatpak, sysupdated or
+rpm-ostree, and fwupd what is pending (no Flatpak or firmware metadata is downloaded) and prints one JSON line for a Waybar `custom`
 module, then exits.
 
 `--no-window` starts without a window, as `bazaar-daemon` does. Closing the last window quits
@@ -409,6 +411,26 @@ ours. When the automatic update runs is read from the sysupdate timer on
 an older version and freeing up space authorize through polkit. The page shows the running and
 installed versions, every version on disk or on offer, features, system extensions and the
 timer. The name of the OS (sidebar, banners) comes from `os-release`.
+
+Without a sysupdate host target, `rpmostree` takes over when `/run/ostree-booted` exists and the
+host has `rpm-ostree`. It fills the same `Overview`, so the page, the Updates row, the banner,
+notifications and `--status` do not differ; sysupdate's other targets are still listed.
+
+- It runs the `rpm-ostree` command (through `flatpak-spawn --host` in a sandbox) and not the
+  daemon's D-Bus API: the daemon reports a transaction on a private socket in `/run`, which a
+  Flatpak cannot reach.
+- `upgrade --check` looks for an update and `status --json` lists the deployments. A check
+  compares with the booted deployment only, so an update that is already staged is recognized by
+  its deployment, commit or version, and only the restart is offered.
+- The daemon asks polkit with the prompt allowed, for a check as well. A background check
+  therefore asks `pkcheck` first and is skipped when it would prompt; the page then says "Not
+  checked", and Refresh runs the check with the prompt.
+- `Op::RpmOstreeUpgrade` runs `rpm-ostree upgrade` with a terminal as its stdout, as it prints
+  no download progress otherwise. It is cancelled with an interrupt: the transaction belongs to
+  the daemon and would survive the command being killed.
+- An upgrade that another program started is not shown. Update joins it, as rpm-ostree attaches
+  to an identical transaction; any other transaction makes it fail with rpm-ostree's own message.
+- Going back to the previous deployment, and layering packages, are left to `rpm-ostree`.
 
 ## Firmware
 

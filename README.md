@@ -2,7 +2,7 @@
 
 A software center for Linux, written in Rust on [gpui](https://crates.io/crates/gpui):
 Flatpak apps (modelled on [Bazaar](https://github.com/bazaar-org/bazaar)), operating system
-updates through `systemd-sysupdate`, and firmware updates through fwupd, in one queue.
+updates through `systemd-sysupdate` or `rpm-ostree`, and firmware updates through fwupd, in one queue.
 
 ![Explore](design/shots/01-explore.png)
 
@@ -73,6 +73,12 @@ updates through `systemd-sysupdate`, and firmware updates through fwupd, in one 
   disk or on offer, optional features, system extensions and when the next automatic check
   runs. Updates download and install through the same queue as apps, then a banner offers
   the restart. Installing an older version and freeing up space ask for an administrator.
+- The same page for systems that `rpm-ostree` updates (Fedora Atomic desktops such as
+  Silverblue and Kinoite, Universal Blue, Fedora CoreOS), following an ostree branch or a
+  container image: the running, staged and previous deployments, the newest version, and the
+  upgrade with its progress. rpm-ostree always upgrades to the newest version and cleans up by
+  itself, so picking a version and freeing up space are not offered. Where checking for updates
+  needs an administrator, emporio only checks when you ask it to.
 - System and configuration extensions on the same page: every `systemd-sysext` and
   `systemd-confext` image with its version, whether it is merged and whether it comes from
   the OS updates or was added by hand. The ones added by hand switch on and off (after an

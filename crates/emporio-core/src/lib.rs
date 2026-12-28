@@ -21,6 +21,7 @@
 //! - [`account`]: the Flathub account: sign-in, the session in the keyring, bookmarks (favorites).
 //! - [`sysupdate`]: OS updates through systemd-sysupdate's D-Bus API (`org.freedesktop.sysupdate1`),
 //!   plus the `os-release` identity of the running system.
+//! - [`rpmostree`]: OS updates through the `rpm-ostree` command.
 //! - [`login`]: restarting and shutting down through logind.
 //! - [`extensions`]: the system and configuration extension images, their merge state and
 //!   switching the ones added by hand.
@@ -63,6 +64,7 @@ pub mod preinstall;
 pub mod provider;
 pub mod refresh;
 pub mod remote_info;
+pub mod rpmostree;
 pub mod safety;
 pub mod size;
 pub mod system_apps;
@@ -99,8 +101,8 @@ pub enum Error {
     /// A call that needs a Flathub session was made without one, or Flathub no longer
     /// accepts the stored session (it lasts 24 hours from the sign-in).
     Unauthorized,
-    /// The system bus, systemd-sysupdated or systemd failed a request; carries a
-    /// message for the user.
+    /// The system bus, systemd-sysupdated, systemd or rpm-ostree failed a request; carries
+    /// a message for the user.
     SysUpdate(String),
     /// The system bus or fwupd failed a request; carries a message for the user.
     Firmware(String),
